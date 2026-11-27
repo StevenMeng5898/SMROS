@@ -1697,6 +1697,10 @@ pub(crate) fn register_root(pid: usize) -> Result<u64, SysError> {
     if deferred_address_space_holds_pid(pid) {
         return Err(SysError::EBUSY);
     }
+    install_process_memory(pid)
+}
+
+fn install_process_memory(pid: usize) -> Result<u64, SysError> {
     with_runtime(|runtime| {
         if runtime.memories.iter().any(|memory| memory.pid == pid) {
             return Err(SysError::EBUSY);
@@ -1724,9 +1728,11 @@ pub(crate) fn register_root(pid: usize) -> Result<u64, SysError> {
         if root_paddr == 0 {
             return Err(SysError::ENOMEM);
         }
-        runtime.memories.try_reserve(1).map_err(|_| SysError::ENOMEM)?;
-        let address_space_accounted =
-            crate::kernel_lowlevel::kernel_budget::address_space_bytes();
+        runtime
+            .memories
+            .try_reserve(1)
+            .map_err(|_| SysError::ENOMEM)?;
+        let address_space_accounted = crate::kernel_lowlevel::kernel_budget::address_space_bytes();
         if !crate::kernel_lowlevel::kernel_budget::try_account_process(pid, address_space_accounted)
         {
             return Err(SysError::ENOMEM);
@@ -1749,10 +1755,29 @@ pub(crate) fn register_root(pid: usize) -> Result<u64, SysError> {
     })
 }
 
+fn take_deferred_memory_for_pid(pid: usize) -> Option<LinuxProcessMemory> {
+    let spaces = deferred_address_spaces();
+    for slot in &mut spaces.slots {
+        if slot.as_ref().is_some_and(|space| space.memory.pid == pid) {
+            return slot.take().map(|space| space.memory);
+        }
+    }
+    None
+}
+
 pub(crate) fn with_current<R>(
     operation: impl FnOnce(&mut LinuxProcessMemory) -> Result<R, SysError>,
 ) -> Result<R, SysError> {
-    let pid = linux_process::current_pid()?;
+    let pid = match linux_process::current_pid() {
+        Ok(pid) => pid,
+        Err(err) => {
+            if linux_task::kernel_dispatch_active() {
+                linux_process::LINUX_DISPATCH_PID
+            } else {
+                return Err(err);
+            }
+        }
+    };
     with_pid(pid, operation)
 }
 
@@ -1840,7 +1865,10 @@ pub(crate) fn current_user_executable(vaddr: usize) -> bool {
 
 fn detach_process_memory(pid: usize) -> Option<LinuxProcessMemory> {
     with_runtime(|runtime| {
-        let index = runtime.memories.iter().position(|memory| memory.pid == pid)?;
+        let index = runtime
+            .memories
+            .iter()
+            .position(|memory| memory.pid == pid)?;
         Some(runtime.memories.swap_remove(index))
     })
 }
@@ -1879,11 +1907,10 @@ fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
     // previous owner is no longer current; otherwise leak this one rather
     // than freeing page tables on the current stack.
     let current = crate::kernel_objects::scheduler::scheduler().current().0;
-    if let Some(slot) = spaces
-        .slots
-        .iter_mut()
-        .find(|slot| slot.as_ref().is_some_and(|space| space.owner_thread != current))
-    {
+    if let Some(slot) = spaces.slots.iter_mut().find(|slot| {
+        slot.as_ref()
+            .is_some_and(|space| space.owner_thread != current)
+    }) {
         *slot = Some(DeferredAddressSpace {
             owner_thread,
             memory,
@@ -1909,10 +1936,10 @@ pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread
 }
 
 fn deferred_address_space_holds_pid(pid: usize) -> bool {
-    deferred_address_spaces().slots.iter().any(|slot| {
-        slot.as_ref()
-            .is_some_and(|space| space.memory.pid == pid)
-    })
+    deferred_address_spaces()
+        .slots
+        .iter()
+        .any(|slot| slot.as_ref().is_some_and(|space| space.memory.pid == pid))
 }
 
 fn reclaim_deferred_except_current() {
@@ -2052,8 +2079,7 @@ pub(crate) fn clone_for_fork(
             return Err(SysError::ENOMEM);
         }
 
-        let address_space_accounted =
-            crate::kernel_lowlevel::kernel_budget::address_space_bytes();
+        let address_space_accounted = crate::kernel_lowlevel::kernel_budget::address_space_bytes();
         if !crate::kernel_lowlevel::kernel_budget::try_account_process(
             child_pid,
             address_space_accounted,
@@ -2750,10 +2776,24 @@ pub(crate) fn copy_to_current(address: usize, bytes: &[u8]) -> Result<(), SysErr
 }
 
 pub(crate) fn ensure_dispatch_memory(pid: usize) -> Result<(), SysError> {
-    if with_current(|_| Ok(())).is_ok() {
+    if with_pid(pid, |_| Ok(())).is_ok() {
         return Ok(());
     }
-    register_root(pid).map(|_| ())
+    // posix/sectest `reset_linux_process` parks this pid on the shell thread
+    // with `unregister_after_switch`, then `reset_launch` keeps that deferred
+    // slot because the owner is still current. Reinstall it so later `testsc`
+    // `brk` does not see ESRCH/EBUSY.
+    if let Some(memory) = take_deferred_memory_for_pid(pid) {
+        return with_runtime(|runtime| {
+            runtime
+                .memories
+                .try_reserve(1)
+                .map_err(|_| SysError::ENOMEM)?;
+            runtime.memories.push(memory);
+            Ok(())
+        });
+    }
+    install_process_memory(pid).map(|_| ())
 }
 
 #[allow(dead_code)]
@@ -4364,9 +4404,8 @@ impl LinuxProcessMemory {
         } else {
             self.allocate_unmapped_pages(len, contents)?
         };
-        let mapping_cost =
-            crate::kernel_lowlevel::kernel_budget::mmap_metadata_cost(pages.len())
-                .ok_or(SysError::ENOMEM)?;
+        let mapping_cost = crate::kernel_lowlevel::kernel_budget::mmap_metadata_cost(pages.len())
+            .ok_or(SysError::ENOMEM)?;
         if mapping_cost != 0
             && !crate::kernel_lowlevel::kernel_budget::try_account_process(self.pid, mapping_cost)
         {

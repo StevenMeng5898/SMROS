@@ -2534,6 +2534,50 @@ fn testsc_uses_in_process_linux_syscalls_from_kernel_shell() {
     assert!(syscall.contains("pub fn prepare_kernel_thread_linux()"));
     assert!(syscall.contains("linux_process::ensure_dispatch_identity()?"));
     assert!(syscall.contains("linux_process_memory::ensure_dispatch_memory(pid)"));
+    let memory = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_process_memory.rs"
+    ));
+    let ensure_start = memory
+        .find("pub(crate) fn ensure_dispatch_memory(")
+        .expect("dispatch memory");
+    let ensure_memory = &memory[ensure_start..];
+    assert!(
+        ensure_memory.contains("take_deferred_memory_for_pid(pid)"),
+        "testsc must reclaim the brk mapping posix parked with unregister_after_switch"
+    );
+    let process = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_process.rs"
+    ));
+    let identity_start = process
+        .find("pub(crate) fn ensure_dispatch_identity(")
+        .expect("dispatch identity");
+    let identity_end = process[identity_start..]
+        .find("pub(crate) fn abandon_dispatch_identity(")
+        .map(|offset| identity_start + offset)
+        .expect("abandon dispatch identity");
+    let identity = &process[identity_start..identity_end];
+    assert!(
+        identity.contains("ensure_dispatch_task(LINUX_DISPATCH_PID, scheduler_thread)"),
+        "testsc must rebind leftover EL0 pids onto LINUX_DISPATCH_PID"
+    );
+    assert!(
+        !identity.contains("if let Ok(pid) = current_pid()"),
+        "reusing current_pid after posixtest makes brk return ESRCH"
+    );
+    let task = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_task.rs"
+    ));
+    let dispatch_task_start = task
+        .find("pub(crate) fn ensure_dispatch_task(")
+        .expect("dispatch task");
+    let dispatch_task = &task[dispatch_task_start..];
+    assert!(
+        dispatch_task.contains("bind_dispatch_identity(pid, scheduler_thread)"),
+        "kernel-thread dispatch must rewrite a leftover EL0 root on the shell scheduler slot"
+    );
     let exception_start = syscall
         .find("pub fn sys_create_exception_channel(")
         .expect("exception channel");

@@ -157,19 +157,13 @@ pub(crate) fn ensure_dispatch_process(pid: usize, scheduler_thread: usize) -> Re
 }
 
 pub(crate) fn ensure_dispatch_identity() -> Result<usize, SysError> {
-    if let Ok(pid) = current_pid() {
-        return Ok(pid);
-    }
+    // posix/sectest reset can leave this scheduler thread without a Linux
+    // task. Bind the dispatch pid so `ensure_dispatch_memory` can reinstall
+    // the parked brk mapping instead of falling back to KERNEL_PRIVATE_PID.
     let scheduler_thread = scheduler::scheduler().current().0;
-    let pid = match linux_task::current_task() {
-        Ok(task) => task.tgid,
-        Err(_) => {
-            linux_task::ensure_dispatch_task(LINUX_DISPATCH_PID, scheduler_thread)?;
-            LINUX_DISPATCH_PID
-        }
-    };
-    ensure_dispatch_process(pid, scheduler_thread)?;
-    Ok(pid)
+    linux_task::ensure_dispatch_task(LINUX_DISPATCH_PID, scheduler_thread)?;
+    ensure_dispatch_process(LINUX_DISPATCH_PID, scheduler_thread)?;
+    Ok(LINUX_DISPATCH_PID)
 }
 
 /// Drop the kernel dispatch process when its address space could not be

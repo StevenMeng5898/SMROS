@@ -2476,6 +2476,47 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn dispatch_identity_rewrites_a_leftover_el0_root_on_the_same_scheduler_thread() {
+        let mut tasks = LinuxTaskTable::<2>::new();
+        const DISPATCH: usize = 0x1_0000;
+        assert_eq!(tasks.register_root(7), Ok(LINUX_ROOT_TID));
+
+        assert_eq!(tasks.bind_dispatch_identity(DISPATCH, 7), Ok(DISPATCH));
+        assert_eq!(tasks.by_scheduler(7).map(|task| task.tid), Some(DISPATCH));
+        assert_eq!(tasks.by_scheduler(7).map(|task| task.tgid), Some(DISPATCH));
+        assert_eq!(
+            tasks.by_scheduler(7).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+        assert_eq!(tasks.by_tid(LINUX_ROOT_TID), None);
+        assert_eq!(
+            tasks.by_tid(DISPATCH).map(|task| task.scheduler_thread),
+            Some(7)
+        );
+        assert_eq!(tasks.bind_dispatch_identity(DISPATCH, 7), Ok(DISPATCH));
+        assert_eq!(tasks.bind_dispatch_identity(DISPATCH, 8), Ok(DISPATCH));
+        assert_eq!(tasks.by_scheduler(7), None);
+        assert_eq!(tasks.by_scheduler(8).map(|task| task.tid), Some(DISPATCH));
+    }
+
+    #[test]
+    fn dispatch_identity_creates_a_task_when_the_scheduler_slot_is_empty() {
+        let mut tasks = LinuxTaskTable::<1>::new();
+        const DISPATCH: usize = 0x1_0000;
+
+        assert_eq!(tasks.bind_dispatch_identity(DISPATCH, 7), Ok(DISPATCH));
+        assert_eq!(tasks.by_scheduler(7).map(|task| task.tid), Some(DISPATCH));
+        assert_eq!(
+            tasks.bind_dispatch_identity(0, 7),
+            Err(LinuxTaskError::InvalidTransition)
+        );
+        assert_eq!(
+            tasks.bind_dispatch_identity(DISPATCH, 0),
+            Err(LinuxTaskError::InvalidTransition)
+        );
+    }
+
+    #[test]
     fn task_slots_publish_atomically_and_tid_values_do_not_reuse() {
         let mut tasks = LinuxTaskTable::<3>::new();
         assert_eq!(tasks.register_root(7), Ok(LINUX_ROOT_TID));

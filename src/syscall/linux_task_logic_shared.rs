@@ -1939,6 +1939,72 @@ impl<const N: usize> LinuxTaskTable<N> {
             .find(|task| Self::is_published(*task) && task.scheduler_thread == scheduler_thread)
     }
 
+    /// Bind `pid` to `scheduler_thread` for kernel-thread Linux dispatch.
+    ///
+    /// posix/sectest reset can leave this scheduler slot empty or pointing at
+    /// an EL0 root. Always attach the dispatch pid so `testsc` can reinstall
+    /// its deferred brk mapping.
+    pub(crate) fn bind_dispatch_identity(
+        &mut self,
+        pid: usize,
+        scheduler_thread: usize,
+    ) -> Result<usize, LinuxTaskError> {
+        if pid == 0 || scheduler_thread == 0 {
+            return Err(LinuxTaskError::InvalidTransition);
+        }
+        if let Some(slot) = self
+            .tasks
+            .iter()
+            .position(|task| Self::is_published(*task) && task.scheduler_thread == scheduler_thread)
+        {
+            self.clear_stale_dispatch_tid(pid, slot);
+            self.tasks[slot].tid = pid;
+            self.tasks[slot].tgid = pid;
+            self.tasks[slot].state = LinuxTaskState::Runnable;
+            self.tasks[slot].block_reason = LinuxBlockReason::None;
+            self.signal_states[slot].reset_in_place();
+            self.sleep_waits[slot] = None;
+            self.sched_params[slot] = LinuxTaskSchedParam::DEFAULT;
+            self.clear_child_tids[slot] = 0;
+            return Ok(pid);
+        }
+        self.clear_stale_dispatch_tid(pid, usize::MAX);
+        let slot = self
+            .tasks
+            .iter()
+            .position(|task| task.state == LinuxTaskState::Empty)
+            .ok_or(LinuxTaskError::Capacity)?;
+        self.tasks[slot] = LinuxTaskCore {
+            tid: pid,
+            tgid: pid,
+            scheduler_thread,
+            state: LinuxTaskState::Runnable,
+            block_reason: LinuxBlockReason::None,
+        };
+        self.signal_states[slot].reset_in_place();
+        self.sleep_waits[slot] = None;
+        self.sched_params[slot] = LinuxTaskSchedParam::DEFAULT;
+        self.clear_child_tids[slot] = 0;
+        Ok(pid)
+    }
+
+    fn clear_stale_dispatch_tid(&mut self, pid: usize, keep_slot: usize) {
+        let mut index = 0usize;
+        while index < self.tasks.len() {
+            if index != keep_slot
+                && Self::is_published(self.tasks[index])
+                && self.tasks[index].tid == pid
+            {
+                self.tasks[index] = LinuxTaskCore::EMPTY;
+                self.signal_states[index].reset_in_place();
+                self.sleep_waits[index] = None;
+                self.sched_params[index] = LinuxTaskSchedParam::DEFAULT;
+                self.clear_child_tids[index] = 0;
+            }
+            index += 1;
+        }
+    }
+
     pub(crate) fn sched_param(
         &self,
         tid: usize,

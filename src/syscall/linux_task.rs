@@ -103,27 +103,15 @@ pub(crate) fn kernel_dispatch_range_contains(address: usize, len: usize) -> bool
 
 pub(crate) fn ensure_dispatch_task(pid: usize, scheduler_thread: usize) -> Result<usize, SysError> {
     with_runtime(|runtime| {
-        if let Some(task) = runtime.tasks.by_scheduler(scheduler_thread) {
-            return Ok(task.tid);
-        }
-        let slot = runtime
+        runtime
             .tasks
-            .tasks
-            .iter()
-            .position(|task| task.state == LinuxTaskState::Empty)
-            .ok_or(SysError::EAGAIN)?;
-        runtime.tasks.tasks[slot] = LinuxTaskCore {
-            tid: pid,
-            tgid: pid,
-            scheduler_thread,
-            state: LinuxTaskState::Runnable,
-            block_reason: LinuxBlockReason::None,
-        };
-        runtime.tasks.signal_states[slot].reset_in_place();
-        runtime.tasks.sleep_waits[slot] = None;
-        runtime.tasks.sched_params[slot] = LinuxTaskSchedParam::DEFAULT;
-        runtime.tasks.clear_child_tids[slot] = 0;
-        Ok(pid)
+            .bind_dispatch_identity(pid, scheduler_thread)
+            .map_err(|error| match error {
+                LinuxTaskError::Capacity | LinuxTaskError::Exhausted => SysError::EAGAIN,
+                LinuxTaskError::DuplicateRoot | LinuxTaskError::InvalidTransition => {
+                    SysError::EINVAL
+                }
+            })
     })
 }
 

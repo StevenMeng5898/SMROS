@@ -8468,6 +8468,19 @@ class CliTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dirty"):
                 cli._smros_commit()
 
+    def test_smros_commit_ignores_dirty_kernel_sources(self) -> None:
+        commit = mock.Mock(returncode=0, stdout="a" * 40 + "\n", stderr="")
+        clean_posix = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch(
+            "scripts.posix.cli.run_bounded_command",
+            side_effect=(commit, clean_posix),
+        ) as run:
+            self.assertEqual(cli._smros_commit(), "a" * 40)
+        status = run.call_args_list[1].args[0]
+        self.assertIn("scripts/posix", status)
+        self.assertIn("third_party/posixtest", status)
+        self.assertNotIn(".", status[status.index("--") + 1 :])
+
     def test_gitignore_covers_owned_temporary_stage_directories(self) -> None:
         ignore = (cli.REPOSITORY_ROOT / ".gitignore").read_text(encoding="utf-8")
         self.assertIn("/host_shared/.posixtest.tmp-*/\n", ignore)
