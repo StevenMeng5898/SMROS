@@ -157,6 +157,15 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/kernel_objects/campaign_watch_logic_shared.rs`
   - 已证明
     Armed deadline comparison. Serial output and system_reset are not in this file.
+- `src/kernel_objects/cap.rs`
+  - 待证明
+    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step.
+- `src/kernel_objects/cap_lock.rs`
+  - 公理或可信计算基
+    Spinlock trusted computing base for capability globals. SMP replaces this module.
+- `src/kernel_objects/cap_logic_shared.rs`
+  - 待证明
+    Included for `smros_cap_koid_step_body`. The harness function is `verified_koid_step`.
 - `src/kernel_objects/channel.rs`
   - 待证明
 - `src/kernel_objects/compat.rs`

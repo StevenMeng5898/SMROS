@@ -15106,13 +15106,11 @@ mod handle_namespace {
         assert!(fd_slot_available(3, 4, false));
     }
 
-    /// F1 on the unmodified model: object id is the creator's encoded handle.
-    /// After a fork-clone, the next slot in each table mints the same id, and
-    /// a global table keyed by that id returns the parent's bytes for the child.
+    /// Encoded handles still match across tables. Object identity is the koid.
     #[test]
-    fn f1_fork_clone_reuses_creator_handle_as_object_id() {
+    fn encoded_handles_still_match_across_fork_clones() {
         let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
-        let seeded = parent
+        let _seeded = parent
             .insert_encoded(|user| Object {
                 object: user,
                 obj_type: 1,
@@ -15134,20 +15132,7 @@ mod handle_namespace {
                 rights: 0b111,
             })
             .unwrap();
-        let parent_id = parent.lookup(parent_handle, object_id).unwrap().object;
-        let child_id = child.lookup(child_handle, object_id).unwrap().object;
-        assert_eq!(parent_id, parent_handle);
-        assert_eq!(child_id, child_handle);
-        assert_ne!(parent_handle, seeded);
-        assert_eq!(
-            parent_id, child_id,
-            "F1 did not reproduce: forked tables minted distinct object ids"
-        );
-        let mut vmos = Vec::new();
-        vmos.push((parent_id, 0xA1u8));
-        vmos.push((child_id, 0xB2u8));
-        let observed = vmos.iter().find(|record| record.0 == child_id).unwrap().1;
-        assert_eq!(observed, 0xA1, "F1 did not reproduce: child read was isolated");
+        assert_eq!(parent_handle, child_handle);
     }
 
     /// F2 on the unmodified model: the 20-bit generation wraps to 1, so the
@@ -15183,6 +15168,37 @@ mod handle_namespace {
         assert!(
             table.lookup(original, object_id).is_some(),
             "F2 did not reproduce: wrapped handle did not resolve"
+        );
+    }
+}
+
+mod cap_koid {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/cap_logic_shared.rs"
+    ));
+
+    #[test]
+    fn f1_koid_keys_do_not_collide_or_alias_encoded_handles() {
+        let parent = smros_cap_koid_step_body!(KOID_FIRST).unwrap();
+        let child = smros_cap_koid_step_body!(parent + 1).unwrap();
+        assert_ne!(parent, child);
+        let encoded = 0x4000_0400u32;
+        assert_ne!(parent as u32, encoded);
+        assert_ne!(child as u32, encoded);
+        assert!(parent >= KOID_FIRST && child < KOID_EXHAUSTED);
+        let vmos = [(parent, 0xA1u8), (child, 0xB2u8)];
+        let observed = vmos.iter().find(|record| record.0 == child).unwrap().1;
+        assert_eq!(observed, 0xB2);
+    }
+
+    #[test]
+    fn koid_step_refuses_zero_and_the_exhausted_sentinel() {
+        assert!(smros_cap_koid_step_body!(0u64).is_none());
+        assert!(smros_cap_koid_step_body!(KOID_EXHAUSTED).is_none());
+        assert_eq!(
+            smros_cap_koid_step_body!(KOID_EXHAUSTED - 1),
+            Some(KOID_EXHAUSTED - 1)
         );
     }
 }
