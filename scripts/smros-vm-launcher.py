@@ -617,6 +617,8 @@ def verus_stopped_before_proofs(output: str) -> bool:
 def qemu_user_available() -> bool:
     if shutil.which("qemu-aarch64"):
         return True
+    if (ROOT / ".tools" / "qemu-user" / "current" / "qemu-aarch64").is_file():
+        return True
     return Path("/usr/bin/qemu-aarch64").is_file()
 
 
@@ -673,6 +675,7 @@ def test_job_environment() -> dict[str, str]:
     extra_path = [
         str(ROOT / ".tools" / "cbmc" / "current"),
         str(ROOT / ".tools" / "verus" / "current"),
+        str(ROOT / ".tools" / "qemu-user" / "current"),
         env.get("PATH", ""),
     ]
     env["PATH"] = os.pathsep.join(part for part in extra_path if part)

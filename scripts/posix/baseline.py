@@ -646,6 +646,39 @@ def _is_elf(path: str) -> bool:
         return False
 
 
+_MQUEUE_ISOLATION_AVAILABLE: bool | None = None
+
+
+def _unshare_maps_root_user(unshare: str) -> bool:
+    """Ubuntu 24.04 can deny unprivileged uid_map writes.
+
+    `apparmor_restrict_unprivileged_userns=1` makes
+    `unshare --user --map-root-user` fail with
+    `unshare: write failed /proc/self/uid_map: Operation not permitted`
+    before qemu-user starts. Wrapping every test then records 1600 false
+    fails. Probe once and skip isolation when mapping is denied.
+    """
+    try:
+        completed = subprocess.run(
+            [unshare, "--user", "--mount", "--map-root-user", "--", "true"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return completed.returncode == 0
+
+
+def _mqueue_isolation_available(unshare: str) -> bool:
+    global _MQUEUE_ISOLATION_AVAILABLE
+    if _MQUEUE_ISOLATION_AVAILABLE is None:
+        _MQUEUE_ISOLATION_AVAILABLE = _unshare_maps_root_user(unshare)
+    return _MQUEUE_ISOLATION_AVAILABLE
+
+
 def _mqueue_isolated_argv(argv: Sequence[str]) -> list[str]:
     """Run one ELF qemu-user against a private empty /dev/mqueue.
 
@@ -657,7 +690,7 @@ def _mqueue_isolated_argv(argv: Sequence[str]) -> list[str]:
     if not argv or not _is_elf(str(argv[0])):
         return list(argv)
     unshare = shutil.which("unshare")
-    if unshare is None:
+    if unshare is None or not _mqueue_isolation_available(unshare):
         return list(argv)
     return [
         unshare,

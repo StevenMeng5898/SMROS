@@ -135,7 +135,7 @@ posix-audit: posix-fetch
 
 # Cross-build the reviewed test inventory for ARCH and publish its stage
 posix-build: posix-audit
-	@PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli build --arch $(POSIX_ARCH)
+	@LC_ALL=C LANG=C PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli build --arch $(POSIX_ARCH)
 
 # Verify the published guest stage against current pinned inputs
 posix-stage: posix-build
@@ -144,6 +144,7 @@ posix-stage: posix-build
 # Run the staged target's Linux reference under qemu-user
 posix-baseline: posix-stage
 	@sysroot="$${POSIX_SYSROOT:-/usr/$(POSIX_ARCH)-linux-gnu}"; \
+	PATH="$(CURDIR)/.tools/qemu-user/current:$$PATH" \
 	PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli baseline --arch $(POSIX_ARCH) --sysroot "$$sysroot"
 
 # Isolated per-architecture POSIX disks keep FxFS overlays from mixing ABIs

@@ -2650,8 +2650,10 @@ fn posix_make_targets_are_explicit_and_keep_the_default_suite_offline() {
         .contains("posix-fetch:\n\t@PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli fetch"));
     assert!(makefile.contains("posix-audit: posix-fetch"));
     assert!(makefile.contains("posix-build: posix-audit"));
+    assert!(makefile.contains("LC_ALL=C LANG=C PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli build --arch $(POSIX_ARCH)"));
     assert!(makefile.contains("posix-stage: posix-build"));
     assert!(makefile.contains("posix-baseline: posix-stage"));
+    assert!(makefile.contains(".tools/qemu-user/current"));
     assert!(makefile.contains("POSIX_SYSROOT ?="));
     assert!(makefile.contains("sysroot=\"$${POSIX_SYSROOT:-/usr/$(POSIX_ARCH)-linux-gnu}\""));
     assert!(makefile.contains("posix-run: posix-stage $(POSIX_DISK)"));

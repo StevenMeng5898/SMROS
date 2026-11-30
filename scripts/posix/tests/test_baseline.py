@@ -528,6 +528,54 @@ class FilterTests(unittest.TestCase):
             filter_runnable_tests(self.tests, test_id="a/two.c")
 
 
+class MqueueIsolationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        baseline_module._MQUEUE_ISOLATION_AVAILABLE = None
+        handle = tempfile.NamedTemporaryFile(delete=False)
+        handle.write(b"\x7fELF")
+        handle.close()
+        self.elf = handle.name
+        self.addCleanup(lambda: os.unlink(self.elf))
+        self.addCleanup(
+            lambda: setattr(baseline_module, "_MQUEUE_ISOLATION_AVAILABLE", None)
+        )
+
+    def test_isolation_wraps_when_unshare_can_map_root(self) -> None:
+        with mock.patch.object(baseline_module.shutil, "which", return_value="/bin/unshare"):
+            with mock.patch.object(
+                baseline_module, "_unshare_maps_root_user", return_value=True
+            ):
+                argv = baseline_module._mqueue_isolated_argv([self.elf, "-L", "/sysroot"])
+        self.assertEqual(argv[0], "/bin/unshare")
+        self.assertIn("--map-root-user", argv)
+        self.assertIn(self.elf, argv)
+
+    def test_isolation_skips_when_uid_map_is_denied(self) -> None:
+        raw = [self.elf, "-L", "/sysroot"]
+        with mock.patch.object(baseline_module.shutil, "which", return_value="/bin/unshare"):
+            with mock.patch.object(
+                baseline_module, "_unshare_maps_root_user", return_value=False
+            ):
+                argv = baseline_module._mqueue_isolated_argv(raw)
+        self.assertEqual(argv, raw)
+
+    def test_isolation_probe_is_cached(self) -> None:
+        probe = mock.Mock(return_value=False)
+        with mock.patch.object(baseline_module.shutil, "which", return_value="/bin/unshare"):
+            with mock.patch.object(baseline_module, "_unshare_maps_root_user", probe):
+                first = baseline_module._mqueue_isolated_argv([self.elf])
+                second = baseline_module._mqueue_isolated_argv([self.elf])
+        self.assertEqual(first, [self.elf])
+        self.assertEqual(second, [self.elf])
+        self.assertEqual(probe.call_count, 1)
+
+    def test_isolation_env_disable_skips_unshare(self) -> None:
+        os.environ["SMROS_POSIX_MQUEUE_ISOLATION"] = "0"
+        self.addCleanup(lambda: os.environ.pop("SMROS_POSIX_MQUEUE_ISOLATION", None))
+        argv = baseline_module._mqueue_isolated_argv([self.elf])
+        self.assertEqual(argv, [self.elf])
+
+
 class RuntimeAttemptTests(BaselineFixture, unittest.TestCase):
     def attempt(self, test: SuiteTest):
         metadata = self.write_manifest((test,))
