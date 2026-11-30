@@ -919,7 +919,9 @@ def run_test_job(values: dict[str, str]) -> str:
             except subprocess.TimeoutExpired as exc:
                 if exc.pid is not None:
                     terminate_process_group(exc.pid)
-                write_test_log(job, (exc.stdout or "") + (exc.stderr or ""))
+                write_test_log(
+                    job, (exc.stdout or "") + (exc.stderr or ""), failed=True
+                )
                 last_response = f"ERR job={job} status=timeout\n"
                 print(
                     f"smros-vm-launcher: job={job} status=timeout attempt={attempt}/{attempts}",
@@ -929,11 +931,12 @@ def run_test_job(values: dict[str, str]) -> str:
                     time.sleep(test_job_retry_delay_seconds())
                 continue
         output = (result.stdout or "") + (result.stderr or "")
-        write_test_log(job, output)
+        write_test_log(job, output, failed=result.returncode != 0)
         summary = bounded_test_summary(output)
         print(
             f"smros-vm-launcher: job={job} status={result.returncode} "
-            f"attempt={attempt}/{attempts} commit={COMMIT} root={ROOT} argv={cmd}",
+            f"attempt={attempt}/{attempts} commit={COMMIT} root={ROOT} argv={cmd} "
+            f"summary={summary}",
             flush=True,
         )
         if result.returncode == 0:
@@ -952,11 +955,13 @@ def run_test_job(values: dict[str, str]) -> str:
     return last_response
 
 
-def write_test_log(job: str, output: str) -> None:
+def write_test_log(job: str, output: str, failed: bool = False) -> None:
     log_dir = ROOT / "target" / "hermes-tests"
     log_dir.mkdir(parents=True, exist_ok=True)
     encoded = output.encode("utf-8", errors="replace")[-MAX_TEST_LOG_BYTES:]
     (log_dir / f"{job}.log").write_bytes(encoded)
+    if failed:
+        (log_dir / f"{job}.fail.log").write_bytes(encoded)
 
 
 def bounded_test_summary(output: str) -> str:

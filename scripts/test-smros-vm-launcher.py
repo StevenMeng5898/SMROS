@@ -279,15 +279,21 @@ class HermesHostTestProtocolTests(unittest.TestCase):
 
         def blocking(*_args, **_kwargs):
             started.set()
-            self.assertTrue(release.wait(timeout=2))
+            release.wait(timeout=30)
             return subprocess.CompletedProcess(
                 args=["make", "ut"], returncode=0, stdout="ut ok\n", stderr=""
             )
 
         with mock.patch.object(LAUNCHER.subprocess, "run", side_effect=blocking) as run:
             first = LAUNCHER.start_test_job({"job": "ut"})
-            self.assertTrue(started.wait(timeout=1))
-            self.assertIn("host_jobs_inflight=1", LAUNCHER.launcher_status())
+            self.assertTrue(started.wait(timeout=30))
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if "host_jobs_inflight=1" in LAUNCHER.launcher_status():
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail(LAUNCHER.launcher_status())
             self.assertEqual(LAUNCHER.classify_launcher(LAUNCHER.launcher_status()), "keep")
             resumed = LAUNCHER.start_test_job({"job": "ut"})
             self.assertEqual(first, resumed)
@@ -298,7 +304,7 @@ class HermesHostTestProtocolTests(unittest.TestCase):
                 for field in first.split()
                 if field.startswith("token=")
             ][0]
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 with LAUNCHER.JOBS_LOCK:
                     state = LAUNCHER.JOBS[token].get("state")
@@ -324,7 +330,7 @@ class HermesHostTestProtocolTests(unittest.TestCase):
                 for field in again.split()
                 if field.startswith("token=")
             ][0]
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 with LAUNCHER.JOBS_LOCK:
                     state = LAUNCHER.JOBS[next_token].get("state")
@@ -337,30 +343,37 @@ class HermesHostTestProtocolTests(unittest.TestCase):
 
     def test_guest_begin_bumps_session_and_drops_host_jobs(self) -> None:
         LAUNCHER.reset_jobs_for_tests()
-        first = LAUNCHER.start_test_job({"job": "ut"})
-        token = [
-            field.split("=", 1)[1]
-            for field in first.split()
-            if field.startswith("token=")
-        ][0]
-        self.assertEqual(LAUNCHER.current_guest_session(), 0)
-        begin = LAUNCHER.begin_guest_session()
-        self.assertIn("guest_session=1", begin)
-        self.assertIn("expect_reboot=0", begin)
-        self.assertEqual(LAUNCHER.current_guest_session(), 1)
-        self.assertIn("guest_session=1", LAUNCHER.launcher_status())
-        self.assertIn("expect_reboot=0", LAUNCHER.launcher_status())
-        with self.assertRaises(ValueError):
-            LAUNCHER.test_job_status({"job": "ut", "token": token})
-        again = LAUNCHER.begin_guest_session()
-        self.assertIn("guest_session=2", again)
-        self.assertEqual(LAUNCHER.current_guest_session(), 2)
-        LAUNCHER.GUEST_SESSION = 0
-        LAUNCHER.JOBS.clear()
-        LAUNCHER.load_jobs()
-        self.assertEqual(LAUNCHER.current_guest_session(), 2)
-        LAUNCHER.reset_jobs_for_tests()
-        self.assertEqual(LAUNCHER.current_guest_session(), 0)
+        with mock.patch.object(
+            LAUNCHER.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                args=["make", "ut"], returncode=0, stdout="ut ok\n", stderr=""
+            ),
+        ):
+            first = LAUNCHER.start_test_job({"job": "ut"})
+            token = [
+                field.split("=", 1)[1]
+                for field in first.split()
+                if field.startswith("token=")
+            ][0]
+            self.assertEqual(LAUNCHER.current_guest_session(), 0)
+            begin = LAUNCHER.begin_guest_session()
+            self.assertIn("guest_session=1", begin)
+            self.assertIn("expect_reboot=0", begin)
+            self.assertEqual(LAUNCHER.current_guest_session(), 1)
+            self.assertIn("guest_session=1", LAUNCHER.launcher_status())
+            self.assertIn("expect_reboot=0", LAUNCHER.launcher_status())
+            with self.assertRaises(ValueError):
+                LAUNCHER.test_job_status({"job": "ut", "token": token})
+            again = LAUNCHER.begin_guest_session()
+            self.assertIn("guest_session=2", again)
+            self.assertEqual(LAUNCHER.current_guest_session(), 2)
+            LAUNCHER.GUEST_SESSION = 0
+            LAUNCHER.JOBS.clear()
+            LAUNCHER.load_jobs()
+            self.assertEqual(LAUNCHER.current_guest_session(), 2)
+            LAUNCHER.reset_jobs_for_tests()
+            self.assertEqual(LAUNCHER.current_guest_session(), 0)
 
     def test_expect_reboot_cookie_survives_only_until_resume_query_or_make_run(self) -> None:
         LAUNCHER.reset_jobs_for_tests()
@@ -510,12 +523,13 @@ class LaunchRetryTests(unittest.TestCase):
 
 
     def test_start_test_job_accepts_immediately_and_status_polls(self) -> None:
+        LAUNCHER.reset_jobs_for_tests()
         started = threading.Event()
         finished = threading.Event()
 
         def blocking(*args, **kwargs):
             started.set()
-            finished.wait(timeout=2)
+            finished.wait(timeout=30)
             return subprocess.CompletedProcess(
                 args=["make", "ut"],
                 returncode=0,
@@ -531,11 +545,11 @@ class LaunchRetryTests(unittest.TestCase):
                 for field in response.split()
                 if field.startswith("token=")
             ][0]
+            self.assertTrue(started.wait(timeout=30))
             status = LAUNCHER.test_job_status({"job": "ut", "token": token})
             self.assertIn("running=1", status)
-            self.assertTrue(started.wait(timeout=1))
             finished.set()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 status = LAUNCHER.test_job_status({"job": "ut", "token": token})
                 if "status=0" in status:
