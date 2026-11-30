@@ -2,7 +2,7 @@
 """Build verification/logs/campaign-summary.txt from a hermes serial log.
 
 Every count line is kept verbatim, including failures. The posixtest 1600
-line and `SECTEST SUMMARY pass=91 fail=0 xfail=0 xpass=0` are required
+line and `SECTEST SUMMARY pass=<HERMES_SECTEST_ALL_CASES> fail=0 xfail=0 xpass=0` are required
 exactly. A missing final, a failing count, a PASS/FAIL contradiction, or
 notify-gate lates above 1 makes the process exit 1. The header is taken from
 the serial log itself plus the sha256 of the file bytes, including when the
@@ -35,7 +35,9 @@ POSIX_FINAL = (
     "pass=1600 fail=0 unresolved=0 unsupported=0 untested=0 "
     "launch-errors=0 timeout=0 scope=selected"
 )
-SECTEST_FINAL = "SECTEST SUMMARY pass=91 fail=0 xfail=0 xpass=0"
+# Keep this equal to hermes_shell_logic_shared.rs HERMES_SECTEST_ALL_CASES.
+SECTEST_ALL_CASES = 93
+SECTEST_FINAL = f"SECTEST SUMMARY pass={SECTEST_ALL_CASES} fail=0 xfail=0 xpass=0"
 # One late sample may be retried. A larger total fails the campaign.
 NOTIFY_GATE_LATE_MAX = 1
 
@@ -241,7 +243,7 @@ def _problems(kept, text, diff_paths=None):
     for line in summaries:
         if "overall=PASS" not in line:
             continue
-        if "posixtest=1600/1600" not in line or "sectest=91/0/0/0" not in line or any(
+        if "posixtest=1600/1600" not in line or f"sectest={SECTEST_ALL_CASES}/0/0/0" not in line or any(
             value != 0 for value in _fail_values(line)
         ):
             problems.append("summary-mismatch")
@@ -251,7 +253,7 @@ def _problems(kept, text, diff_paths=None):
         for line in kept:
             if not line.startswith("Hermes phase sectest "):
                 continue
-            if "pass=91" in line and re.search(r"\bfail=0\b", line):
+            if f"pass={SECTEST_ALL_CASES}" in line and re.search(r"\bfail=0\b", line):
                 phase_ok = True
         if SECTEST_FINAL not in kept or not phase_ok:
             problems.append("sectest-mismatch")
@@ -337,8 +339,8 @@ def _passing_serial():
         f"{SECTEST_FINAL}\n"
         "Hermes phase guest phase=done pass=7 fail=0 unavailable=0\n"
         "Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 unresolved=0 timeout=0 launch_errors=0\n"
-        "Hermes phase sectest phase=done pass=91 fail=0 xfail=0 xpass=0 ids=91/91 undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
-        "Hermes test-all summary posixtest=1600/1600 fail=0 sectest=91/0/0/0 overall=PASS\n"
+        f"Hermes phase sectest phase=done pass={SECTEST_ALL_CASES} fail=0 xfail=0 xpass=0 ids={SECTEST_ALL_CASES}/{SECTEST_ALL_CASES} undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
+        f"Hermes test-all summary posixtest=1600/1600 fail=0 sectest={SECTEST_ALL_CASES}/0/0/0 overall=PASS\n"
         "Hermes test-all result: PASS\n"
     )
 
@@ -361,7 +363,7 @@ def main():
         if "fail=1" not in text or "pass=90" not in text or "overall=FAIL" not in text:
             print("injected failure count was dropped", file=sys.stderr)
             return 1
-        if "posixtest final missing" not in text or "SECTEST SUMMARY pass=91" not in text:
+        if "posixtest final missing" not in text or f"SECTEST SUMMARY pass={SECTEST_ALL_CASES}" not in text:
             print("deleted final lines were not reported missing", file=sys.stderr)
             return 1
         if not problems:
@@ -425,12 +427,12 @@ def main():
                 "posixtest=1599 overall=PASS",
             ),
             (
-                _passing_serial().replace("sectest=91/0/0/0", "sectest=90/1/0/0"),
+                _passing_serial().replace(f"sectest={SECTEST_ALL_CASES}/0/0/0", "sectest=90/1/0/0"),
                 "summary-mismatch",
                 "sectest=90/1",
             ),
             (
-                _passing_serial().replace("sectest=91/0/0/0", "sectest=80/0/0/0"),
+                _passing_serial().replace(f"sectest={SECTEST_ALL_CASES}/0/0/0", "sectest=80/0/0/0"),
                 "summary-mismatch",
                 "sectest=80/0",
             ),
