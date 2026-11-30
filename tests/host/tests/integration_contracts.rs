@@ -2251,7 +2251,7 @@ fn syscall_routing_boundaries_match_known_interface_windows() {
         zircon_base
     ));
 
-    for syscall_num in [0u32, 154, 183, 211] {
+    for syscall_num in [0u32, 154, 183, 211, 212, 213, 214] {
         assert!(syscall_logic::zircon_syscall_interface_known(syscall_num));
         assert!(syscall_logic::is_zircon_syscall_number(
             zircon_base + syscall_num as u64,
@@ -2263,7 +2263,7 @@ fn syscall_routing_boundaries_match_known_interface_windows() {
         );
     }
     assert!(!syscall_logic::zircon_syscall_interface_known(155));
-    assert!(!syscall_logic::zircon_syscall_interface_known(212));
+    assert!(!syscall_logic::zircon_syscall_interface_known(215));
 }
 
 #[test]
