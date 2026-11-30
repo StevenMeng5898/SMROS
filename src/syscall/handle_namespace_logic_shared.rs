@@ -102,7 +102,7 @@ impl<T: Copy> HandleNamespace<T> {
         let _ = object_id;
         let (index, generation) = decode_process_handle(handle)?;
         let slot = self.slots.get(index)?;
-        if slot.retired || !smros_handle_generation_matches_body!(slot.generation, generation) {
+        if !lookup_accepts(slot.retired, slot.generation, generation, slot.value.is_some()) {
             return None;
         }
         slot.value.as_ref()
@@ -339,6 +339,12 @@ macro_rules! smros_handle_authorize_body {
     }};
 }
 
+macro_rules! smros_handle_lookup_accepts_body {
+    ($retired:expr, $slot_generation:expr, $handle_generation:expr, $occupied:expr) => {{
+        !$retired && $slot_generation == $handle_generation && $occupied
+    }};
+}
+
 macro_rules! smros_handle_next_generation_body {
     ($generation:expr, $gen_max:expr) => {{
         if $generation >= $gen_max {
@@ -390,6 +396,10 @@ pub fn authorize_handle_use(
         3 => Err(HandleNamespaceError::AccessDenied),
         _ => Err(HandleNamespaceError::Missing),
     }
+}
+
+fn lookup_accepts(retired: bool, slot_generation: u32, handle_generation: u32, occupied: bool) -> bool {
+    smros_handle_lookup_accepts_body!(retired, slot_generation, handle_generation, occupied)
 }
 
 fn next_generation(generation: u32) -> Option<u32> {

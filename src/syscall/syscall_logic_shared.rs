@@ -1253,7 +1253,7 @@ macro_rules! smros_linux_syscall_interface_known_body {
 
 macro_rules! smros_zircon_syscall_interface_known_body {
     ($syscall_num:expr) => {{
-        $syscall_num <= 154 || (183 <= $syscall_num && $syscall_num <= 211)
+        $syscall_num <= 154 || (183 <= $syscall_num && $syscall_num <= 214)
     }};
 }
 

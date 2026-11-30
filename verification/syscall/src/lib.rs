@@ -647,7 +647,7 @@ spec fn linux_syscall_interface_known_spec(syscall_num: int) -> bool {
 }
 
 spec fn zircon_syscall_interface_known_spec(syscall_num: int) -> bool {
-    0 <= syscall_num && (syscall_num <= 154 || (183 <= syscall_num && syscall_num <= 211))
+    0 <= syscall_num && (syscall_num <= 154 || (183 <= syscall_num && syscall_num <= 214))
 }
 
 fn checked_end(addr: usize, len: usize) -> (out: Option<usize>)
@@ -1771,8 +1771,10 @@ proof fn syscall_zircon_logic_smoke() {
     assert(zircon_syscall_interface_known_spec(154));
     assert(zircon_syscall_interface_known_spec(183));
     assert(zircon_syscall_interface_known_spec(211));
+    assert(zircon_syscall_interface_known_spec(212));
+    assert(zircon_syscall_interface_known_spec(214));
     assert(!zircon_syscall_interface_known_spec(155));
-    assert(!zircon_syscall_interface_known_spec(212));
+    assert(!zircon_syscall_interface_known_spec(215));
 }
 
 fn syscall_signal_mask_exec_smoke() {
@@ -2522,6 +2524,21 @@ fn verified_handle_fd_slot(open_fds: usize, limit: usize, replacing: bool) -> (o
         out == (replacing || open_fds < limit),
 {
     smros_handle_fd_slot_available_body!(open_fds, limit, replacing)
+}
+
+fn verified_handle_lookup_accepts(
+    retired: bool,
+    slot_generation: u32,
+    handle_generation: u32,
+    occupied: bool,
+) -> (out: bool)
+    ensures
+        out == (!retired && slot_generation == handle_generation && occupied),
+        retired ==> !out,
+        slot_generation != handle_generation ==> !out,
+        !occupied ==> !out,
+{
+    smros_handle_lookup_accepts_body!(retired, slot_generation, handle_generation, occupied)
 }
 
 fn verified_handle_next_generation(generation: u32, gen_max: u32) -> (out: Option<u32>)
