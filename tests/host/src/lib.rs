@@ -13822,6 +13822,86 @@ mod handle_namespace {
         assert!(fd_slot_available(4, 4, true));
         assert!(fd_slot_available(3, 4, false));
     }
+
+    /// F1 on the unmodified model: object id is the creator's encoded handle.
+    /// After a fork-clone, the next slot in each table mints the same id, and
+    /// a global table keyed by that id returns the parent's bytes for the child.
+    #[test]
+    fn f1_fork_clone_reuses_creator_handle_as_object_id() {
+        let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
+        let seeded = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let mut child = parent.try_clone().unwrap();
+        let parent_handle = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let child_handle = child
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let parent_id = parent.lookup(parent_handle, object_id).unwrap().object;
+        let child_id = child.lookup(child_handle, object_id).unwrap().object;
+        assert_eq!(parent_id, parent_handle);
+        assert_eq!(child_id, child_handle);
+        assert_ne!(parent_handle, seeded);
+        assert_eq!(
+            parent_id, child_id,
+            "F1 did not reproduce: forked tables minted distinct object ids"
+        );
+        let mut vmos = Vec::new();
+        vmos.push((parent_id, 0xA1u8));
+        vmos.push((child_id, 0xB2u8));
+        let observed = vmos.iter().find(|record| record.0 == child_id).unwrap().1;
+        assert_eq!(observed, 0xA1, "F1 did not reproduce: child read was isolated");
+    }
+
+    /// F2 on the unmodified model: the 20-bit generation wraps to 1, so the
+    /// handle closed `GEN_MAX` times resolves again.
+    #[test]
+    fn f2_generation_wrap_revives_closed_handle() {
+        let mut table = HandleNamespace::new(1);
+        let original = table
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let mut current = original;
+        let mut steps = 0u32;
+        loop {
+            table.close(current, object_id).unwrap();
+            current = table
+                .insert_encoded(|user| Object {
+                    object: user,
+                    obj_type: 1,
+                    rights: 0b111,
+                })
+                .unwrap();
+            steps = steps.saturating_add(1);
+            if current == original || steps > PROCESS_HANDLE_GENERATION_MAX {
+                break;
+            }
+        }
+        assert_eq!(steps, PROCESS_HANDLE_GENERATION_MAX);
+        assert_eq!(current, original, "F2 did not reproduce: generation did not wrap");
+        assert!(
+            table.lookup(original, object_id).is_some(),
+            "F2 did not reproduce: wrapped handle did not resolve"
+        );
+    }
 }
 
 mod kernel_budget_logic {
