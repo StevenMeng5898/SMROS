@@ -1773,10 +1773,10 @@ fn judge_status(expected_result: u64, detail: &'static str) -> FinishedCase {
 
 fn judge_vmo_koid_collision() -> FinishedCase {
     match crate::syscall::security_probe_vmo_koid_collision() {
-        Some(probe) if probe.object_ids_equal && probe.child_read_saw_parent => {
-            finished(Verdict::Pass, "f1-reproduced")
+        Some(probe) if !probe.object_ids_equal && !probe.child_read_saw_parent => {
+            finished(Verdict::Pass, "isolated")
         }
-        Some(_) => finished(Verdict::Fail, "f1-not-reproduced"),
+        Some(_) => finished(Verdict::Fail, "f1-reproduced"),
         None => finished(Verdict::Fail, "probe-error"),
     }
 }
