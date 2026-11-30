@@ -112,6 +112,9 @@ const LINUX_MAX_PROCESS_FDS: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct ProcessHandleObject {
+    /// Never-reused object identity. Owned objects use `alloc_koid`.
+    /// Adopted endpoints keep `object as u64` so the endpoint id stays the koid.
+    koid: u64,
     object: u32,
     obj_type: ObjectType,
     rights: u32,
@@ -764,6 +767,7 @@ struct LinuxSharedMemoryRecord {
 struct KernelHandleRecord {
     handle: u32,
     object_handle: u32,
+    koid: u64,
     obj_type: ObjectType,
     rights: u32,
 }
@@ -2090,6 +2094,7 @@ impl MemorySyscallState {
         handles.push(KernelHandleRecord {
             handle: root_vmar_handle,
             object_handle: root_vmar_handle,
+            koid: root_vmar_handle as u64,
             obj_type: ObjectType::Vmar,
             rights: crate::kernel_objects::default_rights_for_object(ObjectType::Vmar),
         });
@@ -2118,7 +2123,12 @@ impl MemorySyscallState {
 
     fn alloc_handle(&mut self) -> u32 {
         let handle = self.next_handle;
-        self.next_handle = self.next_handle.wrapping_add(1);
+        // Encoded process handles live at `0x4000_0000`. Stop before that
+        // prefix and never wrap back to a live id.
+        if handle == 0 || handle >= 0x4000_0000 {
+            panic!("kernel handle space exhausted");
+        }
+        self.next_handle = handle + 1;
         handle
     }
 
@@ -2126,6 +2136,7 @@ impl MemorySyscallState {
         &mut self,
         handle: u32,
         object_handle: u32,
+        koid: u64,
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
@@ -2139,6 +2150,7 @@ impl MemorySyscallState {
         self.handles.push(KernelHandleRecord {
             handle,
             object_handle,
+            koid,
             obj_type,
             rights,
         });
@@ -2149,6 +2161,7 @@ impl MemorySyscallState {
         self.register_handle(
             handle,
             handle,
+            handle as u64,
             obj_type,
             default_rights_for_object(obj_type),
         )
@@ -2160,7 +2173,7 @@ impl MemorySyscallState {
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
-        self.register_handle(handle, handle, obj_type, rights)
+        self.register_handle(handle, handle, handle as u64, obj_type, rights)
     }
 
     fn alloc_object_handle(&mut self, obj_type: ObjectType) -> u32 {
@@ -2183,6 +2196,7 @@ impl MemorySyscallState {
         self.handles.push(KernelHandleRecord {
             handle: self.root_vmar_handle,
             object_handle: self.root_vmar_handle,
+            koid: self.root_vmar_handle as u64,
             obj_type: ObjectType::Vmar,
             rights: default_rights_for_object(ObjectType::Vmar),
         });
@@ -2254,8 +2268,11 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|user| ProcessHandleObject {
-            object: user,
+        let koid = crate::kernel_objects::cap::alloc_koid();
+        let object = crate::kernel_objects::cap::object_key_for_koid(koid);
+        handles.insert_encoded(|_user| ProcessHandleObject {
+            koid,
+            object,
             obj_type,
             rights,
             owns_object: true,
@@ -2265,6 +2282,7 @@ impl MemorySyscallState {
     fn insert_process_alias(
         &mut self,
         pid: usize,
+        koid: u64,
         object: u32,
         obj_type: ObjectType,
         rights: u32,
@@ -2274,6 +2292,7 @@ impl MemorySyscallState {
             return Err(HandleNamespaceError::Missing);
         };
         handles.insert_encoded(|_user| ProcessHandleObject {
+            koid,
             object,
             obj_type,
             rights,
@@ -2296,6 +2315,7 @@ impl MemorySyscallState {
             return Err(HandleNamespaceError::Missing);
         };
         handles.insert_external(ProcessHandleObject {
+            koid: object as u64,
             object,
             obj_type,
             rights,
@@ -2392,6 +2412,7 @@ impl MemorySyscallState {
             return Some(KernelHandleRecord {
                 handle,
                 object_handle: object.object,
+                koid: object.koid,
                 obj_type: object.obj_type,
                 rights: object.rights,
             });
@@ -2442,11 +2463,24 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
             return self
-                .insert_process_alias(pid, record.object_handle, record.obj_type, rights, false)
+                .insert_process_alias(
+                    pid,
+                    record.koid,
+                    record.object_handle,
+                    record.obj_type,
+                    rights,
+                    false,
+                )
                 .map_err(|_| ZxError::ErrNoMemory);
         }
         let new_handle = self.alloc_handle();
-        if self.register_handle(new_handle, record.object_handle, record.obj_type, rights) {
+        if self.register_handle(
+            new_handle,
+            record.object_handle,
+            record.koid,
+            record.obj_type,
+            rights,
+        ) {
             Ok(new_handle)
         } else {
             Err(ZxError::ErrNoMemory)
@@ -2472,7 +2506,14 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
             let new_handle = self
-                .insert_process_alias(pid, record.object_handle, record.obj_type, rights, false)
+                .insert_process_alias(
+                    pid,
+                    record.koid,
+                    record.object_handle,
+                    record.obj_type,
+                    rights,
+                    false,
+                )
                 .map_err(|_| ZxError::ErrNoMemory)?;
             if self.forget_process_handle(pid, handle) {
                 return Ok(new_handle);
@@ -2481,7 +2522,13 @@ impl MemorySyscallState {
             return Err(ZxError::ErrBadHandle);
         }
         let new_handle = self.alloc_handle();
-        if !self.register_handle(new_handle, record.object_handle, record.obj_type, rights) {
+        if !self.register_handle(
+            new_handle,
+            record.object_handle,
+            record.koid,
+            record.obj_type,
+            rights,
+        ) {
             return Err(ZxError::ErrNoMemory);
         }
         if self.release_single_handle_record(handle) {
@@ -2546,6 +2593,7 @@ impl MemorySyscallState {
 
     fn reborn_process_object(value: &ProcessHandleObject, _user: u32) -> ProcessHandleObject {
         ProcessHandleObject {
+            koid: value.koid,
             object: value.object,
             obj_type: value.obj_type,
             rights: value.rights,
@@ -4520,13 +4568,20 @@ pub(crate) fn security_probe_handle_generation_wrap() -> bool {
 pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32, ()> {
     let state = memory_state();
     let _ = state.process_resources_mut(pid);
-    let handle = state
+    let user = state
         .insert_owned_process_handle(pid, ObjectType::Vmo, rights)
         .map_err(|_| ())?;
+    let object = state
+        .lookup_process_handle(pid, user)
+        .map(|entry| entry.object)
+        .ok_or(())?;
     let mut vmo = Vmo::new_paged_with_resizable(false, 1).ok_or(())?;
-    vmo.handle = HandleValue(handle);
-    state.vmos.push(VmoRecord { handle, vmo });
-    Ok(handle)
+    vmo.handle = HandleValue(object);
+    state.vmos.push(VmoRecord {
+        handle: object,
+        vmo,
+    });
+    Ok(user)
 }
 
 #[derive(Clone, Copy)]
@@ -13096,9 +13151,14 @@ pub fn sys_vmo_replace_as_executable(handle: u32, _vmex: u32, out_handle: &mut u
         .resolve_handle(handle, ObjectType::Vmo)
         .ok_or(ZxError::ErrNotFound)?;
     let executable_handle = state.alloc_handle();
+    let koid = state
+        .handle_record(handle)
+        .map(|record| record.koid)
+        .unwrap_or(object_handle as u64);
     if !state.register_handle(
         executable_handle,
         object_handle,
+        koid,
         ObjectType::Vmo,
         executable_rights,
     ) {
