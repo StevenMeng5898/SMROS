@@ -31,6 +31,9 @@ pub enum HandleNamespaceError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HandleSlot<T> {
     pub generation: u32,
+    /// Set when the generation reaches `PROCESS_HANDLE_GENERATION_MAX`.
+    /// A retired slot is never handed out again.
+    pub retired: bool,
     pub value: Option<T>,
 }
 
@@ -38,6 +41,7 @@ impl<T> HandleSlot<T> {
     const fn empty() -> Self {
         Self {
             generation: 1,
+            retired: false,
             value: None,
         }
     }
@@ -66,7 +70,11 @@ impl<T> HandleNamespace<T> {
     }
 
     pub fn free_slots(&self) -> usize {
-        let holes = self.slots.iter().filter(|slot| slot.value.is_none()).count();
+        let holes = self
+            .slots
+            .iter()
+            .filter(|slot| slot.value.is_none() && !slot.retired)
+            .count();
         let unallocated = self.limit.saturating_sub(self.slots.len());
         holes + unallocated
     }
@@ -91,17 +99,31 @@ impl<T> HandleNamespace<T> {
 
 impl<T: Copy> HandleNamespace<T> {
     pub fn lookup(&self, handle: u32, object_id: impl Fn(&T) -> u32) -> Option<&T> {
-        if let Some((index, generation)) = decode_process_handle(handle) {
-            let slot = self.slots.get(index)?;
-            if !smros_handle_generation_matches_body!(slot.generation, generation) {
-                return None;
-            }
-            return slot.value.as_ref();
+        let _ = object_id;
+        let (index, generation) = decode_process_handle(handle)?;
+        let slot = self.slots.get(index)?;
+        if slot.retired || !smros_handle_generation_matches_body!(slot.generation, generation) {
+            return None;
         }
+        slot.value.as_ref()
+    }
+
+    /// Kernel-internal scan for an adopted object id. User lookup does not call this.
+    pub fn find_by_object(&self, object: u32, object_id: impl Fn(&T) -> u32) -> Option<&T> {
         self.slots.iter().find_map(|slot| {
             slot.value
                 .as_ref()
-                .filter(|value| object_id(value) == handle)
+                .filter(|value| !slot.retired && object_id(value) == object)
+        })
+    }
+
+    pub fn encoded_handle_for_object(&self, object: u32, object_id: impl Fn(&T) -> u32) -> Option<u32> {
+        self.slots.iter().enumerate().find_map(|(index, slot)| {
+            let value = slot.value.as_ref()?;
+            if slot.retired || object_id(value) != object {
+                return None;
+            }
+            encode_process_handle(index, slot.generation)
         })
     }
 
@@ -120,26 +142,48 @@ impl<T: Copy> HandleNamespace<T> {
     }
 
     pub fn close(&mut self, handle: u32, object_id: impl Fn(&T) -> u32) -> Result<T, HandleNamespaceError> {
-        let index = if let Some((index, generation)) = decode_process_handle(handle) {
-            let slot = self.slots.get(index).ok_or(HandleNamespaceError::Missing)?;
-            if !smros_handle_generation_matches_body!(slot.generation, generation)
-                || slot.value.is_none()
-            {
-                return Err(HandleNamespaceError::Missing);
-            }
-            index
-        } else {
-            self.slots
-                .iter()
-                .position(|slot| {
-                    slot.value
-                        .as_ref()
-                        .is_some_and(|value| object_id(value) == handle)
-                })
-                .ok_or(HandleNamespaceError::Missing)?
+        let _ = object_id;
+        let Some((index, generation)) = decode_process_handle(handle) else {
+            return Err(HandleNamespaceError::Missing);
         };
-        let value = self.slots[index].value.take().ok_or(HandleNamespaceError::Missing)?;
-        self.slots[index].generation = next_generation(self.slots[index].generation);
+        let slot = self.slots.get(index).ok_or(HandleNamespaceError::Missing)?;
+        if slot.retired
+            || !smros_handle_generation_matches_body!(slot.generation, generation)
+            || slot.value.is_none()
+        {
+            return Err(HandleNamespaceError::Missing);
+        }
+        self.take_slot(index)
+    }
+
+    pub fn close_by_object(
+        &mut self,
+        object: u32,
+        object_id: impl Fn(&T) -> u32,
+    ) -> Result<T, HandleNamespaceError> {
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| {
+                !slot.retired
+                    && slot
+                        .value
+                        .as_ref()
+                        .is_some_and(|value| object_id(value) == object)
+            })
+            .ok_or(HandleNamespaceError::Missing)?;
+        self.take_slot(index)
+    }
+
+    fn take_slot(&mut self, index: usize) -> Result<T, HandleNamespaceError> {
+        let value = self.slots[index]
+            .value
+            .take()
+            .ok_or(HandleNamespaceError::Missing)?;
+        match next_generation(self.slots[index].generation) {
+            Some(generation) => self.slots[index].generation = generation,
+            None => self.slots[index].retired = true,
+        }
         Ok(value)
     }
 
@@ -236,7 +280,11 @@ impl<T: Copy> HandleNamespace<T> {
     }
 
     fn reserve_slot(&mut self) -> Result<usize, HandleNamespaceError> {
-        if let Some(index) = self.slots.iter().position(|slot| slot.value.is_none()) {
+        if let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.value.is_none() && !slot.retired)
+        {
             return Ok(index);
         }
         if self.slots.len() >= self.limit {
@@ -293,11 +341,10 @@ macro_rules! smros_handle_authorize_body {
 
 macro_rules! smros_handle_next_generation_body {
     ($generation:expr, $gen_max:expr) => {{
-        let next = $generation.wrapping_add(1);
-        if next == 0 || next > $gen_max {
-            1u32
+        if $generation >= $gen_max {
+            None
         } else {
-            next
+            Some($generation + 1)
         }
     }};
 }
@@ -345,7 +392,7 @@ pub fn authorize_handle_use(
     }
 }
 
-fn next_generation(generation: u32) -> u32 {
+fn next_generation(generation: u32) -> Option<u32> {
     smros_handle_next_generation_body!(generation, PROCESS_HANDLE_GENERATION_MAX)
 }
 
