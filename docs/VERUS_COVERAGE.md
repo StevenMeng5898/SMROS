@@ -156,7 +156,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Armed deadline comparison. Serial output and system_reset are not in this file.
 - `src/kernel_objects/cap.rs`
   - 待证明
-    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step.
+    Allocator state, the arena, and the audit ring. `smros_cap_koid_step_body` is the proved step.
+- `src/kernel_objects/cap_cdt.rs`
+  - 待证明
+    Derivation, zombie close, and transitive revoke on a slot slice. Host tests check the shape.
 - `src/kernel_objects/cap_lock.rs`
   - 公理或可信计算基
     Spinlock trusted computing base for capability globals. SMP replaces this module.

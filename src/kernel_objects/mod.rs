@@ -18,6 +18,7 @@
 // Module declarations
 pub mod campaign_watch;
 pub mod cap;
+pub mod cap_cdt;
 pub mod cap_lock;
 pub mod channel;
 pub mod compat;

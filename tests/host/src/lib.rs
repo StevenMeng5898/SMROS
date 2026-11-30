@@ -13924,6 +13924,65 @@ mod cap_koid {
     }
 }
 
+mod cap_cdt {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/cap_cdt.rs"
+    ));
+
+    fn fresh() -> [CapNode; 8] {
+        [CapNode::empty(); 8]
+    }
+
+    #[test]
+    fn derive_close_leaves_a_zombie_until_the_child_is_gone() {
+        let mut slots = fresh();
+        let known = CAP_RIGHT_DUPLICATE | CAP_RIGHT_READ | CAP_RIGHT_REVOKE;
+        let root = cap_create_root(&mut slots, 1, known, 1).unwrap();
+        let child = cap_derive(&mut slots, root, CAP_RIGHT_READ, known, 2).unwrap();
+        cap_close(&mut slots, root).unwrap();
+        assert_eq!(slots[cap_index(root) as usize].state, CAP_ZOMBIE);
+        assert!(cap_live(&slots, child));
+        cap_close(&mut slots, child).unwrap();
+        assert_eq!(slots[cap_index(root) as usize].state, CAP_EMPTY);
+        assert!(cap_attenuation_holds(&slots));
+    }
+
+    #[test]
+    fn revoke_kills_every_descendant_and_blocks_growth() {
+        let mut slots = fresh();
+        let known = CAP_RIGHT_DUPLICATE | CAP_RIGHT_REVOKE | CAP_RIGHT_READ | CAP_RIGHT_WRITE;
+        let root_rights = CAP_RIGHT_DUPLICATE | CAP_RIGHT_REVOKE | CAP_RIGHT_READ;
+        let root = cap_create_root(&mut slots, 3, root_rights, 1).unwrap();
+        let child = cap_derive(&mut slots, root, CAP_RIGHT_DUPLICATE | CAP_RIGHT_READ, known, 2).unwrap();
+        let grand = cap_derive(&mut slots, child, CAP_RIGHT_READ, known, 3).unwrap();
+        assert!(cap_derive(&mut slots, root, CAP_RIGHT_WRITE, known, 2).is_err());
+        assert_eq!(cap_revoke(&mut slots, root, CAP_REVOKE_SELF).unwrap(), 3);
+        assert!(!cap_live(&slots, root));
+        assert!(!cap_live(&slots, child));
+        assert!(!cap_live(&slots, grand));
+        slots[cap_index(root) as usize].revoking = true;
+        assert_eq!(
+            cap_derive(&mut slots, root, CAP_RIGHT_READ, known, 1),
+            Err(CapError::BadState)
+        );
+    }
+
+    #[test]
+    fn readonly_open_rights_reject_write_with_ebadf_or_eacces() {
+        let rights = open_flag_rights(true, false, false);
+        assert_eq!(rights & CAP_RIGHT_WRITE, 0);
+        assert_ne!(rights & CAP_RIGHT_READ, 0);
+        assert_eq!(cap_error_errno(true, false), 9);
+        assert_eq!(cap_error_errno(false, true), 13);
+        assert_eq!(attenuate(CAP_RIGHT_READ, CAP_RIGHT_WRITE, CAP_RIGHT_READ | CAP_RIGHT_WRITE), None);
+        assert_eq!(
+            attenuate(CAP_RIGHT_READ | CAP_RIGHT_WRITE, CAP_SAME_RIGHTS, CAP_RIGHT_READ | CAP_RIGHT_WRITE),
+            Some(CAP_RIGHT_READ | CAP_RIGHT_WRITE)
+        );
+    }
+}
+
 mod kernel_budget_logic {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -17,4 +17,4 @@ Transfer locks two process tables in ascending pid order. Do not acquire
 
 | Global | Module | Protects | Assumption |
 |---|---|---|---|
-| `KOIDS` | `src/kernel_objects/cap.rs` | monotonic `next` koid | `alloc_koid` holds `cap_lock` for the read-increment. Koids are never reused. Exhaustion panics. |
+| `CAPS` | `src/kernel_objects/cap.rs` | next koid, cap arena, audit ring | One `CapLock`. `alloc_koid`, derive, close, revoke, and audit append hold it for the whole update. Koids are never reused. The audit ring drops the oldest record and increments `audit_dropped` when it wraps. |
