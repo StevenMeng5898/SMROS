@@ -4427,6 +4427,114 @@ pub(crate) fn revoke_created_handle(handle: u32) {
     }
 }
 
+pub(crate) struct SecurityVmoCollision {
+    pub object_ids_equal: bool,
+    pub child_read_saw_parent: bool,
+}
+
+/// M0 probe. Two fresh process tables, one of them a fork-clone of the other,
+/// each create a VMO the way `insert_owned_process_handle` does today (object
+/// id = encoded creator handle). Returns whether those ids collided and
+/// whether a global `vmos` lookup of the child id observed the parent's byte.
+pub(crate) fn security_probe_vmo_koid_collision() -> Option<SecurityVmoCollision> {
+    const PID_A: usize = 0x00c0_f1a1;
+    const PID_B: usize = 0x00c0_f1b2;
+    let state = memory_state();
+    if state.process_resources(PID_A).is_some() || state.process_resources(PID_B).is_some() {
+        return None;
+    }
+    let _ = state.process_resources_mut(PID_A);
+    let _ = state.process_resources_mut(PID_B);
+    let rights = default_rights_for_object(ObjectType::Vmo);
+    let mut created_ids: Option<(u32, u32)> = None;
+    let outcome = (|| {
+        let _seeded = state
+            .insert_owned_process_handle(PID_A, ObjectType::Vmo, rights)
+            .ok()?;
+        let cloned = state.process_resources(PID_A)?.handles.try_clone().ok()?;
+        state.process_resources_mut(PID_B).handles = cloned;
+        let user_a = state
+            .insert_owned_process_handle(PID_A, ObjectType::Vmo, rights)
+            .ok()?;
+        let user_b = state
+            .insert_owned_process_handle(PID_B, ObjectType::Vmo, rights)
+            .ok()?;
+        let id_a = state.lookup_process_handle(PID_A, user_a)?.object;
+        let id_b = state.lookup_process_handle(PID_B, user_b)?.object;
+        let mut vmo_a = Vmo::new_paged_with_resizable(false, 1)?;
+        vmo_a.write(0, &[0xA1]).ok()?;
+        let mut vmo_b = Vmo::new_paged_with_resizable(false, 1)?;
+        vmo_b.write(0, &[0xB2]).ok()?;
+        state.vmos.try_reserve(2).ok()?;
+        created_ids = Some((id_a, id_b));
+        state.vmos.push(VmoRecord {
+            handle: id_a,
+            vmo: vmo_a,
+            accounted_pid: 0,
+            accounted_bytes: 0,
+        });
+        state.vmos.push(VmoRecord {
+            handle: id_b,
+            vmo: vmo_b,
+            accounted_pid: 0,
+            accounted_bytes: 0,
+        });
+        let mut buf = [0u8; 1];
+        let child_read_saw_parent = state.vmos.iter().find(|record| record.handle == id_b).and_then(
+            |record| {
+                record.vmo.read(0, &mut buf).ok()?;
+                Some(buf[0] == 0xA1)
+            },
+        )?;
+        Some((id_a == id_b, child_read_saw_parent))
+    })();
+    if let Some((id_a, id_b)) = created_ids {
+        security_probe_vmo_cleanup(state, PID_A, PID_B, Some(id_a), Some(id_b));
+    } else {
+        security_probe_vmo_cleanup(state, PID_A, PID_B, None, None);
+    }
+    outcome.map(|(object_ids_equal, child_read_saw_parent)| SecurityVmoCollision {
+        object_ids_equal,
+        child_read_saw_parent,
+    })
+}
+
+fn security_probe_vmo_cleanup(
+    state: &mut MemorySyscallState,
+    pid_a: usize,
+    pid_b: usize,
+    id_a: Option<u32>,
+    id_b: Option<u32>,
+) {
+    state.vmos.retain(|record| Some(record.handle) != id_a && Some(record.handle) != id_b);
+    state
+        .linux_process_resources
+        .retain(|resources| resources.pid != pid_a && resources.pid != pid_b);
+}
+
+/// M0 probe. Close and reopen one slot until the generation space is exhausted.
+/// Returns true when the original encoded handle resolves again.
+pub(crate) fn security_probe_handle_generation_wrap() -> bool {
+    let mut table = HandleNamespace::<u32>::new(1);
+    let Ok(original) = table.insert_encoded(|user| user) else {
+        return false;
+    };
+    let mut current = original;
+    for _ in 0..PROCESS_HANDLE_GENERATION_MAX {
+        if table.close(current, |value| *value).is_err() {
+            return false;
+        }
+        current = match table.insert_encoded(|user| user) {
+            Ok(handle) => handle,
+            Err(_) => return false,
+        };
+        if current == original {
+            return table.lookup(original, |value| *value).is_some();
+        }
+    }
+    table.lookup(original, |value| *value).is_some()
+}
+
 pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32, ()> {
     let state = memory_state();
     let _ = state.process_resources_mut(pid);
