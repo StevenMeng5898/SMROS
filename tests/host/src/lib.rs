@@ -12058,12 +12058,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
 #[test]
 fn hermes_opening_suites_gate_test_all_and_round_trip() {
     use hermes_shell_logic::{
-        extra_phases_pass, extra_stage_allows_unavailable, format_resume_state,
-        parse_campaign_options, parse_resume_state, posix_phase_pass, sectest_phase_pass,
-        test_all_overall_pass, HermesCampaignMode, HermesExtraStage, HermesPosixPhase,
-        HermesResumeKind, HermesResumeState, HermesSectestPhase, HermesSuiteDisposition,
-        HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT, HERMES_POSIXTEST_ALL_EXPECTED,
-        HERMES_RESUME_TEXT_CAPACITY, HERMES_SECTEST_ALL_CASES,
+        extra_phases_pass, extra_stage_allows_unavailable, extra_stage_is_campaign,
+        format_resume_state, fresh_extra_stages, parse_campaign_options, parse_resume_state,
+        posix_phase_pass, sectest_phase_pass, test_all_overall_pass, HermesCampaignMode,
+        HermesExtraStage, HermesPosixPhase, HermesResumeKind, HermesResumeState,
+        HermesSectestPhase, HermesSuiteDisposition, HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT,
+        HERMES_POSIXTEST_ALL_EXPECTED, HERMES_RESUME_TEXT_CAPACITY, HERMES_SECTEST_ALL_CASES,
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
@@ -12163,9 +12163,18 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     ));
     assert!(extra_stage_allows_unavailable(HermesExtraStage::Verus));
     assert!(!extra_stage_allows_unavailable(HermesExtraStage::CbmcFutex));
-    assert!(!extra_stage_allows_unavailable(
-        HermesExtraStage::PosixBaseline
-    ));
+    assert!(!extra_stage_is_campaign(HermesExtraStage::PosixBaseline));
+    assert!(extra_stage_is_campaign(HermesExtraStage::PosixStage));
+    assert_eq!(HermesExtraStage::PosixBaseline.index(), 9);
+    let skipped_baseline = fresh_extra_stages(0);
+    assert_eq!(
+        skipped_baseline[HermesExtraStage::PosixBaseline.index()].disposition,
+        HermesSuiteDisposition::Skip
+    );
+    assert_eq!(
+        skipped_baseline[HermesExtraStage::PosixStage.index()].disposition,
+        HermesSuiteDisposition::Pending
+    );
     let mut extra = [hermes_shell_logic::HermesCountedPhase::legacy(); HERMES_EXTRA_STAGE_COUNT];
     extra[HermesExtraStage::Verus.index()] = hermes_shell_logic::HermesCountedPhase {
         disposition: HermesSuiteDisposition::Done,
@@ -12175,6 +12184,13 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     };
     assert!(extra_phases_pass(&extra));
     extra[HermesExtraStage::PosixBaseline.index()] = hermes_shell_logic::HermesCountedPhase {
+        disposition: HermesSuiteDisposition::Done,
+        pass: 0,
+        fail: 1600,
+        unavailable: 0,
+    };
+    assert!(extra_phases_pass(&extra));
+    extra[HermesExtraStage::El0.index()] = hermes_shell_logic::HermesCountedPhase {
         disposition: HermesSuiteDisposition::Done,
         pass: 0,
         fail: 0,

@@ -447,7 +447,6 @@ def fixed_test_jobs() -> set[str]:
         "posix-audit",
         "posix-build",
         "posix-stage",
-        "posix-baseline",
         "launcher-test",
         "verus",
         "cbmc-futex",
@@ -523,83 +522,6 @@ def cbmc_present() -> bool:
     return shutil.which("cbmc") is not None
 
 
-def baseline_reference_summary(job: str, output: str) -> str | None:
-    """A finished qemu-user reference is success even when some tests miss.
-
-    `make posix-baseline` exits non-zero unless every selected test passes.
-    This environment's reference is a failure baseline: the harness ran all
-    1600 tests and published results. A `baseline failed:` line is a harness
-    error and stays a job failure.
-    """
-    if job != "posix-baseline" or "baseline failed:" in output:
-        return None
-    selected = None
-    passed = None
-    for line in output.splitlines():
-        if "selected=" not in line or "passed=" not in line or "results=" not in line:
-            continue
-        fields = {}
-        for part in line.replace(",", " ").split():
-            if "=" not in part:
-                continue
-            key, value = part.split("=", 1)
-            fields[key] = value
-        if fields.get("selected", "").isdigit() and fields.get("passed", "").isdigit():
-            selected = int(fields["selected"])
-            passed = int(fields["passed"])
-    if selected is None or passed is None or selected <= 0 or passed > selected:
-        return None
-    results = fields.get("results", "")
-    identity = baseline_result_identity(results)
-    if identity is None:
-        return None
-    run_id, digest = identity
-    return (
-        f"reference_selected={selected}"
-        f"_reference_passed={passed}"
-        f"_reference_nonpass={selected - passed}"
-        f"_run_id={run_id}"
-        f"_results_sha256={digest}"
-        + "".join(
-            f"_{key}={fields[key]}"
-            for key in (
-                "emfile",
-                "rlimit_nofile",
-                "mqueue_queues_max",
-                "mqueue_msg_max",
-                "mqueue_msgsize_max",
-                "qemu_user",
-            )
-            if fields.get(key)
-        )
-    )
-
-
-def baseline_result_identity(results: str) -> tuple[str, str] | None:
-    """run_id and sha256 of the published qemu-user ndjson."""
-    if not results:
-        return None
-    path = Path(results)
-    if not path.is_file():
-        return None
-    raw = path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    run_id = None
-    for line in raw.decode("utf-8", "replace").splitlines():
-        if '"run_id"' not in line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if obj.get("record_type") == "run" and obj.get("run_id"):
-            run_id = str(obj["run_id"])
-            break
-    if not run_id or any(char.isspace() for char in run_id):
-        return None
-    return run_id, digest
-
-
 def verus_stopped_before_proofs(output: str) -> bool:
     """The coverage audit gates `make verus` before any harness runs.
 
@@ -614,14 +536,6 @@ def verus_stopped_before_proofs(output: str) -> bool:
     return any(marker in output for marker in markers)
 
 
-def qemu_user_available() -> bool:
-    if shutil.which("qemu-aarch64"):
-        return True
-    if (ROOT / ".tools" / "qemu-user" / "current" / "qemu-aarch64").is_file():
-        return True
-    return Path("/usr/bin/qemu-aarch64").is_file()
-
-
 def job_unavailable_reason(job: str) -> str | None:
     """Missing tools are UNAVAILABLE, never a silent pass."""
     if job == "verus" and not verus_toolchain_present():
@@ -631,8 +545,6 @@ def job_unavailable_reason(job: str) -> str | None:
             return "UNAVAILABLE_qemu"
         if not (ROOT / "kernel8.img").is_file():
             return "UNAVAILABLE_kernel"
-    if job == "posix-baseline" and not qemu_user_available():
-        return "UNAVAILABLE_qemu-user"
     if job == "cbmc-futex" and not cbmc_present():
         return "UNAVAILABLE_toolchain"
     return None
@@ -1013,13 +925,6 @@ def run_test_job(values: dict[str, str]) -> str:
         )
         if result.returncode == 0:
             return f"OK job={job} status=0 summary={summary}\n"
-        reference = baseline_reference_summary(job, output)
-        if reference is not None:
-            print(
-                f"smros-vm-launcher: job={job} status=0 summary={reference}",
-                flush=True,
-            )
-            return f"OK job={job} status=0 summary={reference}\n"
         if job == "verus" and verus_stopped_before_proofs(output):
             print(
                 f"smros-vm-launcher: job={job} status=unavailable "

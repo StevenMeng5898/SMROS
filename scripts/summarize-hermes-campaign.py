@@ -235,10 +235,6 @@ def _problems(kept, text, diff_paths=None):
             problems.append("sectest-fail")
             break
     for line in kept:
-        # posix-baseline's fail count is the qemu-user reference miss total.
-        # The campaign stays PASS when that stage publishes every selected test.
-        if line.startswith("Hermes phase posix-baseline "):
-            continue
         if line.startswith("Hermes phase ") and any(value != 0 for value in _fail_values(line)):
             problems.append("phase-fail")
             break
@@ -267,8 +263,6 @@ def _problems(kept, text, diff_paths=None):
         run_id = re.search(r"(?:^|_)run_id=[0-9a-f]{16,64}(?:_|$)", line)
         if match and run_id:
             claimed_hashes.append(match.group(1))
-    if not claimed_hashes:
-        problems.append("missing-baseline-identity")
     published = _published_results_sha256()
     if claimed_hashes and published and (
         len(set(published)) != 1 or any(value != published[0] for value in claimed_hashes)
@@ -344,12 +338,6 @@ def _passing_serial():
         "Hermes phase guest phase=done pass=7 fail=0 unavailable=0\n"
         "Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 unresolved=0 timeout=0 launch_errors=0\n"
         "Hermes phase sectest phase=done pass=91 fail=0 xfail=0 xpass=0 ids=91/91 undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
-        "Hermes phase posix-baseline phase=done pass=1392 fail=208 unavailable=0\n"
-        "Host stage PASS reference_selected=1600_reference_passed=1392_reference_nonpass=208_run_id=0123456789abcdef_results_sha256="
-        + (
-            (_published_results_sha256() or ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"])[0]
-        )
-        + "\n"
         "Hermes test-all summary posixtest=1600/1600 fail=0 sectest=91/0/0/0 overall=PASS\n"
         "Hermes test-all result: PASS\n"
     )
@@ -445,25 +433,6 @@ def main():
                 _passing_serial().replace("sectest=91/0/0/0", "sectest=80/0/0/0"),
                 "summary-mismatch",
                 "sectest=80/0",
-            ),
-            (
-                "\n".join(
-                    line
-                    for line in _passing_serial().splitlines()
-                    if not line.startswith("Host stage ")
-                )
-                + "\n",
-                "missing-baseline-identity",
-                "deleted Host stage line",
-            ),
-            (
-                re.sub(
-                    r"results_sha256=[0-9a-f]{64}",
-                    "results_sha256=" + ("ab" * 32),
-                    _passing_serial(),
-                ),
-                "baseline-sha-mismatch",
-                "wrong results_sha256",
             ),
             (
                 _passing_serial()

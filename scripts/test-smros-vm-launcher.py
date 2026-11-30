@@ -30,22 +30,6 @@ class HermesHostTestProtocolTests(unittest.TestCase):
         self.assertIn("guest_session=0", LAUNCHER.launcher_status())
         self.assertIn("expect_reboot=0", LAUNCHER.launcher_status())
 
-    def test_qemu_user_available_falls_back_to_usr_bin(self) -> None:
-        with mock.patch.object(LAUNCHER.shutil, "which", return_value=None):
-            local = LAUNCHER.ROOT / ".tools" / "qemu-user" / "current" / "qemu-aarch64"
-            if local.is_file():
-                self.assertTrue(LAUNCHER.qemu_user_available())
-            else:
-                self.assertEqual(
-                    LAUNCHER.qemu_user_available(),
-                    Path("/usr/bin/qemu-aarch64").is_file(),
-                )
-
-    def test_qemu_user_available_accepts_tools_install(self) -> None:
-        with mock.patch.object(LAUNCHER.shutil, "which", return_value=None):
-            with mock.patch.object(LAUNCHER.Path, "is_file", return_value=True):
-                self.assertTrue(LAUNCHER.qemu_user_available())
-
     def test_host_job_path_includes_local_qemu_user(self) -> None:
         env = LAUNCHER.test_job_environment()
         self.assertIn(str(LAUNCHER.ROOT / ".tools" / "qemu-user" / "current"), env["PATH"])
@@ -74,6 +58,7 @@ class HermesHostTestProtocolTests(unittest.TestCase):
             {"job": "verify"},
             {"job": "posixtest"},
             {"job": "posixtest all"},
+            {"job": "posix-baseline"},
             {"job": "ut", "command": "make clean"},
             {"command": "make ut"},
             {"job": ""},

@@ -150,6 +150,7 @@ pub enum HermesExtraStage {
     PosixAudit = 6,
     PosixBuild = 7,
     PosixStage = 8,
+    /// Resume slot 9. Not a campaign stage; `make posix-baseline` is host-only.
     PosixBaseline = 9,
     Launcher = 10,
     Verus = 11,
@@ -180,7 +181,9 @@ pub const HERMES_SECTEST_ONE_ID: &str = "el0-read-kernel-ram";
 /// `make posix-run` and `make posix-report` stay out of this list: they boot a
 /// second SMROS for the same 1600-test manifest the opening `posixtest all`
 /// already executed, and that runner's guest-start check cannot share this VM.
-pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 14] = [
+/// `make posix-baseline` is the host qemu-user reference and is not a campaign
+/// gate. Slot 9 stays in `HermesExtraStage` so resume.cfg indices do not shift.
+pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 13] = [
     HermesExtraStage::El0,
     HermesExtraStage::Skt,
     HermesExtraStage::St,
@@ -189,7 +192,6 @@ pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 14] = [
     HermesExtraStage::PosixAudit,
     HermesExtraStage::PosixBuild,
     HermesExtraStage::PosixStage,
-    HermesExtraStage::PosixBaseline,
     HermesExtraStage::Launcher,
     HermesExtraStage::Verus,
     HermesExtraStage::CbmcFutex,
@@ -270,11 +272,10 @@ pub fn extra_stage_allows_unavailable(stage: HermesExtraStage) -> bool {
     matches!(stage, HermesExtraStage::Verus)
 }
 
-/// `posix-baseline` publishes the qemu-user failure baseline. A completed run
-/// with some non-passing reference tests still passes this stage. The in-guest
-/// `posixtest all` remains the 1600/1600 SMROS gate. A harness error does not.
-pub fn extra_stage_allows_reference_misses(stage: HermesExtraStage) -> bool {
-    matches!(stage, HermesExtraStage::PosixBaseline)
+/// Retired extra-stage slots stay in the array for resume.cfg index stability.
+/// They never gate `hermes test-all`.
+pub fn extra_stage_is_campaign(stage: HermesExtraStage) -> bool {
+    !matches!(stage, HermesExtraStage::PosixBaseline)
 }
 
 /// Host stages the launcher may run once. Per-iteration jobs stay `ut` and `it`.
@@ -287,7 +288,6 @@ const HOST_STAGE_NAMES: &[&str] = &[
     "posix-audit",
     "posix-build",
     "posix-stage",
-    "posix-baseline",
     "launcher-test",
     "verus",
     "cbmc-futex",
@@ -963,7 +963,12 @@ pub fn fresh_extra_stages(skip_extra: u32) -> [HermesCountedPhase; HERMES_EXTRA_
     let mut extra = [HermesCountedPhase::pending(); HERMES_EXTRA_STAGE_COUNT];
     let mut index = 0usize;
     while index < HERMES_EXTRA_STAGE_COUNT {
-        if skip_extra & (1u32 << index) != 0 {
+        let skip_bit = skip_extra & (1u32 << index) != 0;
+        let retired = match HermesExtraStage::from_index(index) {
+            Some(stage) => !extra_stage_is_campaign(stage),
+            None => false,
+        };
+        if skip_bit || retired {
             extra[index] = HermesCountedPhase::skipped();
         }
         index += 1;
@@ -1027,14 +1032,13 @@ pub fn counted_phase_pass(
     phase: &HermesCountedPhase,
     min_pass: usize,
     allow_unavailable: bool,
-    allow_reference_misses: bool,
 ) -> bool {
     match phase.disposition {
         HermesSuiteDisposition::Legacy | HermesSuiteDisposition::Skip => true,
         HermesSuiteDisposition::Pending => false,
         HermesSuiteDisposition::Done => {
             if phase.fail != 0 {
-                return allow_reference_misses && phase.pass > 0 && phase.unavailable == 0;
+                return false;
             }
             if phase.unavailable > 0 {
                 return allow_unavailable && phase.pass == 0;
@@ -1049,11 +1053,13 @@ pub fn extra_phases_pass(extra: &[HermesCountedPhase; HERMES_EXTRA_STAGE_COUNT])
         let Some(stage) = HermesExtraStage::from_index(index) else {
             return false;
         };
+        if !extra_stage_is_campaign(stage) {
+            return true;
+        }
         counted_phase_pass(
             &extra[index],
             extra_stage_min_pass(stage),
             extra_stage_allows_unavailable(stage),
-            extra_stage_allows_reference_misses(stage),
         )
     })
 }

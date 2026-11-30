@@ -7163,6 +7163,8 @@ fn hermes_host_tests_use_fixed_enum_jobs_and_protocol() {
     assert!(launcher.contains("def fixed_test_jobs("));
     assert!(launcher.contains("\"skt\""));
     assert!(launcher.contains("\"verus\""));
+    assert!(!launcher.contains("\"posix-baseline\""));
+    assert!(!client.contains("PosixBaseline"));
     assert!(!launcher.contains("shell=True"));
     assert!(launcher.contains("async_test_jobs=1"));
     assert!(launcher.contains("def start_test_job"));
@@ -12564,6 +12566,7 @@ fn cli_command_surface_and_host_job_protocol_are_closed() {
     assert!(launcher.contains("def fixed_test_jobs("));
     assert!(launcher.contains("\"skt\""));
     assert!(launcher.contains("\"verus\""));
+    assert!(!launcher.contains("\"posix-baseline\""));
     assert!(launcher.contains("def bounded_test_summary"));
     assert!(launcher.contains("leaving directory"));
     assert!(agent.contains("host jobs stay {ut,it}"));
