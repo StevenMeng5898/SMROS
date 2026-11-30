@@ -337,14 +337,30 @@ class HermesHostTestProtocolTests(unittest.TestCase):
 
     def test_guest_begin_bumps_session_and_drops_host_jobs(self) -> None:
         LAUNCHER.reset_jobs_for_tests()
-        first = LAUNCHER.start_test_job({"job": "ut"})
-        token = [
-            field.split("=", 1)[1]
-            for field in first.split()
-            if field.startswith("token=")
-        ][0]
-        self.assertEqual(LAUNCHER.current_guest_session(), 0)
-        begin = LAUNCHER.begin_guest_session()
+        # start_test_job runs the host command on a daemon thread and records it
+        # under a reused token. A real `make ut` still running after this test
+        # can mark the next test's token done. Finish a fake command first.
+        completed = subprocess.CompletedProcess(
+            args=["make", "ut"], returncode=0, stdout="ut ok\n", stderr=""
+        )
+        with mock.patch.object(LAUNCHER.subprocess, "run", return_value=completed):
+            first = LAUNCHER.start_test_job({"job": "ut"})
+            token = [
+                field.split("=", 1)[1]
+                for field in first.split()
+                if field.startswith("token=")
+            ][0]
+            self.assertEqual(LAUNCHER.current_guest_session(), 0)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                with LAUNCHER.JOBS_LOCK:
+                    state = LAUNCHER.JOBS.get(token, {}).get("state")
+                if state == "done":
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("host job did not finish")
+            begin = LAUNCHER.begin_guest_session()
         self.assertIn("guest_session=1", begin)
         self.assertIn("expect_reboot=0", begin)
         self.assertEqual(LAUNCHER.current_guest_session(), 1)
