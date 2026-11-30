@@ -2308,7 +2308,10 @@ impl MemorySyscallState {
         rights: u32,
         owns_object: bool,
     ) -> Result<(), HandleNamespaceError> {
-        if self.lookup_process_handle(pid, object).is_some() {
+        if self
+            .process_resources(pid)
+            .is_some_and(|resources| resources.handles.find_by_object(object, process_object_id).is_some())
+        {
             return Ok(());
         }
         let Some(handles) = self.process_handles_mut(pid) else {
@@ -2320,6 +2323,31 @@ impl MemorySyscallState {
             obj_type,
             rights,
             owns_object,
+        })
+    }
+
+    fn publish_encoded_object(
+        &mut self,
+        pid: usize,
+        object: u32,
+        obj_type: ObjectType,
+        rights: u32,
+    ) -> Result<u32, HandleNamespaceError> {
+        if let Some(existing) = self
+            .process_resources(pid)
+            .and_then(|resources| resources.handles.encoded_handle_for_object(object, process_object_id))
+        {
+            return Ok(existing);
+        }
+        let Some(handles) = self.process_handles_mut(pid) else {
+            return Err(HandleNamespaceError::Missing);
+        };
+        handles.insert_encoded(|_user| ProcessHandleObject {
+            koid: object as u64,
+            object,
+            obj_type,
+            rights,
+            owns_object: false,
         })
     }
 
@@ -2549,7 +2577,7 @@ impl MemorySyscallState {
         self.linux_process_resources.iter().find_map(|resources| {
             resources
                 .handles
-                .lookup(object, process_object_id)
+                .find_by_object(object, process_object_id)
                 .map(|_| resources.pid)
         })
     }
@@ -4413,19 +4441,29 @@ pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
         return Some(handle);
     }
     let pid = linux_process::current_pid().ok()?;
-    memory_state()
-        .lookup_process_handle(pid, handle)
+    let state = memory_state();
+    if let Some(object) = state.lookup_process_handle(pid, handle) {
+        return Some(object.object);
+    }
+    // An encoded value that missed its generation is dead. Do not scan.
+    if decode_process_handle(handle).is_some() {
+        return None;
+    }
+    state
+        .process_resources(pid)?
+        .handles
+        .find_by_object(handle, process_object_id)
         .map(|object| object.object)
 }
 
-pub(crate) fn publish_created_handle(handle: u32, obj_type: ObjectType) -> ZxResult<()> {
+pub(crate) fn publish_created_handle(handle: u32, obj_type: ObjectType) -> ZxResult<u32> {
     if !crate::syscall::uaccess::el0_syscall_active() {
-        return Ok(());
+        return Ok(handle);
     }
     let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
     let rights = default_rights_for_object(obj_type);
     memory_state()
-        .adopt_process_object(pid, handle, obj_type, rights, false)
+        .publish_encoded_object(pid, handle, obj_type, rights)
         .map_err(|_| ZxError::ErrNoMemory)
 }
 
