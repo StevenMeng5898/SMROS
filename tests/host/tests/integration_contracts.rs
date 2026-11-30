@@ -1364,9 +1364,16 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
     assert!(activate < serial);
     assert!(activate < unmask);
     assert!(smp.contains("psci_cpu_on("));
-    assert!(smp.contains("for cpu_id in 1..MAX_CPUS as u32"));
+    assert!(smp.contains("for cpu_id in 1..present as u32"));
+    assert!(smp.contains("present_cpu_count()"));
     assert!(!smp.contains("single-core security release is not complete"));
     assert!(smp.contains("interrupt::init_current_cpu(cpu_id)"));
+    let drivers = std::fs::read_to_string(
+        repository.join("src/kernel_lowlevel/ARM64/drivers.rs"),
+    )
+    .expect("read AArch64 drivers");
+    assert!(drivers.contains("DeviceKindMatch::Cpu"));
+    assert!(drivers.contains("pub fn present_cpu_count()"));
 }
 
 #[test]

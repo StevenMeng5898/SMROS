@@ -179,6 +179,7 @@ pub struct PlatformResources {
     pub gicr_base: usize,
     pub gicr_size: usize,
     pub timer_irq: u32,
+    pub cpu_count: usize,
 }
 
 #[repr(usize)]
@@ -374,6 +375,7 @@ static GICD_SIZE: AtomicUsize = AtomicUsize::new(QEMU_VIRT_GICD_SIZE);
 static GICR_BASE: AtomicUsize = AtomicUsize::new(QEMU_VIRT_GICR_BASE);
 static GICR_SIZE: AtomicUsize = AtomicUsize::new(QEMU_VIRT_GICR_SIZE);
 static TIMER_IRQ: AtomicUsize = AtomicUsize::new(QEMU_VIRT_TIMER_IRQ as usize);
+static PRESENT_CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 static RESOURCE_SOURCE: AtomicUsize = AtomicUsize::new(ResourceSource::Uninitialized as usize);
 
 pub fn init() -> bool {
@@ -526,6 +528,14 @@ pub fn gicr_base() -> usize {
     GICR_BASE.load(Ordering::Acquire)
 }
 
+pub fn present_cpu_count() -> usize {
+    ensure_initialized();
+    match PRESENT_CPU_COUNT.load(Ordering::Acquire) {
+        0 => 1,
+        count => count,
+    }
+}
+
 pub fn gicr_size() -> usize {
     ensure_initialized();
     GICR_SIZE.load(Ordering::Acquire)
@@ -605,6 +615,7 @@ fn cache_resources(index: usize, resources: PlatformResources) {
     GICR_BASE.store(resources.gicr_base, Ordering::Release);
     GICR_SIZE.store(resources.gicr_size, Ordering::Release);
     TIMER_IRQ.store(resources.timer_irq as usize, Ordering::Release);
+    PRESENT_CPU_COUNT.store(core::cmp::max(resources.cpu_count, 1), Ordering::Release);
     ACTIVE_PLATFORM_INDEX.store(index, Ordering::Release);
     RESOURCE_SOURCE.store(resources.source as usize, Ordering::Release);
     INIT_STATE.store(1, Ordering::Release);
@@ -647,6 +658,14 @@ fn platform_resources(index: usize) -> Result<PlatformResources, DriverError> {
         gicr_base: gicr_reg.base,
         gicr_size: gicr_reg.size,
         timer_irq: timer.irq()?,
+        cpu_count: core::cmp::max(
+            platform
+                .nodes
+                .iter()
+                .filter(|node| node.kind == DeviceKind::Cpu && node.is_available())
+                .count(),
+            1,
+        ),
     })
 }
 
@@ -744,6 +763,7 @@ impl FdtNodeScratch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DeviceKindMatch {
     None,
+    Cpu,
     Memory,
     Serial,
     InterruptControllerV2,
@@ -765,6 +785,7 @@ struct FdtParsedResources {
     gicr_base: Option<usize>,
     gicr_size: Option<usize>,
     timer_irq: Option<u32>,
+    cpu_count: usize,
 }
 
 impl FdtParsedResources {
@@ -782,6 +803,7 @@ impl FdtParsedResources {
             gicr_base: None,
             gicr_size: None,
             timer_irq: None,
+            cpu_count: 0,
         }
     }
 
@@ -791,6 +813,9 @@ impl FdtParsedResources {
         }
 
         match node.matched {
+            DeviceKindMatch::Cpu => {
+                self.cpu_count = self.cpu_count.saturating_add(1);
+            }
             DeviceKindMatch::Memory => {
                 if let Some(reg) = node.reg {
                     self.memory_base = Some(reg.base);
@@ -890,6 +915,7 @@ impl FdtParsedResources {
             gicr_base: self.gicr_base?,
             gicr_size: self.gicr_size?,
             timer_irq: self.timer_irq?,
+            cpu_count: core::cmp::max(self.cpu_count, 1),
         })
     }
 }
@@ -1052,7 +1078,10 @@ fn handle_fdt_property(
         } else {
             node.compatible_addr = value_addr;
             node.compatible_len = len;
-            node.matched = fdt_device_match(value_addr, len);
+            let matched = fdt_device_match(value_addr, len);
+            if matched != DeviceKindMatch::None {
+                node.matched = matched;
+            }
         }
         return Some(());
     }
@@ -1065,6 +1094,8 @@ fn handle_fdt_property(
     if fdt_string_eq(info.strings_base, info.strings_size, nameoff, "device_type") {
         if fdt_bytes_eq(value_addr, len, "memory") {
             node.matched = DeviceKindMatch::Memory;
+        } else if fdt_bytes_eq(value_addr, len, "cpu") {
+            node.matched = DeviceKindMatch::Cpu;
         }
         return Some(());
     }

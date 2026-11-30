@@ -391,17 +391,24 @@ fn wait_cpu_online(cpu_id: u32) -> bool {
     false
 }
 
-/// PSCI-start each secondary CPU up to the build-configured count.
+/// PSCI-start each present secondary CPU, capped by the build-configured count.
 ///
-/// `SMROS_CPUS` / `SMROS_LOGICAL_CPUS` size this array. QEMU `-smp` must
-/// expose at least that many vCPUs or PSCI returns NOT_PRESENT.
+/// QEMU `-smp` is read from the FDT cpu nodes. Calling PSCI CPU_ON for a
+/// missing vCPU does not return on this QEMU virt conduit, so the kernel must
+/// not probe absent CPUs.
 pub fn boot_all_cpus() {
     let mut serial = Serial::new();
     serial.init();
 
+    let present = core::cmp::min(
+        MAX_CPUS,
+        crate::kernel_lowlevel::drivers::present_cpu_count(),
+    );
     serial.write_str("[SMP] Hardware bring-up of ");
+    print_number(&mut serial, present as u32);
+    serial.write_str("/");
     print_number(&mut serial, MAX_CPUS as u32);
-    serial.write_str(" CPUs\n");
+    serial.write_str(" present CPUs\n");
 
     {
         let per_cpu = unsafe { &mut *per_cpu_mut() };
@@ -417,7 +424,7 @@ pub fn boot_all_cpus() {
         per_cpu.online_count.store(1, Ordering::Relaxed);
     }
 
-    for cpu_id in 1..MAX_CPUS as u32 {
+    for cpu_id in 1..present as u32 {
         match boot_secondary_cpu(cpu_id, secondary_stack_top(cpu_id)) {
             Ok(()) => {
                 if !wait_cpu_online(cpu_id) {
