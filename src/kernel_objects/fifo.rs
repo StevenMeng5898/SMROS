@@ -220,20 +220,34 @@ impl FifoTable {
 
         self.endpoints[left_index].activate(left, right, elem_count, elem_size);
         self.endpoints[right_index].activate(right, left, elem_count, elem_size);
-        if crate::syscall::publish_created_handle(left.0, crate::kernel_objects::ObjectType::Fifo)
-            .is_err()
-            || crate::syscall::publish_created_handle(right.0, crate::kernel_objects::ObjectType::Fifo)
-                .is_err()
-        {
-            crate::syscall::revoke_created_handle(left.0);
-            crate::syscall::revoke_created_handle(right.0);
-            let _ = crate::syscall::with_raw_object_close(|| {
-                let _ = self.close(left);
-                let _ = self.close(right);
-            });
-            return Err(ZxError::ErrNoMemory);
-        }
-        Ok((left, right))
+        let user_left = match crate::syscall::publish_created_handle(
+            left.0,
+            crate::kernel_objects::ObjectType::Fifo,
+        ) {
+            Ok(user) => user,
+            Err(error) => {
+                let _ = crate::syscall::with_raw_object_close(|| {
+                    let _ = self.close(left);
+                    let _ = self.close(right);
+                });
+                return Err(error);
+            }
+        };
+        let user_right = match crate::syscall::publish_created_handle(
+            right.0,
+            crate::kernel_objects::ObjectType::Fifo,
+        ) {
+            Ok(user) => user,
+            Err(error) => {
+                crate::syscall::revoke_created_handle(user_left);
+                let _ = crate::syscall::with_raw_object_close(|| {
+                    let _ = self.close(left);
+                    let _ = self.close(right);
+                });
+                return Err(error);
+            }
+        };
+        Ok((HandleValue(user_left), HandleValue(user_right)))
     }
 
     pub fn close(&mut self, handle: HandleValue) -> bool {

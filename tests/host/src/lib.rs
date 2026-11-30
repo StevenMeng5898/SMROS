@@ -14312,7 +14312,8 @@ mod handle_namespace {
         assert!(fd_slot_available(3, 4, false));
     }
 
-    /// Encoded handles still match across tables. Object identity is the koid.
+    /// Encoded handles still match across tables. M0 recorded that using them
+    /// as object ids collides. Object identity is now the koid step below.
     #[test]
     fn encoded_handles_still_match_across_fork_clones() {
         let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
@@ -14341,10 +14342,10 @@ mod handle_namespace {
         assert_eq!(parent_handle, child_handle);
     }
 
-    /// F2 on the unmodified model: the 20-bit generation wraps to 1, so the
-    /// handle closed `GEN_MAX` times resolves again.
+    /// F2: a slot retires at GEN_MAX. The original handle stays dead, and the
+    /// slot is not issued again.
     #[test]
-    fn f2_generation_wrap_revives_closed_handle() {
+    fn f2_generation_retires_instead_of_reviving_a_closed_handle() {
         let mut table = HandleNamespace::new(1);
         let original = table
             .insert_encoded(|user| Object {
@@ -14354,8 +14355,7 @@ mod handle_namespace {
             })
             .unwrap();
         let mut current = original;
-        let mut steps = 0u32;
-        loop {
+        for _ in 1..PROCESS_HANDLE_GENERATION_MAX {
             table.close(current, object_id).unwrap();
             current = table
                 .insert_encoded(|user| Object {
@@ -14364,16 +14364,20 @@ mod handle_namespace {
                     rights: 0b111,
                 })
                 .unwrap();
-            steps = steps.saturating_add(1);
-            if current == original || steps > PROCESS_HANDLE_GENERATION_MAX {
-                break;
-            }
+            assert_ne!(current, original);
         }
-        assert_eq!(steps, PROCESS_HANDLE_GENERATION_MAX);
-        assert_eq!(current, original, "F2 did not reproduce: generation did not wrap");
-        assert!(
-            table.lookup(original, object_id).is_some(),
-            "F2 did not reproduce: wrapped handle did not resolve"
+        table.close(current, object_id).unwrap();
+        assert!(table.lookup(original, object_id).is_none());
+        assert!(table.lookup(current, object_id).is_none());
+        assert_eq!(
+            table
+                .insert_encoded(|user| Object {
+                    object: user,
+                    obj_type: 1,
+                    rights: 0b111,
+                })
+                .unwrap_err(),
+            HandleNamespaceError::Full
         );
     }
 }

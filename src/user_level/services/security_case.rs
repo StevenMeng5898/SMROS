@@ -1783,9 +1783,9 @@ fn judge_vmo_koid_collision() -> FinishedCase {
 
 fn judge_handle_gen_wrap() -> FinishedCase {
     if crate::syscall::security_probe_handle_generation_wrap() {
-        finished(Verdict::Pass, "f2-reproduced")
+        finished(Verdict::Fail, "f2-reproduced")
     } else {
-        finished(Verdict::Fail, "f2-not-reproduced")
+        finished(Verdict::Pass, "retired")
     }
 }
 
