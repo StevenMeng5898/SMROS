@@ -290,16 +290,19 @@ impl PortTable {
         let index = self.free_index().ok_or(ZxError::ErrNoMemory)?;
         let handle = self.alloc_handle().ok_or(ZxError::ErrNoMemory)?;
         self.ports[index].activate(handle);
-        if crate::syscall::publish_created_handle(handle.0, crate::kernel_objects::ObjectType::Port)
-            .is_err()
-        {
-            crate::syscall::revoke_created_handle(handle.0);
-            let _ = crate::syscall::with_raw_object_close(|| {
-                let _ = self.close(handle);
-            });
-            return Err(ZxError::ErrNoMemory);
-        }
-        Ok(handle)
+        let user = match crate::syscall::publish_created_handle(
+            handle.0,
+            crate::kernel_objects::ObjectType::Port,
+        ) {
+            Ok(user) => user,
+            Err(error) => {
+                let _ = crate::syscall::with_raw_object_close(|| {
+                    let _ = self.close(handle);
+                });
+                return Err(error);
+            }
+        };
+        Ok(HandleValue(user))
     }
 
     pub fn close(&mut self, handle: HandleValue) -> bool {
