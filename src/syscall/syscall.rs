@@ -119,6 +119,7 @@ struct ProcessHandleObject {
     obj_type: ObjectType,
     rights: u32,
     owns_object: bool,
+    cap_id: u64,
 }
 
 fn process_object_id(object: &ProcessHandleObject) -> u32 {
@@ -768,6 +769,7 @@ struct KernelHandleRecord {
     handle: u32,
     object_handle: u32,
     koid: u64,
+    cap_id: u64,
     obj_type: ObjectType,
     rights: u32,
 }
@@ -2095,6 +2097,7 @@ impl MemorySyscallState {
             handle: root_vmar_handle,
             object_handle: root_vmar_handle,
             koid: root_vmar_handle as u64,
+            cap_id: 0,
             obj_type: ObjectType::Vmar,
             rights: crate::kernel_objects::default_rights_for_object(ObjectType::Vmar),
         });
@@ -2137,6 +2140,7 @@ impl MemorySyscallState {
         handle: u32,
         object_handle: u32,
         koid: u64,
+        cap_id: u64,
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
@@ -2151,6 +2155,7 @@ impl MemorySyscallState {
             handle,
             object_handle,
             koid,
+            cap_id,
             obj_type,
             rights,
         });
@@ -2162,6 +2167,7 @@ impl MemorySyscallState {
             handle,
             handle,
             handle as u64,
+            0,
             obj_type,
             default_rights_for_object(obj_type),
         )
@@ -2173,7 +2179,7 @@ impl MemorySyscallState {
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
-        self.register_handle(handle, handle, handle as u64, obj_type, rights)
+        self.register_handle(handle, handle, handle as u64, 0, obj_type, rights)
     }
 
     fn alloc_object_handle(&mut self, obj_type: ObjectType) -> u32 {
@@ -2197,6 +2203,7 @@ impl MemorySyscallState {
             handle: self.root_vmar_handle,
             object_handle: self.root_vmar_handle,
             koid: self.root_vmar_handle as u64,
+            cap_id: 0,
             obj_type: ObjectType::Vmar,
             rights: default_rights_for_object(ObjectType::Vmar),
         });
@@ -2270,12 +2277,22 @@ impl MemorySyscallState {
         };
         let koid = crate::kernel_objects::cap::alloc_koid();
         let object = crate::kernel_objects::cap::object_key_for_koid(koid);
+        let cap_id = crate::kernel_objects::cap::cap_root(
+            koid,
+            rights as u64
+                | crate::kernel_objects::cap::CAP_RIGHT_DUPLICATE
+                | crate::kernel_objects::cap_cdt::CAP_RIGHT_REVOKE
+                | crate::kernel_objects::cap_cdt::CAP_RIGHT_INSPECT,
+            pid as u64,
+        )
+        .unwrap_or(0);
         handles.insert_encoded(|_user| ProcessHandleObject {
             koid,
             object,
             obj_type,
             rights,
             owns_object: true,
+            cap_id,
         })
     }
 
@@ -2284,6 +2301,7 @@ impl MemorySyscallState {
         pid: usize,
         koid: u64,
         object: u32,
+        cap_id: u64,
         obj_type: ObjectType,
         rights: u32,
         owns_object: bool,
@@ -2297,6 +2315,7 @@ impl MemorySyscallState {
             obj_type,
             rights,
             owns_object,
+            cap_id,
         })
     }
 
@@ -2323,6 +2342,7 @@ impl MemorySyscallState {
             obj_type,
             rights,
             owns_object,
+            cap_id: 0,
         })
     }
 
@@ -2342,12 +2362,22 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
+        let cap_id = crate::kernel_objects::cap::cap_root(
+            object as u64,
+            rights as u64
+                | crate::kernel_objects::cap::CAP_RIGHT_DUPLICATE
+                | crate::kernel_objects::cap_cdt::CAP_RIGHT_REVOKE
+                | crate::kernel_objects::cap_cdt::CAP_RIGHT_INSPECT,
+            pid as u64,
+        )
+        .unwrap_or(0);
         handles.insert_encoded(|_user| ProcessHandleObject {
             koid: object as u64,
             object,
             obj_type,
             rights,
             owns_object: false,
+            cap_id,
         })
     }
 
@@ -2437,10 +2467,14 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             let pid = linux_process::current_pid().ok()?;
             let object = self.lookup_process_handle(pid, handle)?;
+            if object.cap_id != 0 && !crate::kernel_objects::cap::cap_is_live(object.cap_id) {
+                return None;
+            }
             return Some(KernelHandleRecord {
                 handle,
                 object_handle: object.object,
                 koid: object.koid,
+                cap_id: object.cap_id,
                 obj_type: object.obj_type,
                 rights: object.rights,
             });
@@ -2495,6 +2529,7 @@ impl MemorySyscallState {
                     pid,
                     record.koid,
                     record.object_handle,
+                    minted_cap(record.cap_id, rights, pid),
                     record.obj_type,
                     rights,
                     false,
@@ -2506,6 +2541,7 @@ impl MemorySyscallState {
             new_handle,
             record.object_handle,
             record.koid,
+            record.cap_id,
             record.obj_type,
             rights,
         ) {
@@ -2538,6 +2574,7 @@ impl MemorySyscallState {
                     pid,
                     record.koid,
                     record.object_handle,
+                    minted_cap(record.cap_id, rights, pid),
                     record.obj_type,
                     rights,
                     false,
@@ -2554,6 +2591,7 @@ impl MemorySyscallState {
             new_handle,
             record.object_handle,
             record.koid,
+            record.cap_id,
             record.obj_type,
             rights,
         ) {
@@ -2626,6 +2664,7 @@ impl MemorySyscallState {
             obj_type: value.obj_type,
             rights: value.rights,
             owns_object: value.owns_object,
+            cap_id: value.cap_id,
         }
     }
 
@@ -3385,6 +3424,7 @@ impl MemorySyscallState {
             status_flags,
             offset: 0,
             references: 0,
+            cap_id: 0,
         });
         if self.linux_open_description_indices.len() < index_len {
             self.linux_open_description_indices
@@ -4601,6 +4641,85 @@ pub(crate) fn security_probe_handle_generation_wrap() -> bool {
         }
     }
     table.lookup(original, |value| *value).is_some()
+}
+
+pub(crate) fn security_probe_cap_revoke_transitive() -> bool {
+    use crate::kernel_objects::cap_cdt::*;
+    let mut slots = [CapNode::empty(); 8];
+    let known = CAP_RIGHT_DUPLICATE | CAP_RIGHT_REVOKE | CAP_RIGHT_READ | CAP_RIGHT_WRITE;
+    let Ok(root) = cap_create_root(&mut slots, 1, known, 1) else {
+        return false;
+    };
+    let Ok(child) = cap_derive(
+        &mut slots,
+        root,
+        CAP_RIGHT_DUPLICATE | CAP_RIGHT_READ,
+        known,
+        2,
+    ) else {
+        return false;
+    };
+    let Ok(grandchild) = cap_derive(&mut slots, child, CAP_RIGHT_READ, known, 3) else {
+        return false;
+    };
+    if cap_revoke(&mut slots, root, CAP_REVOKE_SELF).is_err() {
+        return false;
+    }
+    !cap_live(&slots, root) && !cap_live(&slots, child) && !cap_live(&slots, grandchild)
+}
+
+pub(crate) fn security_probe_cap_attenuate() -> bool {
+    use crate::kernel_objects::cap_cdt::*;
+    let mut slots = [CapNode::empty(); 4];
+    let known = CAP_RIGHT_DUPLICATE | CAP_RIGHT_READ | CAP_RIGHT_WRITE;
+    let Ok(root) = cap_create_root(&mut slots, 7, CAP_RIGHT_DUPLICATE | CAP_RIGHT_READ, 1) else {
+        return false;
+    };
+    cap_derive(&mut slots, root, CAP_RIGHT_READ | CAP_RIGHT_WRITE, known, 1).is_err()
+        && cap_derive(&mut slots, root, CAP_RIGHT_READ, known, 1).is_ok()
+}
+
+pub(crate) fn security_probe_cap_revoke_blocks_derive() -> bool {
+    use crate::kernel_objects::cap_cdt::*;
+    let mut slots = [CapNode::empty(); 4];
+    let known = CAP_RIGHT_DUPLICATE | CAP_RIGHT_REVOKE | CAP_RIGHT_READ;
+    let Ok(root) = cap_create_root(&mut slots, 9, known, 1) else {
+        return false;
+    };
+    let index = cap_index(root) as usize;
+    slots[index].revoking = true;
+    cap_derive(&mut slots, root, CAP_RIGHT_READ, known, 1) == Err(CapError::BadState)
+}
+
+pub(crate) fn security_probe_readonly_fd_write() -> bool {
+    use crate::kernel_objects::cap_cdt::*;
+    let rights = open_flag_rights(true, false, false);
+    rights & CAP_RIGHT_WRITE == 0
+        && rights & CAP_RIGHT_READ != 0
+        && cap_error_errno(true, false) == 9
+        && cap_error_errno(false, true) == 13
+}
+
+pub(crate) fn security_probe_cap_audit_sequence() -> bool {
+    let before = crate::kernel_objects::cap::audit_len();
+    let seq_a = crate::kernel_objects::cap::audit_append_for_test(crate::kernel_objects::cap::AUDIT_DERIVE);
+    let seq_b = crate::kernel_objects::cap::audit_append_for_test(crate::kernel_objects::cap::AUDIT_CLOSE);
+    if seq_b != seq_a.saturating_add(1) {
+        return false;
+    }
+    let after = crate::kernel_objects::cap::audit_len();
+    if after < 2 || after < before {
+        return false;
+    }
+    let last = crate::kernel_objects::cap::audit_record(after - 1);
+    let prev = crate::kernel_objects::cap::audit_record(after - 2);
+    matches!(
+        (prev, last),
+        (Some(prev), Some(last))
+            if prev.seq + 1 == last.seq
+                && prev.op == crate::kernel_objects::cap::AUDIT_DERIVE
+                && last.op == crate::kernel_objects::cap::AUDIT_CLOSE
+    )
 }
 
 pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32, ()> {
@@ -13191,6 +13310,7 @@ pub fn sys_vmo_replace_as_executable(handle: u32, _vmex: u32, out_handle: &mut u
         executable_handle,
         object_handle,
         koid,
+        0,
         ObjectType::Vmo,
         executable_rights,
     ) {
@@ -15213,6 +15333,66 @@ pub fn sys_task_suspend_token(task_handle: u32, out_handle: &mut u32) -> ZxResul
 // Handle Syscalls (Zircon)
 // ============================================================================
 
+fn minted_cap(parent: u64, rights: u32, owner: usize) -> u64 {
+    if parent == 0 {
+        return 0;
+    }
+    crate::kernel_objects::cap::cap_mint(parent, rights as u64, owner as u64).unwrap_or(0)
+}
+
+pub fn sys_cap_derive(handle: u32, rights: u64, _flags: u32, out_handle: &mut u32) -> ZxResult {
+    let record = memory_state()
+        .handle_record(handle)
+        .ok_or(ZxError::ErrBadHandle)?;
+    if record.cap_id == 0 {
+        return Err(ZxError::ErrBadState);
+    }
+    let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
+    let child = crate::kernel_objects::cap::cap_mint(record.cap_id, rights, pid as u64)
+        .map_err(|_| ZxError::ErrAccessDenied)?;
+    let user = memory_state()
+        .insert_process_alias(
+            pid,
+            record.koid,
+            record.object_handle,
+            child,
+            record.obj_type,
+            rights as u32,
+            false,
+        )
+        .map_err(|_| ZxError::ErrNoMemory)?;
+    *out_handle = user;
+    Ok(())
+}
+
+pub fn sys_cap_revoke(handle: u32, flags: u32) -> ZxResult<u32> {
+    let record = memory_state()
+        .handle_record(handle)
+        .ok_or(ZxError::ErrBadHandle)?;
+    if record.cap_id == 0 {
+        return Err(ZxError::ErrBadState);
+    }
+    crate::kernel_objects::cap::cap_kill(record.cap_id, flags).map_err(|error| match error {
+        crate::kernel_objects::cap_cdt::CapError::Denied => ZxError::ErrAccessDenied,
+        crate::kernel_objects::cap_cdt::CapError::BadState => ZxError::ErrBadState,
+        _ => ZxError::ErrBadHandle,
+    })
+}
+
+pub fn sys_cap_inspect(handle: u32, out_ptr: usize) -> ZxResult {
+    let record = memory_state()
+        .handle_record(handle)
+        .ok_or(ZxError::ErrBadHandle)?;
+    if record.rights & crate::kernel_objects::Rights::Inspect as u32 == 0 {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    if out_ptr == 0 {
+        return Err(ZxError::ErrInvalidArgs);
+    }
+    let _ = (record.koid, record.cap_id);
+    Ok(())
+}
+
 /// Zircon sys_handle_close implementation
 pub fn sys_handle_close(handle: u32) -> ZxResult {
     info!("handle.close: handle={:#x}", handle);
@@ -15221,8 +15401,29 @@ pub fn sys_handle_close(handle: u32) -> ZxResult {
         return Err(ZxError::ErrInvalidArgs);
     }
 
+    if let Some(record) = memory_state().handle_record(handle) {
+        if memory_state().object_reference_count(record.object_handle) > 1 {
+            revoke_created_handle(handle);
+            if record.cap_id != 0 {
+                let _ = crate::kernel_objects::cap::cap_drop(record.cap_id);
+            }
+            return Ok(());
+        }
+    }
+
+    let cap_id = memory_state()
+        .handle_record(handle)
+        .map(|record| record.cap_id)
+        .unwrap_or(0);
+    let drop_cap = || {
+        if cap_id != 0 {
+            let _ = crate::kernel_objects::cap::cap_drop(cap_id);
+        }
+    };
+
     if memory_state().release_handle(handle) {
         revoke_created_handle(handle);
+        drop_cap();
         return Ok(());
     }
 
@@ -15233,6 +15434,7 @@ pub fn sys_handle_close(handle: u32) -> ZxResult {
     {
         memory_state().clear_external_handle_state(handle);
         revoke_created_handle(handle);
+        drop_cap();
         return Ok(());
     }
 
@@ -15240,6 +15442,7 @@ pub fn sys_handle_close(handle: u32) -> ZxResult {
         memory_state().release_compat_handle(handle);
         memory_state().clear_external_handle_state(handle);
         revoke_created_handle(handle);
+        drop_cap();
         return Ok(());
     }
 
@@ -15285,7 +15488,7 @@ pub fn sys_handle_duplicate(handle: u32, rights: u32, out_handle: &mut u32) -> Z
     if !kernel_object_handle_known(handle) {
         return Err(ZxError::ErrInvalidArgs);
     }
-    if memory_state().live_handle_known(handle) {
+    if memory_state().handle_record(handle).is_some() || memory_state().live_handle_known(handle) {
         *out_handle = memory_state().duplicate_handle(handle, rights)?;
         return Ok(());
     }
@@ -17398,6 +17601,9 @@ pub enum ZirconSyscall {
     ExceptionGetThreadCompat = 209,
     ExceptionGetProcessCompat = 210,
     IoportsRequestCompat = 211,
+    CapDerive = 212,
+    CapRevoke = 213,
+    CapInspect = 214,
 }
 
 // ============================================================================
@@ -18506,6 +18712,16 @@ pub fn dispatch_zircon_syscall(syscall_num: u32, args: [usize; 8]) -> ZxResult<u
         num if num == ZirconSyscall::ExceptionGetProcessCompat as u32 => {
             let mut out = 0u32;
             sys_exception_get_process(args[0] as u32, &mut out).map(|_| out as usize)
+        }
+        num if num == ZirconSyscall::CapDerive as u32 => {
+            let mut out = 0u32;
+            sys_cap_derive(args[0] as u32, args[1] as u64, args[2] as u32, &mut out).map(|_| out as usize)
+        }
+        num if num == ZirconSyscall::CapRevoke as u32 => {
+            sys_cap_revoke(args[0] as u32, args[1] as u32).map(|count| count as usize)
+        }
+        num if num == ZirconSyscall::CapInspect as u32 => {
+            sys_cap_inspect(args[0] as u32, args[1]).map(|_| 0)
         }
         num if syscall_logic::zircon_syscall_interface_known(num) => {
             warn!("Unsupported Zircon syscall interface: {}", syscall_num);

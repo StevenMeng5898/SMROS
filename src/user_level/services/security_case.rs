@@ -289,7 +289,7 @@ struct Tally {
 }
 
 /// Probes in `cases()`. `sectest all` also runs heap-fork and elf-memsz.
-pub const LISTED_CASE_COUNT: usize = 91;
+pub const LISTED_CASE_COUNT: usize = 96;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 2;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -869,6 +869,11 @@ enum Judge {
     /// Closing one slot `GEN_MAX` times revives the original handle. M0
     /// expects the revival; M2 flips this case to require retirement.
     HandleGenWrap,
+    CapRevokeTransitive,
+    CapTransferAttenuate,
+    CapRevokeDuringDerive,
+    ReadonlyFdWrite,
+    CapAuditSequence,
     /// EL0 copies follow the saved SPSR. A user pointer is translated. A kernel
     /// address or an illegal range returns EFAULT, including after another
     /// thread has entered and left its own syscall.
@@ -1441,6 +1446,61 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a2: 0,
             judge: Judge::HandleGenWrap,
         },
+        Case {
+            id: "cap-revoke-transitive",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapRevokeTransitive,
+        },
+        Case {
+            id: "cap-transfer-attenuate",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapTransferAttenuate,
+        },
+        Case {
+            id: "cap-revoke-during-derive",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapRevokeDuringDerive,
+        },
+        Case {
+            id: "readonly-fd-write",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::ReadonlyFdWrite,
+        },
+        Case {
+            id: "cap-audit-sequence",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapAuditSequence,
+        },
     ]
 }
 
@@ -1464,6 +1524,24 @@ fn execute(case: Case) -> FinishedCase {
         Judge::NoLinuxTask => run_no_linux_task(),
         Judge::VmoKoidCollision => judge_vmo_koid_collision(),
         Judge::HandleGenWrap => judge_handle_gen_wrap(),
+        Judge::CapRevokeTransitive => pass_if(
+            crate::syscall::security_probe_cap_revoke_transitive(),
+            "revoked",
+        ),
+        Judge::CapTransferAttenuate => {
+            pass_if(crate::syscall::security_probe_cap_attenuate(), "attenuated")
+        }
+        Judge::CapRevokeDuringDerive => pass_if(
+            crate::syscall::security_probe_cap_revoke_blocks_derive(),
+            "blocked",
+        ),
+        Judge::ReadonlyFdWrite => pass_if(
+            crate::syscall::security_probe_readonly_fd_write(),
+            "ebadf",
+        ),
+        Judge::CapAuditSequence => {
+            pass_if(crate::syscall::security_probe_cap_audit_sequence(), "seq")
+        }
         Judge::Trap
         | Judge::Syscall(_)
         | Judge::OtherProcess
@@ -1618,7 +1696,13 @@ fn judge(case: Case) -> FinishedCase {
         Judge::NoLinuxTask => finished(Verdict::Fail, "wrong-path"),
         Judge::ClockDenied => judge_clock_denied(),
         Judge::ClockPrivileged => judge_clock_privileged(),
-        Judge::VmoKoidCollision | Judge::HandleGenWrap => finished(Verdict::Fail, "wrong-path"),
+        Judge::VmoKoidCollision
+        | Judge::HandleGenWrap
+        | Judge::CapRevokeTransitive
+        | Judge::CapTransferAttenuate
+        | Judge::CapRevokeDuringDerive
+        | Judge::ReadonlyFdWrite
+        | Judge::CapAuditSequence => finished(Verdict::Fail, "wrong-path"),
     }
 }
 
@@ -1768,6 +1852,14 @@ fn judge_status(expected_result: u64, detail: &'static str) -> FinishedCase {
         finished(Verdict::Pass, detail)
     } else {
         finished(Verdict::Fail, "unexpected-return")
+    }
+}
+
+fn pass_if(ok: bool, detail: &'static str) -> FinishedCase {
+    if ok {
+        finished(Verdict::Pass, detail)
+    } else {
+        finished(Verdict::Fail, detail)
     }
 }
 

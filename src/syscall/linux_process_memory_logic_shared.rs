@@ -448,6 +448,8 @@ pub(crate) struct LinuxOpenDescription {
     pub status_flags: usize,
     pub offset: usize,
     pub references: usize,
+    /// Capability minted from the open flags. Zero until the fd path fills it.
+    pub cap_id: u64,
 }
 
 #[cfg(not(target_os = "none"))]
@@ -485,6 +487,7 @@ impl<const N: usize> LinuxOpenDescriptionTableCore<N> {
             status_flags,
             offset,
             references: 0,
+            cap_id: 0,
         });
         Some(id)
     }

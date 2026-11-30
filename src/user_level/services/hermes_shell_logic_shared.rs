@@ -163,7 +163,7 @@ pub enum HermesExtraStage {
 pub const HERMES_EXTRA_STAGE_COUNT: usize = 16;
 pub const HERMES_GUEST_CASE_COUNT: usize = 7;
 /// `sectest all` listed probes plus the heap-fork and elf-memsz kernel cases.
-pub const HERMES_SECTEST_ALL_CASES: usize = 93;
+pub const HERMES_SECTEST_ALL_CASES: usize = 98;
 pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
     "/shared/f1_seccomp.elf",
     "/shared/f2_landlock.elf",
