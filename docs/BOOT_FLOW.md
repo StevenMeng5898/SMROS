@@ -304,10 +304,10 @@ heap profile rather than full-size host GUI surfaces.
 
 The current SMP code supports two layers:
 
-- ARM64 PSCI scaffolding, RISC-V64 hart bookkeeping, or x86_64 APIC/logical CPU bookkeeping in the selected architecture `smp.rs`
-- a configurable logical CPU scheduling model used by `boot_all_cpus()`
+- ARM64 PSCI `CPU_ON` of each secondary vCPU, RISC-V64 hart bookkeeping, or x86_64 APIC/logical CPU bookkeeping in the selected architecture `smp.rs`
+- a compile-time CPU count from `SMROS_LOGICAL_CPUS` (defaults to `SMROS_CPUS`)
 
-In the current boot path, `boot_all_cpus()` marks the build-configured logical CPU count online for scheduling and status reporting. `make run SMROS_CPUS=8` builds and launches with 8 logical CPUs by default.
+`make run SMROS_CPUS=8` is the ARM64 default: it builds the kernel for 8 CPUs and launches QEMU with `-smp 8`. ARM64 `boot_all_cpus()` then PSCI-starts CPU1..CPU7. A smaller count, for example `make run SMROS_CPUS=1`, stays single-core. QEMU `-smp` must be at least the kernel count or extra `CPU_ON` calls return NOT_PRESENT. RISC-V64 and x86_64 still use a logical scheduler model; their hardware secondary bring-up is not wired.
 
 ## 9. Scheduler Handoff
 

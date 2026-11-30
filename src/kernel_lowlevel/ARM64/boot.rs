@@ -151,15 +151,10 @@ _start:
 .globl secondary_entry
 .type secondary_entry, %function
 secondary_entry:
-    // PSCI CPU_ON passes context_id in x2 (we passed stack_ptr here)
-    
-    // Set stack pointer from x2
-    mov     sp, x2
-    
-    // Align stack to 16 bytes
-    mov     x1, x2
-    and     x1, x1, #~0xF
-    mov     sp, x1
+    // PSCI CPU_ON starts the target CPU at this address with context_id in x0.
+    mov     sp, x0
+    and     x0, x0, #~0xF
+    mov     sp, x0
     
     // Enable FP/SIMD
     mrs     x1, cpacr_el1

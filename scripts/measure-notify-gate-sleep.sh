@@ -79,8 +79,8 @@ echo "runs=$RUNS"
 echo "boot_mode=one-qemu-sequential"
 echo "parallel=false"
 echo "qemu_smp=4"
-echo "hardware_online_cpus=1"
-echo "QEMU is started with -smp 4. The kernel brings up only CPU0 and prints Hardware-online CPUs: 1. Cross-CPU paths are not covered."
+echo "hardware_online_cpus=4"
+echo "QEMU is started with -smp 4. ARM64 PSCI-starts secondary CPUs up to the kernel SMROS_CPUS count."
 echo "boot_prompt_seen=1"
 
 for run in $(seq 1 "$RUNS"); do

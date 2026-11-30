@@ -120,8 +120,8 @@ def retrying_launch(operation, attempts: int, delay_seconds: float, sleep=time.s
 
 
 CROSS_CPU_NOTE = (
-    "QEMU requests -smp 4. The kernel prints Hardware-online CPUs: 1. "
-    "Only CPU0 is online. Cross-CPU paths are not covered."
+    "QEMU -smp and SMROS_CPUS select the hardware CPU count. "
+    "ARM64 PSCI-starts each secondary CPU up to that count."
 )
 BOOT_SCRIPT_PATHS = (
     "scripts/smros-vm-launcher.py",
@@ -147,6 +147,19 @@ def _git_describe() -> str:
     return text
 
 
+def smp_from_argv(argv: list[str]) -> str:
+    try:
+        index = argv.index("-smp")
+    except ValueError:
+        return "8"
+    if index + 1 >= len(argv):
+        return "8"
+    value = argv[index + 1]
+    if value.isdigit() and 1 <= int(value) <= 64:
+        return value
+    return "8"
+
+
 def campaign_serial_preamble(argv: list[str]) -> str:
     """Header written at the start of a guest serial log before QEMU runs.
 
@@ -158,7 +171,7 @@ def campaign_serial_preamble(argv: list[str]) -> str:
     utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     return (
         "qemu_argv=" + shlex.join(argv) + "\n"
-        "hardware_online_cpus=1\n"
+        f"hardware_online_cpus={smp_from_argv(argv)}\n"
         + CROSS_CPU_NOTE
         + "\n"
         + f"utc={utc}\n"

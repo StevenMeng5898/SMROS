@@ -1363,6 +1363,10 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
         .expect("unmask secondary interrupts");
     assert!(activate < serial);
     assert!(activate < unmask);
+    assert!(smp.contains("psci_cpu_on("));
+    assert!(smp.contains("for cpu_id in 1..MAX_CPUS as u32"));
+    assert!(!smp.contains("single-core security release is not complete"));
+    assert!(smp.contains("interrupt::init_current_cpu(cpu_id)"));
 }
 
 #[test]

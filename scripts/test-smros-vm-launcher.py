@@ -22,6 +22,12 @@ SPEC.loader.exec_module(LAUNCHER)
 
 
 class HermesHostTestProtocolTests(unittest.TestCase):
+    def test_smp_from_argv_reads_qemu_cpu_count(self) -> None:
+        self.assertEqual(LAUNCHER.smp_from_argv(["qemu-system-aarch64", "-smp", "8"]), "8")
+        self.assertEqual(LAUNCHER.smp_from_argv(["qemu-system-aarch64", "-smp", "4"]), "4")
+        self.assertEqual(LAUNCHER.smp_from_argv(["qemu-system-aarch64"]), "8")
+        self.assertEqual(LAUNCHER.smp_from_argv(["qemu-system-aarch64", "-smp"]), "8")
+
     def test_launcher_protocol_version_covers_host_jobs(self) -> None:
         self.assertGreaterEqual(LAUNCHER.LAUNCHER_VERSION, 11)
         self.assertIn("async_test_jobs=1", LAUNCHER.launcher_status())

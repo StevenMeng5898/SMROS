@@ -181,9 +181,9 @@ The command reports:
 - projected aggregate Dhrystones per second for the currently online logical CPUs
 - per-core and aggregate DMIPS, using the usual Dhrystone divisor of `1757`
 
-Current SMP boot marks the configured logical CPUs online for scheduling/status
-reporting, so the aggregate score is a logical multi-core projection from one
-measured Dhrystone worker. It is not yet a true parallel worker benchmark.
+Current ARM64 boot PSCI-starts the configured hardware CPUs (`SMROS_CPUS`).
+Dhrystone still runs one worker and projects the aggregate from the online
+count; it is not yet a true parallel worker benchmark.
 
 ### `sched`
 

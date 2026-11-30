@@ -501,6 +501,7 @@ help:
 	@echo "  make st       - Alias for make skt"
 	@echo "  make verify   - Run unit, integration, build, QEMU smoke (skt), and Verus checks"
 	@echo "  make run      - Build and run in QEMU"
+	@echo "  make run SMROS_CPUS=8 - Boot 8 hardware CPUs (default); SMROS_CPUS=1 is single-core"
 	@echo "  make run SMROS_BUILD_JOBS=8 - Build with 8 cargo jobs and codegen units"
 	@echo "  make run ARCH=riscv64gc-unknown-none-elf - Run RISC-V64"
 	@echo "  make run ARCH=x86_64-unknown-none - Run x86_64"

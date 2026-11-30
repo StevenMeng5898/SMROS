@@ -140,23 +140,56 @@ pub fn is_boot_cpu() -> bool {
 /// * `target_cpu` - MPIDR value of the target CPU
 /// * `entry_point` - Physical address of the entry point
 /// * `context_id` - Context ID passed to the entry point
-fn psci_cpu_on(target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
-    let ret: i64;
-    // SAFETY: HVC call to PSCI firmware. QEMU uses HVC as the PSCI conduit.
-    // We use the 64-bit CPU_ON function ID since we're in AArch64.
-    // The registers are clobbered per the PSCI specification (SMC Calling Convention).
+fn psci_cpu_on_call(use_smc: bool, target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
+    let mut x0 = PSCI_0_2_FN_CPU_ON_64 as u64;
+    let mut x1 = target_cpu;
+    let mut x2 = entry_point;
+    let mut x3 = context_id;
+    // SAFETY: PSCI CPU_ON is a firmware call. QEMU virt with virtualization=on
+    // intercepts HVC; other conduits use SMC. Unknown conduits return in x0.
     unsafe {
-        core::arch::asm!(
-            "hvc #0",
-            in("w0") PSCI_0_2_FN_CPU_ON_64,
-            in("x1") target_cpu,
-            in("x2") entry_point,
-            in("x3") context_id,
-            lateout("x0") ret,
-            options(nomem, nostack, preserves_flags),
-        );
+        if use_smc {
+            core::arch::asm!(
+                "dsb sy",
+                "isb",
+                "smc #0",
+                inout("x0") x0,
+                inout("x1") x1,
+                inout("x2") x2,
+                inout("x3") x3,
+                lateout("x4") _,
+                lateout("x5") _,
+                lateout("x6") _,
+                lateout("x7") _,
+                options(nostack),
+            );
+        } else {
+            core::arch::asm!(
+                "dsb sy",
+                "isb",
+                "hvc #0",
+                inout("x0") x0,
+                inout("x1") x1,
+                inout("x2") x2,
+                inout("x3") x3,
+                lateout("x4") _,
+                lateout("x5") _,
+                lateout("x6") _,
+                lateout("x7") _,
+                options(nostack),
+            );
+        }
     }
-    ret
+    let _ = (x1, x2, x3);
+    x0 as i64
+}
+
+fn psci_cpu_on(target_cpu: u64, entry_point: u64, context_id: u64) -> i64 {
+    let smc = psci_cpu_on_call(true, target_cpu, entry_point, context_id);
+    if lowlevel_logic::psci_success(smc, PSCI_RET_SUCCESS, PSCI_RET_ON_PENDING) {
+        return smc;
+    }
+    psci_cpu_on_call(false, target_cpu, entry_point, context_id)
 }
 
 /// Ask PSCI firmware to reset the system.
@@ -249,13 +282,65 @@ fn psci_system_reset_smc() -> i64 {
     x0 as i64
 }
 
-/// Boot a secondary CPU.
+const SECONDARY_STACK_SIZE: usize = 0x1_0000;
+
+#[repr(C, align(16))]
+struct SecondaryStack([u8; SECONDARY_STACK_SIZE]);
+
+static SECONDARY_STACKS: [SecondaryStack; MAX_CPUS] =
+    [const { SecondaryStack([0; SECONDARY_STACK_SIZE]) }; MAX_CPUS];
+
+fn secondary_stack_top(cpu_id: u32) -> u64 {
+    let base = SECONDARY_STACKS[cpu_id as usize].0.as_ptr() as u64;
+    (base + SECONDARY_STACK_SIZE as u64) & !0xF
+}
+
+/// Boot a secondary CPU through PSCI CPU_ON.
 ///
-/// SEC-2 keeps the machine single-core. This returns an error and does not
-/// call PSCI until a later single-core security release is complete.
+/// # Arguments
+/// * `cpu_id` - CPU ID in affinity level 0
+/// * `stack_ptr` - Stack pointer passed as PSCI context_id
 pub fn boot_secondary_cpu(cpu_id: u32, stack_ptr: u64) -> Result<(), &'static str> {
-    let _ = (cpu_id, stack_ptr);
-    Err("single-core security release is not complete")
+    if cpu_id == 0 || !lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
+        return Err("Invalid CPU ID");
+    }
+
+    let target_mpidr = cpu_id as u64;
+    let entry_point = secondary_entry_address();
+    let display_mpidr = lowlevel_logic::display_mpidr(cpu_id);
+
+    let mut serial = Serial::new();
+    serial.init();
+    serial.write_str("[PSCI] CPU");
+    print_number(&mut serial, cpu_id);
+    serial.write_str(" CPU_ON...\n");
+
+    let result = psci_cpu_on(target_mpidr, entry_point, stack_ptr);
+
+    serial.write_str("[PSCI] CPU");
+    print_number(&mut serial, cpu_id);
+    serial.write_str(" CPU_ON result: 0x");
+    serial.write_hex(result as u64);
+    serial.write_str("\n");
+
+    if lowlevel_logic::psci_success(result, PSCI_RET_SUCCESS, PSCI_RET_ON_PENDING) {
+        let per_cpu = unsafe { &mut *per_cpu_mut() };
+        per_cpu.cpu_info[cpu_id as usize].cpu_id = cpu_id;
+        per_cpu.cpu_info[cpu_id as usize].state = CpuState::Booting;
+        per_cpu.cpu_info[cpu_id as usize].mpidr = display_mpidr;
+        per_cpu.cpu_info[cpu_id as usize].stack_ptr = stack_ptr;
+        Ok(())
+    } else if result == PSCI_RET_INTERNAL_FAILURE {
+        Err("PSCI internal failure")
+    } else if result == PSCI_RET_NOT_PRESENT {
+        Err("CPU not present")
+    } else if result == PSCI_RET_DENIED {
+        Err("PSCI call denied")
+    } else if result == PSCI_RET_INVALID_ADDRESS {
+        Err("Invalid address")
+    } else {
+        Err("Unknown PSCI error")
+    }
 }
 
 /// Get the physical address of the secondary CPU entry point
@@ -289,34 +374,74 @@ pub fn init() {
     serial.write_hex(per_cpu.cpu_info[0].mpidr);
     serial.write_str("\n");
 
-    serial.write_str("[SMP] Only the boot CPU is hardware-online\n");
+    serial.write_str("[SMP] Configured CPUs: ");
+    print_number(&mut serial, MAX_CPUS as u32);
+    serial.write_str("\n");
 }
 
-/// Record that only the boot CPU is hardware-online.
+fn wait_cpu_online(cpu_id: u32) -> bool {
+    for _ in 0..4_000_000 {
+        core::sync::atomic::fence(Ordering::Acquire);
+        let per_cpu = unsafe { &*per_cpu() };
+        if per_cpu.cpu_info[cpu_id as usize].state == CpuState::Online {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// PSCI-start each secondary CPU up to the build-configured count.
 ///
-/// Unstarted CPUs stay offline so the scheduler cannot bind a runnable thread
-/// to a CPU that will never enter the kernel. QEMU `-smp` greater than 1 is
-/// not multiprocessor safety.
+/// `SMROS_CPUS` / `SMROS_LOGICAL_CPUS` size this array. QEMU `-smp` must
+/// expose at least that many vCPUs or PSCI returns NOT_PRESENT.
 pub fn boot_all_cpus() {
     let mut serial = Serial::new();
     serial.init();
 
-    serial.write_str("[SMP] Single-core security gate\n");
-    serial.write_str("[SMP] Only the boot CPU is hardware-online\n");
+    serial.write_str("[SMP] Hardware bring-up of ");
+    print_number(&mut serial, MAX_CPUS as u32);
+    serial.write_str(" CPUs\n");
 
-    let per_cpu = unsafe { &mut *per_cpu_mut() };
-    per_cpu.cpu_info[0].cpu_id = 0;
-    per_cpu.cpu_info[0].state = CpuState::Online;
-    per_cpu.cpu_info[0].mpidr = read_mpidr();
-    for i in 1..MAX_CPUS {
-        per_cpu.cpu_info[i].cpu_id = i as u32;
-        per_cpu.cpu_info[i].state = CpuState::Offline;
-        per_cpu.cpu_info[i].mpidr = 0;
-        per_cpu.cpu_info[i].stack_ptr = 0;
+    {
+        let per_cpu = unsafe { &mut *per_cpu_mut() };
+        per_cpu.cpu_info[0].cpu_id = 0;
+        per_cpu.cpu_info[0].state = CpuState::Online;
+        per_cpu.cpu_info[0].mpidr = read_mpidr();
+        for i in 1..MAX_CPUS {
+            per_cpu.cpu_info[i].cpu_id = i as u32;
+            per_cpu.cpu_info[i].state = CpuState::Offline;
+            per_cpu.cpu_info[i].mpidr = 0;
+            per_cpu.cpu_info[i].stack_ptr = 0;
+        }
+        per_cpu.online_count.store(1, Ordering::Relaxed);
     }
-    per_cpu.online_count.store(1, Ordering::Relaxed);
 
-    serial.write_str("[SMP] Hardware-online CPUs: 1 (boot CPU only)\n");
+    for cpu_id in 1..MAX_CPUS as u32 {
+        match boot_secondary_cpu(cpu_id, secondary_stack_top(cpu_id)) {
+            Ok(()) => {
+                if !wait_cpu_online(cpu_id) {
+                    serial.write_str("[SMP] CPU");
+                    print_number(&mut serial, cpu_id);
+                    serial.write_str(" PSCI accepted but did not come online\n");
+                }
+            }
+            Err(reason) => {
+                serial.write_str("[SMP] CPU");
+                print_number(&mut serial, cpu_id);
+                serial.write_str(" start failed: ");
+                serial.write_str(reason);
+                serial.write_str("\n");
+            }
+        }
+    }
+
+    let online = unsafe { &*per_cpu() }.online_count.load(Ordering::Acquire);
+    serial.write_str("[SMP] Hardware-online CPUs: ");
+    print_number(&mut serial, online);
+    serial.write_str("/");
+    print_number(&mut serial, MAX_CPUS as u32);
+    serial.write_str("\n");
 }
 
 /// Mark the current CPU as online (called from secondary CPU entry)
@@ -325,7 +450,7 @@ pub fn mark_cpu_online() {
     if lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
         let per_cpu = unsafe { &mut *per_cpu_mut() };
         per_cpu.cpu_info[cpu_id as usize].state = CpuState::Online;
-        let count = per_cpu.online_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let count = per_cpu.online_count.fetch_add(1, Ordering::Release) + 1;
 
         // Print confirmation (best effort - may interleave with other output)
         let mut serial = Serial::new();
@@ -454,6 +579,8 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     print_number(&mut serial, cpu_id);
     serial.write_str("] FP/SIMD enabled\n");
 
+    crate::kernel_lowlevel::interrupt::init_current_cpu(cpu_id);
+
     // Unmask interrupts
     // SAFETY: Modifying DAIF to unmask IRQs is safe in EL1 kernel mode.
     // We only clear the I (IRQ) bit, leaving other interrupt masks intact.
@@ -476,11 +603,11 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     print_number(&mut serial, cpu_id);
     serial.write_str("] Interrupts unmasked\n");
 
-    // SEC-2: a second hardware CPU must not become runnable or enter the
-    // scheduler. Only the boot CPU is hardware-online.
+    mark_cpu_online();
+
     serial.write_str("[CPU");
     print_number(&mut serial, cpu_id);
-    serial.write_str("] halted before scheduler; only the boot CPU is hardware-online\n");
+    serial.write_str("] parked in idle; scheduler stays on CPU0 until bound work exists\n");
     loop {
         crate::kernel_lowlevel::cpu::wait_for_event();
     }

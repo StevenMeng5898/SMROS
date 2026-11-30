@@ -21,11 +21,16 @@ const GICC_BPR: usize = 0x008;
 const GICC_IAR: usize = 0x00c;
 const GICC_EOIR: usize = 0x010;
 
+const GICR_TYPER: usize = 0x008;
 const GICR_WAKER: usize = 0x014;
 const GICR_SGI_BASE: usize = 0x1_0000;
 const GICR_IGROUPR0: usize = GICR_SGI_BASE + 0x080;
 const GICR_ISENABLER0: usize = GICR_SGI_BASE + 0x100;
 const GICR_IPRIORITYR: usize = GICR_SGI_BASE + 0x400;
+const GICR_TYPER_LAST: u32 = 1 << 4;
+const GICR_TYPER_VLPIS: u32 = 1 << 1;
+const GICR_FRAME_V3: usize = 0x2_0000;
+const GICR_FRAME_V4: usize = 0x4_0000;
 
 const GICD_CTLR_ENABLE_G0: u32 = 1 << 0;
 const GICD_CTLR_ENABLE_G1NS: u32 = 1 << 1;
@@ -130,11 +135,58 @@ fn init_gicv2() {
     write_reg(gicc_base, gicc_size, GICC_BPR, 0);
 }
 
+fn gicr_frame_stride(typer_low: u32) -> usize {
+    if typer_low & GICR_TYPER_VLPIS != 0 {
+        GICR_FRAME_V4
+    } else {
+        GICR_FRAME_V3
+    }
+}
+
+fn gicr_cpu_window(cpu_id: u32) -> Option<(usize, usize)> {
+    let region_base = drivers::gicr_base();
+    let region_size = drivers::gicr_size();
+    let mut offset = 0usize;
+    loop {
+        let frame = region_base.checked_add(offset)?;
+        if !lowlevel_logic::dt_reg_contains(region_base, region_size, frame) {
+            return None;
+        }
+        let typer_low = read_reg(region_base, region_size, offset + GICR_TYPER);
+        let typer_high = read_reg(region_base, region_size, offset + GICR_TYPER + 4);
+        let stride = gicr_frame_stride(typer_low);
+        if (typer_high & 0xff) == cpu_id {
+            return Some((frame, stride));
+        }
+        if typer_low & GICR_TYPER_LAST != 0 {
+            return None;
+        }
+        offset = offset.checked_add(stride)?;
+        if offset >= region_size {
+            return None;
+        }
+    }
+}
+
+fn init_gicv3_cpu_interface(gicr_base: usize, gicr_size: usize) {
+    let timer_irq = drivers::timer_irq();
+    wake_redistributor(gicr_base, gicr_size);
+    if timer_irq < 32 {
+        write_reg(gicr_base, gicr_size, GICR_IGROUPR0, 0xffff_ffff);
+        set_priority(gicr_base, gicr_size, GICR_IPRIORITYR, timer_irq);
+        configure_ppi_level(gicr_base, gicr_size, timer_irq);
+        enable_irq(gicr_base, gicr_size, GICR_ISENABLER0, timer_irq);
+    }
+    write_icc_pmr_el1(ICC_PMR_ALLOW_ALL);
+    write_icc_bpr1_el1(0);
+    write_icc_ctlr_el1(ICC_CTLR_EL1_EOIMODE_DROP_DEACTIVATE);
+    write_icc_igrpen1_el1(ICC_IGRPEN1_EL1_ENABLE);
+    isb();
+}
+
 fn init_gicv3_v4() {
     let gicd_base = drivers::gicd_base();
     let gicd_size = drivers::gicd_size();
-    let gicr_base = drivers::gicr_base();
-    let gicr_size = drivers::gicr_size();
     let timer_irq = drivers::timer_irq();
 
     write_reg(gicd_base, gicd_size, GICD_CTLR, 0);
@@ -145,23 +197,25 @@ fn init_gicv3_v4() {
         GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1NS,
     );
 
-    wake_redistributor(gicr_base, gicr_size);
+    let (gicr_base, gicr_size) = gicr_cpu_window(0).unwrap_or((drivers::gicr_base(), GICR_FRAME_V4));
+    init_gicv3_cpu_interface(gicr_base, gicr_size);
 
-    if timer_irq < 32 {
-        write_reg(gicr_base, gicr_size, GICR_IGROUPR0, 0xffff_ffff);
-        set_priority(gicr_base, gicr_size, GICR_IPRIORITYR, timer_irq);
-        configure_ppi_level(gicr_base, gicr_size, timer_irq);
-        enable_irq(gicr_base, gicr_size, GICR_ISENABLER0, timer_irq);
-    } else {
+    if timer_irq >= 32 {
         set_priority(gicd_base, gicd_size, GICD_IPRIORITYR, timer_irq);
         enable_irq(gicd_base, gicd_size, GICD_ISENABLER, timer_irq);
     }
+}
 
-    write_icc_pmr_el1(ICC_PMR_ALLOW_ALL);
-    write_icc_bpr1_el1(0);
-    write_icc_ctlr_el1(ICC_CTLR_EL1_EOIMODE_DROP_DEACTIVATE);
-    write_icc_igrpen1_el1(ICC_IGRPEN1_EL1_ENABLE);
-    isb();
+/// Wake this CPU's redistributor and enable its GICv3/v4 CPU interface.
+pub fn init_current_cpu(cpu_id: u32) {
+    match drivers::gic_version() {
+        drivers::GicVersion::GicV2 => {}
+        drivers::GicVersion::GicV3V4 => {
+            if let Some((gicr_base, gicr_size)) = gicr_cpu_window(cpu_id) {
+                init_gicv3_cpu_interface(gicr_base, gicr_size);
+            }
+        }
+    }
 }
 
 fn wake_redistributor(gicr_base: usize, gicr_size: usize) {

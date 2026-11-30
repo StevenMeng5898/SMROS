@@ -32,8 +32,9 @@ from a few microseconds of syscall entry and exit. Every sample is in
 booted `ed2f346` (`git_head=ed2f3464e116b72bd12e59f8d3c7904eaec65a6f`,
 `utc_start=2026-11-23T09:00:55Z`). It was one QEMU process whose command
 line requested `-smp 4`, then 50 sequential `sectest` commands, not 50 boots
-and not a parallel run. The kernel still prints `Hardware-online CPUs: 1`.
-Only CPU0 comes online. The `-smp 4` flag does not exercise a cross-CPU path.
+and not a parallel run. That recorded kernel printed `Hardware-online CPUs: 1`.
+Only CPU0 was online, so `-smp 4` did not exercise a cross-CPU path. Current
+ARM64 `boot_all_cpus()` PSCI-starts secondary CPUs up to `SMROS_CPUS`.
 Final verdicts were 50/50 pass and 0 early
 wakes. One first-attempt nanosleep was 201478000 ns, so that run retried:
 `attempts=2 late=1 values=201478000,50443072,50165680`. The second attempt
