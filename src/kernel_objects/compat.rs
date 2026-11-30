@@ -123,11 +123,14 @@ impl CompatObjectTable {
         let mut object = CompatObject::new(handle, obj_type, None, rights);
         object.options = options;
         self.objects.push(object);
-        if crate::syscall::publish_created_handle(handle.0, obj_type).is_err() {
-            self.objects.pop();
-            return Err(ZxError::ErrNoMemory);
-        }
-        Ok(handle)
+        let user = match crate::syscall::publish_created_handle(handle.0, obj_type) {
+            Ok(user) => user,
+            Err(error) => {
+                self.objects.pop();
+                return Err(error);
+            }
+        };
+        Ok(HandleValue(user))
     }
 
     pub fn create_pair(&mut self, obj_type: ObjectType) -> ZxResult<(HandleValue, HandleValue)> {
@@ -148,16 +151,24 @@ impl CompatObjectTable {
             .push(CompatObject::new(left, obj_type, Some(right), rights));
         self.objects
             .push(CompatObject::new(right, obj_type, Some(left), rights));
-        if crate::syscall::publish_created_handle(left.0, obj_type).is_err()
-            || crate::syscall::publish_created_handle(right.0, obj_type).is_err()
-        {
-            crate::syscall::revoke_created_handle(left.0);
-            crate::syscall::revoke_created_handle(right.0);
-            self.objects.pop();
-            self.objects.pop();
-            return Err(ZxError::ErrNoMemory);
-        }
-        Ok((left, right))
+        let user_left = match crate::syscall::publish_created_handle(left.0, obj_type) {
+            Ok(user) => user,
+            Err(error) => {
+                self.objects.pop();
+                self.objects.pop();
+                return Err(error);
+            }
+        };
+        let user_right = match crate::syscall::publish_created_handle(right.0, obj_type) {
+            Ok(user) => user,
+            Err(error) => {
+                crate::syscall::revoke_created_handle(user_left);
+                self.objects.pop();
+                self.objects.pop();
+                return Err(error);
+            }
+        };
+        Ok((HandleValue(user_left), HandleValue(user_right)))
     }
 
     pub fn contains(&self, handle: HandleValue) -> bool {

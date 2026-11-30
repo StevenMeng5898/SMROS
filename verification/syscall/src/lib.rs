@@ -2525,12 +2525,15 @@ fn verified_handle_fd_slot(open_fds: usize, limit: usize, replacing: bool) -> (o
     smros_handle_fd_slot_available_body!(open_fds, limit, replacing)
 }
 
-fn verified_handle_next_generation(generation: u32, gen_max: u32) -> (out: u32)
+fn verified_handle_next_generation(generation: u32, gen_max: u32) -> (out: Option<u32>)
     requires
         gen_max > 1,
+        1 <= generation <= gen_max,
     ensures
-        1 <= out && out <= gen_max,
-        out != generation,
+        match out {
+            Some(next) => next == generation + 1 && next <= gen_max,
+            None => generation == gen_max,
+        },
 {
     smros_handle_next_generation_body!(generation, gen_max)
 }
