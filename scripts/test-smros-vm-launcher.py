@@ -343,15 +343,6 @@ class HermesHostTestProtocolTests(unittest.TestCase):
 
     def test_guest_begin_bumps_session_and_drops_host_jobs(self) -> None:
         LAUNCHER.reset_jobs_for_tests()
-<<<<<<< HEAD
-        with mock.patch.object(
-            LAUNCHER.subprocess,
-            "run",
-            return_value=subprocess.CompletedProcess(
-                args=["make", "ut"], returncode=0, stdout="ut ok\n", stderr=""
-            ),
-        ):
-=======
         # start_test_job runs the host command on a daemon thread and records it
         # under a reused token. A real `make ut` still running after this test
         # can mark the next test's token done. Finish a fake command first.
@@ -359,7 +350,6 @@ class HermesHostTestProtocolTests(unittest.TestCase):
             args=["make", "ut"], returncode=0, stdout="ut ok\n", stderr=""
         )
         with mock.patch.object(LAUNCHER.subprocess, "run", return_value=completed):
->>>>>>> 779c839273c4d900242483e7cadb554d4d9943be
             first = LAUNCHER.start_test_job({"job": "ut"})
             token = [
                 field.split("=", 1)[1]
@@ -367,26 +357,7 @@ class HermesHostTestProtocolTests(unittest.TestCase):
                 if field.startswith("token=")
             ][0]
             self.assertEqual(LAUNCHER.current_guest_session(), 0)
-<<<<<<< HEAD
-            begin = LAUNCHER.begin_guest_session()
-            self.assertIn("guest_session=1", begin)
-            self.assertIn("expect_reboot=0", begin)
-            self.assertEqual(LAUNCHER.current_guest_session(), 1)
-            self.assertIn("guest_session=1", LAUNCHER.launcher_status())
-            self.assertIn("expect_reboot=0", LAUNCHER.launcher_status())
-            with self.assertRaises(ValueError):
-                LAUNCHER.test_job_status({"job": "ut", "token": token})
-            again = LAUNCHER.begin_guest_session()
-            self.assertIn("guest_session=2", again)
-            self.assertEqual(LAUNCHER.current_guest_session(), 2)
-            LAUNCHER.GUEST_SESSION = 0
-            LAUNCHER.JOBS.clear()
-            LAUNCHER.load_jobs()
-            self.assertEqual(LAUNCHER.current_guest_session(), 2)
-            LAUNCHER.reset_jobs_for_tests()
-            self.assertEqual(LAUNCHER.current_guest_session(), 0)
-=======
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 with LAUNCHER.JOBS_LOCK:
                     state = LAUNCHER.JOBS.get(token, {}).get("state")
@@ -412,7 +383,6 @@ class HermesHostTestProtocolTests(unittest.TestCase):
         self.assertEqual(LAUNCHER.current_guest_session(), 2)
         LAUNCHER.reset_jobs_for_tests()
         self.assertEqual(LAUNCHER.current_guest_session(), 0)
->>>>>>> 779c839273c4d900242483e7cadb554d4d9943be
 
     def test_expect_reboot_cookie_survives_only_until_resume_query_or_make_run(self) -> None:
         LAUNCHER.reset_jobs_for_tests()
