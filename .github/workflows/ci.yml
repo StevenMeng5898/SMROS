@@ -1,0 +1,136 @@
+# Host gates that fit a GitHub runner. The in-guest Hermes campaign, full
+# POSIX QEMU run, and sectest stay in docs/TESTING.md. They are not stubbed here.
+name: CI
+
+on:
+  push:
+  pull_request:
+  schedule:
+    # Nightly SKT. The other jobs also run on this schedule.
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clean-tree:
+    name: clean-tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: No tracked generated artifacts
+        run: bash scripts/check-tracked-generated.sh
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the pinned nightly as the default toolchain
+        run: rustup default "$(awk -F '"' '/^channel/ { print $2; exit }' rust-toolchain.toml)"
+      - name: Cross compiler and image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
+            binutils-aarch64-linux-gnu \
+            python3
+      - name: make build
+        run: make build
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  ut:
+    name: make ut
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the pinned nightly as the default toolchain
+        run: rustup default "$(awk -F '"' '/^channel/ { print $2; exit }' rust-toolchain.toml)"
+      - name: make ut
+        run: make ut
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  it:
+    name: make it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the pinned nightly as the default toolchain
+        run: rustup default "$(awk -F '"' '/^channel/ { print $2; exit }' rust-toolchain.toml)"
+      - name: make it
+        run: make it
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  skt:
+    name: make skt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # QEMU boot smoke. Push and pull_request stay on the host jobs above.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the pinned nightly as the default toolchain
+        run: rustup default "$(awk -F '"' '/^channel/ { print $2; exit }' rust-toolchain.toml)"
+      - name: Cross compiler, QEMU, and image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
+            binutils-aarch64-linux-gnu \
+            qemu-system-arm \
+            qemu-utils \
+            python3
+      - name: make skt
+        run: make skt
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
+
+  verus:
+    name: Verus and mutation gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Use the pinned nightly as the default toolchain
+        run: rustup default "$(awk -F '"' '/^channel/ { print $2; exit }' rust-toolchain.toml)"
+      - name: Fetch tools for the Verus installer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates curl unzip python3
+      # make verus runs every wired harness, the coverage audit,
+      # scripts/audit-verus-mutation.py, and the campaign-summary self-test.
+      # The mutation script installs the toolchain in verification/verus-toolchain.env.
+      - name: make verus
+        run: make verus
+      - name: Worktree is clean
+        run: |
+          git status --porcelain
+          test -z "$(git status --porcelain)"
