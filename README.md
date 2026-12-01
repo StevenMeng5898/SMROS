@@ -24,6 +24,10 @@ SMROS is an experimental bare-metal multi-architecture kernel written in Rust fo
 ## Toolchain
 
 SMROS currently requires nightly Rust because `.cargo/config.toml` enables `build-std`.
+`rust-toolchain.toml` pins that nightly, `rust-src`, and the three bare-metal
+targets. Verus keeps a separate pin in `verification/verus-toolchain.env`.
+Versions and the commands that do not run in GitHub Actions are in
+`docs/TESTING.md`.
 
 ### Required Tools
 
@@ -39,12 +43,16 @@ SMROS currently requires nightly Rust because `.cargo/config.toml` enables `buil
 ### Recommended Setup
 
 ```bash
-rustup toolchain install nightly
-rustup override set nightly
-rustup target add aarch64-unknown-none
-rustup target add riscv64gc-unknown-none-elf
-rustup target add x86_64-unknown-none
-rustup component add rust-src
+rustup show
+```
+
+`rustup show` from the repository root installs the pinned nightly. Host
+`make ut` and `make it` leave this directory before invoking Cargo, so they
+use the default toolchain. Point that default at the same pin when those
+targets need it:
+
+```bash
+rustup default "$(rustup show active-toolchain | awk '{print $1}')"
 ```
 
 ### QEMU Packages

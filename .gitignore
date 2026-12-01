@@ -5,6 +5,7 @@
 /host_shared/.posixtest.old-*/
 /host_shared/.smros-posix-stage-quarantine/
 /kernel8.img
+/kernel-riscv64.img
 /smros-fxfs.img
 /qemu.log
 /smros-vm-launcher.log

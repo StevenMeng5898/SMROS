@@ -5,6 +5,76 @@ binary while much of its policy logic is pure Rust. The default production
 target is ARM64/AArch64, and the same Makefile flow also builds and smokes the
 RISC-V64 and x86_64 targets.
 
+## Toolchain pins
+
+The kernel nightly is `rust-toolchain.toml`. `.cargo/config.toml` turns on
+`build-std`, so the pin is a nightly and includes `rust-src` plus
+`aarch64-unknown-none`, `riscv64gc-unknown-none-elf`, and
+`x86_64-unknown-none`. The channel is `nightly-2026-03-27`. That nightly's
+compiler is `rustc 1.96.0-nightly (23903d01c 2026-03-26)`, LLVM 22.1.2, which
+is the compiler recorded for the AArch64 EL0 fault results. The channel date
+is the nightly release day, one day after the rustc commit date. `rustup show`
+in the repository root installs it. That file does not change Verus.
+
+Verus is already pinned in `verification/verus-toolchain.env`:
+
+```text
+VERUS_RELEASE_TAG=release/0.2026.04.19.6f7d4de
+VERUS_RELEASE_ID=0.2026.04.19.6f7d4de
+VERUS_RUST_TOOLCHAIN=1.95.0-x86_64-unknown-linux-gnu
+VSTD_CRATE_VERSION=0.0.0-2026-04-19-0121
+```
+
+`make verus` and `scripts/audit-verus-mutation.py` install that release through
+`scripts/setup-verus.sh` and select it with `RUSTUP_TOOLCHAIN`. They do not
+follow `rust-toolchain.toml`.
+
+QEMU and the cross toolchains are the Ubuntu 24.04 packages. CI installs them
+from that release's apt archive and does not build a private QEMU or a private
+cross gcc. The packages that match the AArch64 EL0 fault results are:
+
+```text
+qemu-system-aarch64 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)
+qemu-img 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)
+aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+GNU objcopy (GNU Binutils for Ubuntu) 2.42
+```
+
+Ubuntu 24.04 universe provides `cbmc 5.95.1`. That version is not pinned
+in-tree.
+
+```bash
+sudo apt-get install qemu-system-arm qemu-system-misc qemu-system-x86 qemu-utils \
+  gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu \
+  gcc-riscv64-linux-gnu libc6-dev-riscv64-cross binutils-riscv64-linux-gnu
+```
+
+`qemu-system-arm` provides `qemu-system-aarch64`. `qemu-system-misc` provides
+`qemu-system-riscv64`. `qemu-system-x86` provides `qemu-system-x86_64`.
+`qemu-utils` provides `qemu-img`. AArch64 `make build` needs
+`aarch64-linux-gnu-gcc` and `aarch64-linux-gnu-objcopy`. RISC-V64 POSIX and
+guest builds need `riscv64-linux-gnu-gcc`. `make cbmc-futex` needs `cbmc` on
+`PATH` (or `.tools/cbmc/current`) and a host `cc`. `make futex-stress` needs
+host `cc` with pthread. Neither C tool is pinned in-tree.
+
+`make ut` and `make it` run `scripts/run-host-unit-tests.sh`, which `cd`s to
+`/` before Cargo so the kernel `build-std` config is not applied. Those
+targets therefore use the default `rustc`, not the directory pin. The CI jobs
+set that default to the channel in `rust-toolchain.toml`.
+
+## Generated files
+
+`scripts/check-tracked-generated.sh` fails when a generated artifact is
+tracked. Ignored run output is `verification/logs/**` except
+`verification/logs/README.md`, `*.log` except `verification/evidence/**/*.log`,
+`__pycache__/`, `*.py[cod]`, `*~`, `*.swp`, `*.swo`, `.DS_Store`, `Thumbs.db`,
+`/target/`, `/kernel8.img`, `/kernel-riscv64.img`, and `/smros-fxfs.img`.
+Published records already live under `verification/evidence/<commit>/`. No
+test script writes that tree. `build.rs` stamps `SMROS_GIT_COMMIT` with
+`git describe --always --dirty`, and the launcher preamble records
+`git_dirty` plus `script_sha256` lines. Those look at tracked changes.
+Ignored logs do not mark the tree dirty.
+
 ## POSIX Harness
 
 The Open POSIX Test Suite workflow is documented in
@@ -292,7 +362,75 @@ integration tests, build, system smoke, and Verus verification.
 - Verus: proof harnesses for selected syscall, kernel-object, low-level,
   user-level, and service logic.
 
-`make skt` now sends `testsc` and bounded `fuzzsc` in addition to the Hermes
-safe campaign. Future higher-value additions are fixture-based ELF loader
-tests and a small CI workflow that runs `make test` on every change and
-`make verify` on scheduled or protected-branch runs.
+`make skt` sends `testsc`, bounded `fuzzsc`, `hermes random seed=1
+iterations=1`, and `hermes exec kill`.
+
+## GitHub Actions
+
+`.github/workflows/ci.yml` runs on push, pull request, a nightly schedule, and
+`workflow_dispatch`. Each job ends with `git status --porcelain` empty.
+
+| Job | Command | When |
+| --- | --- | --- |
+| `clean-tree` | `bash scripts/check-tracked-generated.sh` | every run |
+| `build` | `make build` | every run |
+| `make ut` | `make ut` | every run |
+| `make it` | `make it` | every run |
+| `make skt` | `make skt` | nightly schedule and `workflow_dispatch` |
+| `Verus and mutation gate` | `make verus` | every run |
+
+`make verus` is the Verus job. It runs the wired harnesses, the coverage
+audit, `scripts/audit-verus-mutation.py`, and
+`scripts/summarize-hermes-campaign.py --self-test`.
+
+## Outside GitHub Actions
+
+These need a guest, a long QEMU run, or a tool the workflow does not install.
+They are not given a passing stub in CI. Run them on a host that already has
+the pins above. After each command, `git status --porcelain` must be empty.
+
+Futex model:
+
+```bash
+make futex-stress
+make cbmc-futex
+```
+
+`make futex-stress` passes when the log ends with `futex-stress passed runs=80`.
+`make cbmc-futex` passes when the log contains `** 3 of 3 covered`, a
+`** 0 of N failed` line, `cbmc_exit=0`, `cbmc_assert_exit=0`,
+`model_fixed_exit=0`, and `model_broken_exit=1`.
+
+In-guest POSIX, sectest, and the Hermes campaign share one boot. Start the
+host launcher first. The campaign default is 100 iterations. The guest runs
+`posixtest all` and `sectest all` once, then the iteration loop. The launcher
+must stay up so the per-iteration `ut` and `it` jobs have a host to call.
+
+```bash
+make build
+./scripts/start-smros-vm-launcher.sh
+./scripts/run-hermes-campaign.sh
+```
+
+The campaign script prints the summary lines it found. A passing run prints
+both of these, and the POSIX progress line in the serial log has
+`pass=1600 fail=0 unresolved=0` and `timeout=0`:
+
+```text
+Hermes test-all summary posixtest=1600/1600 fail=0 sectest=91/0/0/0 overall=PASS
+Hermes test-all result: PASS
+```
+
+`sectest` has no host Make target. `hermes test-all` runs `sectest all`,
+`sectest undef`, and one case id. The required guest line is:
+
+```text
+SECTEST SUMMARY pass=91 fail=0 xfail=0 xpass=0
+```
+
+At the `smros:/>` prompt the same probe is `sectest all`.
+
+`make posix-run` is the separate host-controlled QEMU campaign for the staged
+Open POSIX suite. It is not a Hermes stage. `docs/POSIX_CONFORMANCE.md` has
+the fetch, stage, and report commands. The in-guest gate remains
+`posixtest all` at 1600/1600.
