@@ -35,6 +35,7 @@ echo "========================================="
 echo ""
 echo "QEMU is starting. To exit:"
 echo "  - Press Ctrl+A, then X"
+echo "Do not pass GNU make -d/-p; those dump make's rule database after QEMU exits."
 echo ""
 
 qemu-system-aarch64 \

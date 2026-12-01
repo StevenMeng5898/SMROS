@@ -2475,6 +2475,8 @@ fn test_layer_commands_and_docs_are_wired() {
     assert!(makefile.contains(
         "test: host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test build-test"
     ));
+    assert!(makefile.contains("MAKEFLAGS += -rR"));
+    assert!(makefile.contains("GNU make -d/-p prints make's rule database, not QEMU logs"));
 
     assert!(docs.contains("make ut"));
     assert!(docs.contains("make it"));

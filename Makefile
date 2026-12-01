@@ -1,6 +1,19 @@
 # SMROS multi-architecture kernel Makefile
 
 comma := ,
+# This tree never uses GNU make builtin suffix rules (.w.c, Fortran, TeX).
+# `make -d` otherwise dumps thousands of zh_CN implicit-rule lines after QEMU
+# returns from Ctrl+A X. `make -p` then prints "Finished Make data base".
+MAKEFLAGS += -rR
+# GNU make -d/-p is not `make debug`. Refuse those flags on QEMU front ends.
+QEMU_FRONT_GOALS := run debug gdb
+ifneq ($(filter $(QEMU_FRONT_GOALS),$(MAKECMDGOALS)),)
+MAKE_LETTER_FLAGS := $(firstword $(MAKEFLAGS))
+ifneq ($(findstring --debug,$(MAKEFLAGS))$(findstring --print-data-base,$(MAKEFLAGS))$(findstring d,$(MAKE_LETTER_FLAGS))$(findstring p,$(MAKE_LETTER_FLAGS)),)
+$(error GNU make -d/-p prints make's rule database, not QEMU logs. Use `make debug` to start QEMU. Quit QEMU with Ctrl+A then X)
+endif
+endif
+
 ARCH ?= aarch64-unknown-none
 TARGET = $(ARCH)
 KERNEL_AARCH64 = kernel8.img
@@ -505,7 +518,9 @@ help:
 	@echo "  make run SMROS_BUILD_JOBS=8 - Build with 8 cargo jobs and codegen units"
 	@echo "  make run ARCH=riscv64gc-unknown-none-elf - Run RISC-V64"
 	@echo "  make run ARCH=x86_64-unknown-none - Run x86_64"
-	@echo "  make debug    - Run with debug logging"
+	@echo "  make debug    - Run QEMU with -d int,cpu_reset writing qemu.log"
+	@echo "                  GNU make -d is not this target; it dumps implicit rules"
+	@echo "  Quit QEMU with Ctrl+A then X"
 	@echo "  make gdb      - Run with GDB server"
 	@echo "  make clean    - Clean build outputs, keeping $(FXFS_DISK)"
 	@echo "  make clean-fxfs - Remove $(FXFS_DISK)"
