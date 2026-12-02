@@ -11,7 +11,9 @@ pub const KOID_EXHAUSTED: u64 = 0xFFFF_FFFF;
 
 macro_rules! smros_cap_koid_step_body {
     ($next:expr) => {{
-        if $next < KOID_FIRST || $next >= KOID_EXHAUSTED {
+        // Literals, not the consts above: Verus treats those consts as external
+        // when the macro expands inside the harness.
+        if $next < 0x8000_0000u64 || $next >= 0xFFFF_FFFFu64 {
             None
         } else {
             Some($next)
