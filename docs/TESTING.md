@@ -55,7 +55,10 @@ sudo apt-get install qemu-system-arm qemu-system-misc qemu-system-x86 qemu-utils
 `aarch64-linux-gnu-gcc` and `aarch64-linux-gnu-objcopy`. RISC-V64 POSIX and
 guest builds need `riscv64-linux-gnu-gcc`. `make cbmc-futex` needs `cbmc` on
 `PATH` (or `.tools/cbmc/current`) and a host `cc`. `make signal-wake-model`
-needs `cbmc` and `herd7`. Missing `herd7` is a failure. `make futex-stress`
+needs `cbmc` and `herd7`. Missing `herd7` is a failure. Install a local copy
+with `./scripts/setup-herd7.sh` (no root; builds herdtools7 7.58 into
+`.tools/herd7/current` via a local opam switch).
+`make futex-stress`
 needs host `cc` with pthread. Neither C tool is pinned in-tree.
 
 `make ut` and `make it` run `scripts/run-host-unit-tests.sh`, which `cd`s to

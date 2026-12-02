@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-export PATH="$ROOT/.tools/cbmc/current:$PATH"
+export PATH="$ROOT/.tools/herd7/current:$ROOT/.tools/cbmc/current:$PATH"
 SRC="$ROOT/verification/signal/signal_wake.c"
 CBMC_FLAGS=(--function cbmc_signal_wake -DCBMC --unwind 6 --unwinding-assertions
     --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check)

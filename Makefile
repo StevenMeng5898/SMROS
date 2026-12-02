@@ -429,7 +429,7 @@ cbmc-futex:
 signal-wake-model:
 	@mkdir -p verification/logs
 	@{ \
-		export PATH="$(CURDIR)/.tools/cbmc/current:$$PATH"; \
+		export PATH="$(CURDIR)/.tools/herd7/current:$(CURDIR)/.tools/cbmc/current:$$PATH"; \
 		echo "utc=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 		echo "git_head=$$(git rev-parse HEAD)"; \
 		echo "git_dirty=$$(if git status --porcelain --untracked-files=no -- . ':(exclude)verification/logs' | grep -q .; then echo true; else echo false; fi)"; \
