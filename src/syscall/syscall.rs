@@ -4452,6 +4452,11 @@ impl Drop for RawObjectCloseGuard {
     }
 }
 
+fn fd_handle_from_published(published: u32) -> Result<u32, SysError> {
+    let kernel = el0_resolve_handle(published).ok_or(SysError::ENOMEM)?;
+    Ok(fd_stored_object_id(published, kernel))
+}
+
 pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
     if !crate::syscall::uaccess::el0_syscall_active()
         || EL0_RAW_OBJECT_CLOSE.load(Ordering::Relaxed)
@@ -7902,15 +7907,21 @@ pub fn sys_pipe2(fds_ptr: usize, flags: usize) -> SysResult {
     // compat::close matches it to the raw object. The encoded user handle
     // from create_pair does not match, so the peer stays open and a blocking
     // read never sees EOF. sched_setparam/2-1 waits on that pipe.
-    let Some(read_kernel) = el0_resolve_handle(read_user.0) else {
-        let _ = sys_handle_close(read_user.0);
-        let _ = sys_handle_close(write_user.0);
-        return Err(SysError::ENOMEM);
+    let read_kernel = match fd_handle_from_published(read_user.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(read_user.0);
+            let _ = sys_handle_close(write_user.0);
+            return Err(error);
+        }
     };
-    let Some(write_kernel) = el0_resolve_handle(write_user.0) else {
-        let _ = sys_handle_close(read_user.0);
-        let _ = sys_handle_close(write_user.0);
-        return Err(SysError::ENOMEM);
+    let write_kernel = match fd_handle_from_published(write_user.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(read_user.0);
+            let _ = sys_handle_close(write_user.0);
+            return Err(error);
+        }
     };
     let read_fd = memory_state().alloc_fd_with_flags(
         read_kernel,
@@ -8939,8 +8950,9 @@ pub fn sys_eventfd2(_initval: usize, flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_EVENTFD_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::EventFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::EventFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 const LINUX_EPOLL_CTL_ADD: usize = 1;
@@ -9085,8 +9097,9 @@ pub fn sys_epoll_create1(flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_EPOLL_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::Port).map_err(|_| SysError::ENOMEM)?;
-    let epfd = memory_state().alloc_fd(handle.0, true, true)?;
+    let published = compat::create_object(ObjectType::Port).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    let epfd = memory_state().alloc_fd(stored, true, true)?;
     linux_epoll_alloc_set(epfd)?;
     Ok(epfd)
 }
@@ -9294,7 +9307,16 @@ pub fn sys_openat(dirfd: usize, path: usize, flags: usize, mode: usize) -> SysRe
     }
     let handle = match cached_handle {
         Some((handle, _, _)) => HandleValue(handle),
-        None => compat::create_object(object_type).map_err(|_| SysError::ENOMEM)?,
+        None => {
+            let published = compat::create_object(object_type).map_err(|_| SysError::ENOMEM)?;
+            match fd_handle_from_published(published.0) {
+                Ok(stored) => HandleValue(stored),
+                Err(error) => {
+                    let _ = sys_handle_close(published.0);
+                    return Err(error);
+                }
+            }
+        }
     };
     let state = memory_state();
     let status_flags = flags & (LINUX_O_ACCMODE | LINUX_FCNTL_STATUS_ALLOWED_FLAGS);
@@ -10127,13 +10149,15 @@ pub fn sys_signalfd4(_fd: usize, mask: usize, sizemask: usize, flags: usize) -> 
     if !syscall_logic::user_buffer_valid(mask, sizemask) {
         return Err(SysError::EFAULT);
     }
-    let handle = compat::create_object(ObjectType::SignalFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, false)
+    let published = compat::create_object(ObjectType::SignalFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, false)
 }
 
 pub fn sys_inotify_init1(_flags: usize) -> SysResult {
-    let handle = compat::create_object(ObjectType::Inotify).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, false)
+    let published = compat::create_object(ObjectType::Inotify).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, false)
 }
 
 pub fn sys_inotify_add_watch(fd: usize, path: usize, _mask: usize) -> SysResult {
@@ -10796,9 +10820,10 @@ pub fn sys_socket(domain: usize, socket_type: usize, protocol: usize) -> SysResu
     ) {
         return Err(SysError::ENOMEM);
     }
-    let handle = compat::create_object(linux_socket_object_type(domain, socket_type, protocol))
+    let published = compat::create_object(linux_socket_object_type(domain, socket_type, protocol))
         .map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_socketpair(
@@ -10835,8 +10860,24 @@ pub fn sys_socketpair(
         compat::create_pair(linux_socket_object_type(domain, socket_type, protocol))
             .map_err(|_| SysError::ENOMEM)?
     };
-    let left_fd = memory_state().alloc_fd(left.0, true, true)?;
-    let right_fd = match memory_state().alloc_fd(right.0, true, true) {
+    let left_stored = match fd_handle_from_published(left.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(left.0);
+            let _ = sys_handle_close(right.0);
+            return Err(error);
+        }
+    };
+    let right_stored = match fd_handle_from_published(right.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(left.0);
+            let _ = sys_handle_close(right.0);
+            return Err(error);
+        }
+    };
+    let left_fd = memory_state().alloc_fd(left_stored, true, true)?;
+    let right_fd = match memory_state().alloc_fd(right_stored, true, true) {
         Ok(fd) => fd,
         Err(error) => {
             let _ = sys_close(left_fd);
@@ -11153,7 +11194,7 @@ pub fn sys_mq_open(name: usize, flags: usize, _mode: usize, attr: usize) -> SysR
     // `create_object` returns the per-process encoded handle. A fork-cloned
     // table mints that same encoding for the next slot, so the global mqueue
     // table must be keyed by the raw compatibility id instead.
-    let kernel = el0_resolve_handle(published.0).ok_or(SysError::ENOMEM)?;
+    let kernel = fd_handle_from_published(published.0)?;
     let opened = match linux_mqueue::open_named(&name, kernel, create, exclusive, requested_attr) {
         Ok(opened) => opened,
         Err(error) => {
@@ -12359,8 +12400,9 @@ pub fn sys_setitimer(which: usize, new_value: usize, old_value: usize) -> SysRes
 }
 
 pub fn sys_timerfd_create(_clockid: usize, _flags: usize) -> SysResult {
-    let handle = compat::create_object(ObjectType::TimerFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::TimerFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_timerfd_settime(
@@ -14671,8 +14713,9 @@ pub fn sys_memfd_create(name: usize, flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_MEMFD_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::MemFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::MemFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_membarrier(_cmd: usize, flags: usize, _cpu_id: usize) -> SysResult {
