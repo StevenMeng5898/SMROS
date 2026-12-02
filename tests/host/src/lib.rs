@@ -4009,6 +4009,7 @@ mod linux_task_logic {
                 LinuxSignalWait::timed(linux_signal_bit(14), None, 0x1000),
                 None,
                 None,
+                None,
                 LinuxBlockReason::SignalWait,
             )
             .expect("pending prepare");
@@ -4017,7 +4018,9 @@ mod linux_task_logic {
                 assert_eq!(source, LinuxPendingSignalSource::Task);
                 assert_eq!(record.signum, 14);
             }
-            LinuxPrepareSignalWait::Installed => panic!("pending must not install a wait"),
+            LinuxPrepareSignalWait::Installed | LinuxPrepareSignalWait::Taken { .. } => {
+                panic!("pending must not install a wait")
+            }
         }
         assert!(tasks
             .signal_state(first.tid, 8)
@@ -4038,6 +4041,7 @@ mod linux_task_logic {
                 first.tid,
                 8,
                 LinuxSignalWait::timed(linux_signal_bit(14), None, 0x1000),
+                None,
                 None,
                 None,
                 LinuxBlockReason::SignalWait,
@@ -4066,6 +4070,7 @@ mod linux_task_logic {
                 LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
                 None,
                 Some(process),
+                None,
                 LinuxBlockReason::SignalWait,
             )
             .expect("process pending");
@@ -4074,13 +4079,62 @@ mod linux_task_logic {
                 assert_eq!(source, LinuxPendingSignalSource::Process);
                 assert_eq!(record.signum, 10);
             }
-            LinuxPrepareSignalWait::Installed => panic!("process pending must win"),
+            LinuxPrepareSignalWait::Installed | LinuxPrepareSignalWait::Taken { .. } => {
+                panic!("process pending must win")
+            }
         }
         assert!(tasks
             .signal_state(first.tid, 8)
             .unwrap()
             .signal_wait
             .is_none());
+    }
+
+    #[test]
+    fn sigsuspend_pending_fast_path_keeps_replacement_mask_and_restore() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let sigusr1 = 10usize;
+        let previous_mask = linux_signal_bit(sigusr1);
+        let replacement_mask = 0u64;
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = previous_mask;
+        let expected = signal_record(sigusr1, 0x51);
+        assert!(tasks
+            .signal_state_mut(first.tid, 8)
+            .unwrap()
+            .pending
+            .queue(expected)
+            .is_ok());
+        let prepared = tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::suspend(!replacement_mask, previous_mask),
+                Some(replacement_mask),
+                None,
+                None,
+                LinuxBlockReason::SignalSuspend,
+            )
+            .expect("pending sigsuspend");
+        match prepared {
+            LinuxPrepareSignalWait::Pending { source, record } => {
+                assert_eq!(source, LinuxPendingSignalSource::Task);
+                assert_eq!(record.signum, sigusr1);
+            }
+            LinuxPrepareSignalWait::Installed | LinuxPrepareSignalWait::Taken { .. } => {
+                panic!("pending must not install a wait")
+            }
+        }
+        let state = tasks.signal_state(first.tid, 8).unwrap();
+        assert_eq!(
+            state.mask, replacement_mask,
+            "handler must run under the sigsuspend mask"
+        );
+        assert_eq!(state.suspend_restore_mask, Some(previous_mask));
+        assert!(state.signal_wait.is_none());
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
     }
 
     #[test]
@@ -4091,6 +4145,7 @@ mod linux_task_logic {
                 first.tid,
                 8,
                 LinuxSignalWait::timed(linux_signal_bit(14), None, 0),
+                None,
                 None,
                 None,
                 LinuxBlockReason::Futex,
@@ -8869,20 +8924,93 @@ mod scheduler_logic {
         "/../../src/kernel_objects/scheduler_logic_shared.rs"
     ));
 
-    #[test]
-    fn block_token_races_when_wake_pending_is_set() {
-        assert_eq!(smros_sched_block_token_body!(true, true), 2);
-        assert_eq!(smros_sched_block_token_body!(false, true), 1);
-        assert_eq!(smros_sched_block_token_body!(false, false), 0);
-        assert_eq!(smros_sched_block_token_body!(true, false), 2);
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HostThreadState {
+        Running,
+        Ready,
+        Blocked,
     }
 
     #[test]
-    fn wake_token_posts_when_the_waiter_is_still_runnable() {
-        assert_eq!(smros_sched_wake_token_body!(true, false), 1);
-        assert_eq!(smros_sched_wake_token_body!(false, true), 2);
-        assert_eq!(smros_sched_wake_token_body!(false, false), 0);
-        assert_eq!(smros_sched_wake_token_body!(true, true), 1);
+    fn block_step_consumes_token_and_never_sleeps_on_it() {
+        let (state, token, code) =
+            smros_sched_block_step!(HostThreadState::Running, true, HostThreadState::Blocked, true);
+        assert_eq!(code, 2);
+        assert!(!token);
+        assert_eq!(state, HostThreadState::Running);
+
+        let (state, token, code) = smros_sched_block_step!(
+            HostThreadState::Ready,
+            false,
+            HostThreadState::Blocked,
+            true
+        );
+        assert_eq!(code, 1);
+        assert!(!token);
+        assert_eq!(state, HostThreadState::Blocked);
+
+        let (state, token, code) = smros_sched_block_step!(
+            HostThreadState::Blocked,
+            false,
+            HostThreadState::Blocked,
+            false
+        );
+        assert_eq!(code, 0);
+        assert!(!token);
+        assert_eq!(state, HostThreadState::Blocked);
+    }
+
+    #[test]
+    fn wake_step_posts_token_only_when_asked() {
+        let (state, token, code) = smros_sched_wake_step!(
+            HostThreadState::Blocked,
+            false,
+            HostThreadState::Ready,
+            true,
+            false,
+            true
+        );
+        assert_eq!(code, 1);
+        assert!(!token);
+        assert_eq!(state, HostThreadState::Ready);
+
+        let (state, token, code) = smros_sched_wake_step!(
+            HostThreadState::Running,
+            false,
+            HostThreadState::Ready,
+            false,
+            true,
+            true
+        );
+        assert_eq!(code, 2);
+        assert!(token);
+        assert_eq!(state, HostThreadState::Running);
+
+        let (state, token, code) = smros_sched_wake_step!(
+            HostThreadState::Running,
+            false,
+            HostThreadState::Ready,
+            false,
+            true,
+            false
+        );
+        assert_eq!(code, 0);
+        assert!(!token, "self-cancel must not post a token");
+        assert_eq!(state, HostThreadState::Running);
+    }
+
+    #[test]
+    fn self_cancel_does_not_post_token() {
+        let (_state, token, code) = smros_sched_wake_step!(
+            HostThreadState::Running,
+            false,
+            HostThreadState::Ready,
+            false,
+            true,
+            false
+        );
+        assert_eq!(code, 0);
+        assert!(!token);
     }
 
     #[test]
@@ -14253,5 +14381,25 @@ mod notify_gate_retry {
     fn an_early_wake_is_not_retried() {
         let allow = smros_notify_gate_allow_retry_body!(1usize, 0usize, 1_000u64, false);
         assert!(!allow);
+    }
+}
+
+mod lock_order_logic {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/lock_order_logic_shared.rs"
+    ));
+
+    #[test]
+    fn lock_order_allows_only_task_then_process_then_sched() {
+        assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_TASK));
+        assert!(lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_PROCESS));
+        assert!(lock_order_allows(LOCK_RANK_TASK | LOCK_RANK_PROCESS, LOCK_RANK_SCHED));
+        assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_TASK));
+        assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_TASK));
+        assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_TASK));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_TASK));
+        assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_CAP));
+        assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_CAP));
     }
 }

@@ -231,32 +231,36 @@ macro_rules! smros_sched_wake_transition_body {
     }};
 }
 
-/// PR-A3 model W4 (`verification/signal/signal_wake.c` waiter_block).
-/// 0 Failed, 1 Blocked, 2 Raced (wake_pending token).
+/// PR-A3/A3-fix model W4 (`verification/signal/signal_wake.c` waiter_block).
+/// Returns `(next_state, next_token, code)`: 0 Failed, 1 Blocked, 2 Raced.
+/// Token consumption is part of the step so host tests fail if the token is
+/// deleted from the macro.
 #[allow(unused_macros)]
-macro_rules! smros_sched_block_token_body {
-    ($wake_pending:expr, $runnable:expr) => {{
-        if $wake_pending {
-            2
+macro_rules! smros_sched_block_step {
+    ($state:expr, $token:expr, $blocked:expr, $runnable:expr) => {{
+        if $token {
+            ($state, false, 2u8)
         } else if $runnable {
-            1
+            ($blocked, false, 1u8)
         } else {
-            0
+            ($state, $token, 0u8)
         }
     }};
 }
 
-/// PR-A3 model S3 (`verification/signal/signal_wake.c` sender_wake).
-/// 0 Failed, 1 Woke a blocked thread, 2 Posted wake_pending.
+/// PR-A3/A3-fix model S3 (`verification/signal/signal_wake.c` sender_wake).
+/// Returns `(next_state, next_token, code)`: 0 Failed/Refused, 1 Woke, 2 Posted.
+/// `$post_token` is false for self-cancel so a Running waiter never leaves a
+/// token for a later unrelated wait.
 #[allow(unused_macros)]
-macro_rules! smros_sched_wake_token_body {
-    ($blocked:expr, $runnable:expr) => {{
-        if $blocked {
-            1
-        } else if $runnable {
-            2
+macro_rules! smros_sched_wake_step {
+    ($state:expr, $token:expr, $ready:expr, $is_blocked:expr, $runnable:expr, $post_token:expr) => {{
+        if $is_blocked {
+            ($ready, false, 1u8)
+        } else if $runnable && $post_token {
+            ($state, true, 2u8)
         } else {
-            0
+            ($state, $token, 0u8)
         }
     }};
 }

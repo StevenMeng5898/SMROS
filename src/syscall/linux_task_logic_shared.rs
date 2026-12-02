@@ -1178,7 +1178,23 @@ pub(crate) enum LinuxPrepareSignalWait {
         source: LinuxPendingSignalSource,
         record: LinuxPendingSignal,
     },
+    Taken {
+        source: LinuxPendingSignalSource,
+        record: LinuxPendingSignal,
+        reservation: LinuxPendingSignalReservation,
+    },
     Installed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxProcessSignalRoute {
+    CompletedWait {
+        tid: usize,
+        scheduler_thread: usize,
+        reason: LinuxBlockReason,
+    },
+    Interrupt(LinuxTaskCore),
+    Done,
 }
 
 pub(crate) fn linux_signal_timespec_to_ticks_ceil(
@@ -2642,6 +2658,7 @@ impl<const N: usize> LinuxTaskTable<N> {
         wait: LinuxSignalWait,
         replacement_mask: Option<u64>,
         process_pending: Option<LinuxPendingSignal>,
+        process_pending_mut: Option<&mut LinuxPendingSignals>,
         reason: LinuxBlockReason,
     ) -> Option<LinuxPrepareSignalWait> {
         if reason != LinuxBlockReason::SignalWait && reason != LinuxBlockReason::SignalSuspend {
@@ -2659,6 +2676,26 @@ impl<const N: usize> LinuxTaskTable<N> {
         if let Some((source, record)) = self.signal_states[slot]
             .prepare_signal_wait_pending(wait_mask, process_pending)
         {
+            if reason == LinuxBlockReason::SignalSuspend {
+                // Match install + interrupt_signal_suspend + take_signal_wait_outcome:
+                // the handler runs under the sigsuspend mask; sigreturn restores previous.
+                self.signal_states[slot].suspend_restore_mask = wait.previous_mask;
+                return Some(LinuxPrepareSignalWait::Pending { source, record });
+            }
+            if source == LinuxPendingSignalSource::Process {
+                if let Some(pending) = process_pending_mut {
+                    if let Some((record, reservation)) =
+                        pending.take_matching_reserved(linux_signal_bit(record.signum))
+                    {
+                        self.signal_states[slot].mask = previous_mask;
+                        return Some(LinuxPrepareSignalWait::Taken {
+                            source,
+                            record,
+                            reservation,
+                        });
+                    }
+                }
+            }
             self.signal_states[slot].mask = previous_mask;
             return Some(LinuxPrepareSignalWait::Pending { source, record });
         }
@@ -2672,6 +2709,38 @@ impl<const N: usize> LinuxTaskTable<N> {
             return None;
         }
         Some(LinuxPrepareSignalWait::Installed)
+    }
+
+    pub(crate) fn abort_signal_wait(
+        &mut self,
+        tid: usize,
+        scheduler_thread: usize,
+    ) -> Option<LinuxSignalWait> {
+        let slot = self.task_slot(tid, scheduler_thread)?;
+        let decided = self.signal_states[slot].take_signal_wait_outcome();
+        if decided.is_none() {
+            let _ = self.signal_states[slot].cancel_signal_wait();
+        }
+        let _ = self.wake(tid, scheduler_thread);
+        decided
+    }
+
+    pub(crate) fn commit_wake(
+        &mut self,
+        tid: usize,
+        scheduler_thread: usize,
+        reason: LinuxBlockReason,
+    ) -> bool {
+        let Some(task) = self.by_tid(tid) else {
+            return false;
+        };
+        if task.scheduler_thread != scheduler_thread
+            || task.state != LinuxTaskState::Blocked
+            || task.block_reason != reason
+        {
+            return false;
+        }
+        self.wake(tid, scheduler_thread)
     }
 
     pub(crate) fn block(

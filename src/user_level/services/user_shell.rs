@@ -13007,6 +13007,16 @@ fn cmd_sched_stat(ctx: &mut ShellContext) {
     }
     ctx.serial.write_str(" total=");
     print_u64(&mut ctx.serial, sched_total);
+    ctx.serial.write_str("\nlock_order_violations=");
+    print_u64(
+        &mut ctx.serial,
+        crate::syscall::lock_order::violations(),
+    );
+    ctx.serial.write_str("\nspurious_signal_wakes=");
+    print_u64(
+        &mut ctx.serial,
+        crate::syscall::linux_task::spurious_signal_wakes(),
+    );
     ctx.serial.write_str("\n");
 }
 

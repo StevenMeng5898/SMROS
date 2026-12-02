@@ -5130,7 +5130,7 @@ fn linux_futex_waits_block_and_wake_scheduler_tasks() {
     let after_schedule = &wait[schedule..];
     assert!(after_schedule.contains("with_queue(|queue|"));
     assert!(after_schedule.contains("queue.remove(tid, scheduler_thread.0)"));
-    assert!(after_schedule.contains("linux_task::wake_blocked("));
+    assert!(after_schedule.contains("linux_task::cancel_current_block("));
     assert!(wait.contains("Some(FutexWaitOutcome::Woken) => Ok(0)"));
     assert!(wait.contains("Some(FutexWaitOutcome::TimedOut) => Err(SysError::ETIMEDOUT)"));
     assert!(wait.contains("Some(FutexWaitOutcome::Interrupted) => Err(SysError::EINTR)"));
@@ -5227,7 +5227,7 @@ fn linux_signal_state_is_owned_by_each_live_task() {
     assert!(task_logic.contains("pub(crate) fn route_signal("));
     assert!(task_logic.contains("pub(crate) fn process_signal_target("));
     assert!(task.contains("pub(crate) fn queue_task_signal("));
-    assert!(task.contains("pub(crate) fn process_signal_target("));
+    assert!(task.contains("pub(crate) fn process_signal_target_for("));
     assert!(task.contains("pub(crate) fn with_current_signal_state<R>("));
     assert!(task.contains("LinuxSignalRouteError::QueueFull => SysError::EAGAIN"));
 
@@ -5252,7 +5252,7 @@ fn linux_signal_state_is_owned_by_each_live_task() {
         ),
         (
             "pub(crate) fn wake_blocked(",
-            "scheduler::scheduler().wake_thread(",
+            "scheduler::scheduler().wake_or_post_token(",
             "});",
         ),
     ] {
@@ -5504,6 +5504,8 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
         .expect("read Linux signal implementation");
     let main = std::fs::read_to_string(repository.join("src/main.rs"))
         .expect("read timer interrupt boundary");
+    let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
+        .expect("read scheduler");
 
     for owned_state in [
         "pub(crate) struct LinuxSignalWait",
@@ -5537,6 +5539,7 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(timed.contains("LinuxBlockReason::SignalWait"));
     assert!(timed.contains("prepare_signal_wait("));
     assert!(timed.contains("block_signal_waiter("));
+    assert!(timed.contains("SignalBlock::Slept"));
     assert!(timed.contains("scheduler::schedule()"));
     assert!(timed.contains("LinuxSignalWaitOutcome::TimedOut => Err(SysError::EAGAIN)"));
     assert!(timed.contains("finish_linux_signal_wait("));
@@ -5661,7 +5664,12 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(futex.contains("linux_task::set_current_restart_timeout("));
     assert!(task.contains("pub(crate) fn install_current_signal_wait("));
     assert!(task.contains("pub(crate) fn prepare_signal_wait("));
+    assert!(task.contains("pub(crate) fn with_task_and_process_signals<R>("));
     assert!(task.contains("pub(crate) fn block_signal_waiter("));
+    assert!(task.contains("abort_signal_wait("));
+    assert!(scheduler.contains("smros_sched_block_step!"));
+    assert!(scheduler.contains(".wake_pending = next_token"));
+    assert!(scheduler.contains("wake_or_post_token("));
     assert!(task.contains("no unlocked Blocked pre-check"));
     assert!(!task.contains("scheduler_state != Some(thread::ThreadState::Blocked)"));
     assert!(!task.contains("runtime.tasks.block(tid, scheduler_thread, reason)"));
@@ -5943,8 +5951,7 @@ fn linux_sigtimedwait_rollback_uses_bounded_source_local_reservations() {
     assert!(task_logic.contains("pub signal_reservation: Option<LinuxPendingSignalReservation>"));
     assert!(task_logic.contains("self.realtime_len + self.realtime_reserved"));
     assert!(task_logic.contains("pub(crate) fn rollback_reservation("));
-    assert!(task_logic.contains("pub(crate) fn handoff_process_pending_signal("));
-    assert!(task.contains("pub(crate) fn handoff_process_pending_signal("));
+    assert!(task.contains("pub(crate) fn handoff_process_pending_signal_for("));
 
     let handoff_start = syscall
         .find("fn update_process_linux_signals_and_handoff(")
@@ -5953,10 +5960,10 @@ fn linux_sigtimedwait_rollback_uses_bounded_source_local_reservations() {
     assert!(handoff.contains("[None; linux_task::LINUX_TASK_LIMIT]"));
     assert!(handoff.contains("for wake in &mut wakes"));
     let pending_scope = handoff
-        .find("with_linux_process_pending(")
-        .expect("one outer process-pending critical section");
+        .find("with_task_and_process_signals(")
+        .expect("one outer task_rt→process_rt critical section");
     let completion = handoff
-        .find("linux_task::handoff_process_pending_signal(tgid, pending)")
+        .find("handoff_process_pending_signal_for(tgid, pending)")
         .expect("source-local pending handoff");
     let wake = handoff
         .rfind("linux_task::wake_blocked(")
@@ -6696,6 +6703,28 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .find("s.charge_current_runtime(1)")
         .expect("yield scheduler mutation");
     assert!(mask < mutation);
+    let lock_start = scheduler
+        .find("pub fn lock_global(")
+        .expect("SchedLock lock_global");
+    let lock_body = braced_body(&scheduler[lock_start..]);
+    let lock_mask = lock_body
+        .find("mask_interrupts()")
+        .expect("SchedLock must mask IRQs");
+    let cas = lock_body
+        .find("compare_exchange")
+        .expect("SchedLock CAS");
+    assert!(
+        lock_mask < cas,
+        "SchedLock must mask IRQs before taking the spinlock"
+    );
+    let drop_start = scheduler
+        .find("impl Drop for SchedGuard")
+        .expect("SchedGuard drop");
+    let drop_body = braced_body(&scheduler[drop_start..]);
+    assert!(
+        drop_body.contains("restore_interrupts("),
+        "SchedGuard must restore the caller's IRQ state"
+    );
     assert!(
         yield_body.contains("highest_ready_priority(Some(cpu_id)).is_none()"),
         "cooperative yield must not park on idle while IRQs are still masked"
@@ -7928,10 +7957,9 @@ fn linux_sleeps_expire_or_interrupt_only_the_matching_task() {
     assert!(pending.contains("linux_task::current_task()?"));
     assert!(pending.contains("linux_task::with_current_signal_state("));
     assert!(pending.contains("linux_pending_signal_interrupts_sleep"));
-    assert!(pending.contains("with_linux_process_signal_state("));
+    assert!(pending.contains("with_task_and_process_signals("));
     assert!(pending.contains("peek_eligible("));
-    assert!(pending
-        .contains("linux_task::process_signal_target(current.tgid, signum) == Some(current)"));
+    assert!(pending.contains("process_signal_target_for(current.tgid, signum) == Some(current)"));
     assert!(!pending.contains("take_"));
     assert!(!pending.contains("reserve"));
     assert!(!pending.contains("commit"));
@@ -7980,9 +8008,17 @@ fn linux_sleeps_expire_or_interrupt_only_the_matching_task() {
         .find("fn queue_process_linux_signal_and_wake_at(")
         .expect("process signal routing caller");
     let process = braced_body(&syscall[process_start..]);
+    assert!(
+        process.contains("route_process_signal("),
+        "process-directed signals must route under one task_rt→process_rt section"
+    );
+    assert!(
+        !process.contains("signal_wait_target("),
+        "split sender window B must not return"
+    );
     let queue_process = process
-        .find("queue_process_linux_signal_for(tgid, record)?")
-        .expect("process signal queue");
+        .find("route_process_signal(")
+        .expect("process signal route");
     let interrupt_process = process
         .find("interrupt_linux_signal_target(target, record.signum)")
         .expect("process sleep interruption");
@@ -12080,11 +12116,11 @@ fn linux_signal_termination_reports_wait_status_and_sigchld() {
 
     let target = braced_body(
         &task[task
-            .find("pub(crate) fn process_signal_target(")
+            .find("pub(crate) fn process_signal_target_for(")
             .expect("process-directed target selection")..],
     );
     assert!(target.contains("tgid"));
-    assert!(target.contains("process_signal_target_for(tgid, signum)"));
+    assert!(target.contains("select_linux_process_signal_target("));
     assert!(task.contains("select_linux_process_signal_target("));
 
     let terminate = braced_body(
@@ -12157,14 +12193,16 @@ fn linux_signal_termination_reports_wait_status_and_sigchld() {
             .find("fn queue_process_linux_signal_and_wake_at(")
             .expect("process signal queue")..],
     );
+    assert!(process_queue.contains("route_process_signal("));
+    let route = braced_body(
+        &task[task
+            .find("pub(crate) fn route_process_signal(")
+            .expect("nested process-signal route")..],
+    );
     assert!(
-        process_queue
-            .matches("with_linux_process_signal_state_for(tgid")
-            .count()
-            >= 2,
+        route.contains("rollback_reservation(reservation, record)"),
         "failed signal-wait completion must roll back in the target process"
     );
-    assert!(process_queue.contains("rollback_reservation(reservation, record)"));
 
     let fork_process = braced_body(
         &process[process

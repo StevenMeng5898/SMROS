@@ -5985,10 +5985,10 @@ fn update_process_linux_signals_and_handoff(
 ) -> Result<(), SysError> {
     let tgid = linux_process::current_pid()?;
     let mut wakes = [None; linux_task::LINUX_TASK_LIMIT];
-    let result = with_linux_process_pending(|pending| {
+    let result = linux_task::with_task_and_process_signals(tgid, |tasks, _actions, pending| {
         operation(pending)?;
         for wake in &mut wakes {
-            let Some((target, reason)) = linux_task::handoff_process_pending_signal(tgid, pending)?
+            let Some((target, reason)) = tasks.handoff_process_pending_signal_for(tgid, pending)?
             else {
                 break;
             };
@@ -6170,70 +6170,28 @@ fn queue_process_linux_signal_and_wake_at(
             let _ = continue_linux_process_for_signal(tgid);
             linux_task::wake_stopped_group(tgid);
         }
-        if let Some(target) = linux_task::signal_wait_target(tgid, record.signum) {
-            match target.block_reason {
-                LinuxBlockReason::SignalWait => {
-                    let reservation = with_linux_process_signal_state_for(tgid, |_, pending| {
-                        pending
-                            .reserve_direct(record)
-                            .map_err(linux_signal_route_error)
-                    })??;
-                    if let Some(reservation) = reservation {
-                        if let Some(reason) = linux_task::complete_process_signal_wait(
-                            target.tid,
-                            target.scheduler_thread,
-                            record,
-                            reservation,
-                        ) {
-                            let _ = linux_task::wake_blocked(
-                                target.tid,
-                                target.scheduler_thread,
-                                reason,
-                            );
-                            if let Some(deadline) = timer_deadline_nanos {
-                                linux_task::arm_timer_notify_gate(
-                                    target.scheduler_thread,
-                                    deadline,
-                                );
-                            }
-                            return Ok(());
-                        }
-                        with_linux_process_signal_state_for(tgid, |_, pending| {
-                            pending
-                                .rollback_reservation(reservation, record)
-                                .map_err(linux_signal_route_error)
-                        })??;
+        let route = linux_task::with_task_and_process_signals(tgid, |tasks, _actions, pending| {
+            tasks
+                .route_process_signal(tgid, record, pending)
+                .map_err(linux_signal_route_error)
+        })??;
+        match route {
+            linux_task::LinuxProcessSignalRoute::CompletedWait {
+                tid,
+                scheduler_thread,
+                reason,
+            } => {
+                let _ = linux_task::wake_blocked(tid, scheduler_thread, reason);
+                if reason == LinuxBlockReason::SignalWait {
+                    if let Some(deadline) = timer_deadline_nanos {
+                        linux_task::arm_timer_notify_gate(scheduler_thread, deadline);
                     }
-                    if let Some(reason) = linux_task::interrupt_process_signal_wait(
-                        target.tid,
-                        target.scheduler_thread,
-                        record.signum,
-                    ) {
-                        let _ =
-                            linux_task::wake_blocked(target.tid, target.scheduler_thread, reason);
-                    }
-                    return Ok(());
                 }
-                LinuxBlockReason::SignalSuspend => {
-                    queue_process_linux_signal_for(tgid, record)?;
-                    if let Some(reason) = linux_task::interrupt_process_signal_wait(
-                        target.tid,
-                        target.scheduler_thread,
-                        record.signum,
-                    ) {
-                        let _ =
-                            linux_task::wake_blocked(target.tid, target.scheduler_thread, reason);
-                    }
-                    return Ok(());
-                }
-                _ => {}
             }
-        }
-
-        queue_process_linux_signal_for(tgid, record)?;
-        let target = linux_task::process_signal_target(tgid, record.signum);
-        if let Some(target) = target {
-            interrupt_linux_signal_target(target, record.signum);
+            linux_task::LinuxProcessSignalRoute::Interrupt(target) => {
+                interrupt_linux_signal_target(target, record.signum);
+            }
+            linux_task::LinuxProcessSignalRoute::Done => {}
         }
         Ok(())
     })();
@@ -8285,13 +8243,13 @@ fn linux_sleep_has_deliverable_pending_signal() -> Result<bool, SysError> {
             return Ok(true);
         }
     }
-    Ok(with_linux_process_signal_state(|actions, pending| {
+    Ok(linux_task::with_task_and_process_signals(current.tgid, |tasks, actions, pending| {
         pending
             .peek_eligible(|signum| {
                 linux_task::linux_signal_interrupts_sleep(linux_task::linux_signal_disposition(
                     actions[signum].handler,
                     signum,
-                )) && linux_task::process_signal_target(current.tgid, signum) == Some(current)
+                )) && tasks.process_signal_target_for(current.tgid, signum) == Some(current)
             })
             .is_some()
     })
@@ -11392,7 +11350,6 @@ pub fn sys_rt_sigtimedwait(
         wait,
         None,
         LinuxBlockReason::SignalWait,
-        peek_process_linux_signal_matching,
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -11401,6 +11358,21 @@ pub fn sys_rt_sigtimedwait(
         }
     };
     match prepared {
+        linux_task::LinuxPrepareSignalWait::Taken {
+            source,
+            record,
+            reservation,
+        } => {
+            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+            return finish_linux_signal_wait(
+                LinuxDeliverableSignal {
+                    record,
+                    source,
+                    reservation: Some(reservation),
+                },
+                info,
+            );
+        }
         linux_task::LinuxPrepareSignalWait::Pending { source, record } => {
             let immediate = match take_selected_linux_signal(source, record.signum) {
                 Ok(record) => record,
@@ -11417,19 +11389,30 @@ pub fn sys_rt_sigtimedwait(
         }
         linux_task::LinuxPrepareSignalWait::Installed => {}
     }
-    match linux_task::block_signal_waiter(LinuxBlockReason::SignalWait) {
-        Ok(true) => scheduler::schedule(),
-        Ok(false) => {}
-        Err(error) => {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
+    let outcome = loop {
+        match linux_task::block_signal_waiter(LinuxBlockReason::SignalWait) {
+            Ok(linux_task::SignalBlock::Slept) => scheduler::schedule(),
+            Ok(linux_task::SignalBlock::Raced) => {}
+            Ok(linux_task::SignalBlock::Decided(wait)) => break Some(wait),
+            Err(error) => {
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                return Err(error);
+            }
         }
-    }
-    let outcome = match linux_task::take_current_signal_wait_outcome() {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
+        match linux_task::take_current_signal_wait_outcome() {
+            Ok(Some(wait)) => break Some(wait),
+            Ok(None) => {
+                if linux_task::root_timeout_armed() {
+                    let _ = linux_task::abort_current_signal_wait();
+                    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                    return Err(SysError::EINTR);
+                }
+                linux_task::note_spurious_signal_wake();
+            }
+            Err(error) => {
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                return Err(error);
+            }
         }
     };
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
@@ -11477,7 +11460,6 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
         wait,
         Some(replacement_mask),
         LinuxBlockReason::SignalSuspend,
-        peek_process_linux_signal_matching,
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -11486,25 +11468,37 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
         }
     };
     match prepared {
-        linux_task::LinuxPrepareSignalWait::Pending { .. } => {
+        linux_task::LinuxPrepareSignalWait::Pending { .. }
+        | linux_task::LinuxPrepareSignalWait::Taken { .. } => {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return Err(SysError::EINTR);
         }
         linux_task::LinuxPrepareSignalWait::Installed => {}
     }
-    match linux_task::block_signal_waiter(LinuxBlockReason::SignalSuspend) {
-        Ok(true) => scheduler::schedule(),
-        Ok(false) => {}
-        Err(error) => {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
+    let outcome = loop {
+        match linux_task::block_signal_waiter(LinuxBlockReason::SignalSuspend) {
+            Ok(linux_task::SignalBlock::Slept) => scheduler::schedule(),
+            Ok(linux_task::SignalBlock::Raced) => {}
+            Ok(linux_task::SignalBlock::Decided(wait)) => break Some(wait),
+            Err(error) => {
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                return Err(error);
+            }
         }
-    }
-    let outcome = match linux_task::take_current_signal_wait_outcome() {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
+        match linux_task::take_current_signal_wait_outcome() {
+            Ok(Some(wait)) => break Some(wait),
+            Ok(None) => {
+                if linux_task::root_timeout_armed() {
+                    let _ = linux_task::abort_current_signal_wait();
+                    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                    return Err(SysError::EINTR);
+                }
+                linux_task::note_spurious_signal_wake();
+            }
+            Err(error) => {
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                return Err(error);
+            }
         }
     };
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);

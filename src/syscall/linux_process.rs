@@ -93,9 +93,11 @@ static LINUX_PROCESS_RUNTIME: LinuxRuntimeLock<LinuxProcessRuntime> =
     LinuxRuntimeLock::new(LinuxProcessRuntime::new());
 fn with_runtime<R>(operation: impl FnOnce(&mut LinuxProcessRuntime) -> R) -> R {
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
+    super::lock_order::note_acquire(super::lock_order::LOCK_RANK_PROCESS);
     let mut runtime = LINUX_PROCESS_RUNTIME.lock();
     let result = operation(&mut runtime);
     drop(runtime);
+    super::lock_order::note_release(super::lock_order::LOCK_RANK_PROCESS);
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     result
 }

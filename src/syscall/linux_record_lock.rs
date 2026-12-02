@@ -158,9 +158,7 @@ pub(crate) fn set_blocking(
                 let mut runtime = LINUX_RECORD_LOCK_RUNTIME.lock();
                 let _ = runtime.remove_task(tid, scheduler_thread.0);
                 drop(runtime);
-                if linux_task::wake_blocked(tid, scheduler_thread.0, LinuxBlockReason::RecordLock) {
-                    scheduler::schedule();
-                }
+                let _ = linux_task::cancel_current_block(LinuxBlockReason::RecordLock);
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                 return Err(SysError::EAGAIN);
             }

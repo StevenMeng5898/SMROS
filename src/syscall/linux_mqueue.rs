@@ -153,9 +153,7 @@ pub(crate) fn wait(
             return Ok(outcome);
         }
         let _ = with_state(|state| state.remove_task(tid, scheduler_thread.0));
-        if linux_task::wake_blocked(tid, scheduler_thread.0, LinuxBlockReason::Mqueue) {
-            scheduler::schedule();
-        }
+        let _ = linux_task::cancel_current_block(LinuxBlockReason::Mqueue);
         Err(SysError::EAGAIN)
     })();
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);

@@ -244,9 +244,7 @@ fn wait(
     let outcome = with_queue(|queue| queue.take_outcome(tid, scheduler_thread.0));
     if outcome.is_none() {
         let _ = with_queue(|queue| queue.remove(tid, scheduler_thread.0));
-        if linux_task::wake_blocked(tid, scheduler_thread.0, LinuxBlockReason::Futex) {
-            scheduler::schedule();
-        }
+        let _ = linux_task::cancel_current_block(LinuxBlockReason::Futex);
         crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
         return Err(SysError::EAGAIN);
     }
