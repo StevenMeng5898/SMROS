@@ -18,8 +18,36 @@ mod syscall;
 mod user_level;
 
 use kernel_lowlevel::serial::Serial;
-use kernel_lowlevel::smp::{boot_all_cpus, current_cpu_id, print_status as smp_print_status};
+use kernel_lowlevel::smp::{
+    boot_all_cpus, current_cpu_id, print_status as smp_print_status, MAX_CPUS,
+};
 use kernel_objects::scheduler::schedule_on_cpu;
+
+/// PR-A1 probe: secondary CPU timer IRQs observed at `timer_interrupt_handler`.
+/// Counts only; does not change scheduling.
+static SECONDARY_TIMER_IRQS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+/// PR-A1 probe: times a secondary CPU reached `schedule_on_cpu` from that handler.
+static SECONDARY_SCHEDULE_CALLS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+fn note_secondary_probe(counters: &[AtomicU64; MAX_CPUS], cpu_id: usize) {
+    if cpu_id != 0 && cpu_id < MAX_CPUS {
+        counters[cpu_id].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn secondary_timer_irqs(cpu_id: usize) -> u64 {
+    SECONDARY_TIMER_IRQS
+        .get(cpu_id)
+        .map(|counter| counter.load(Ordering::Relaxed))
+        .unwrap_or(0)
+}
+
+pub fn secondary_schedule_calls(cpu_id: usize) -> u64 {
+    SECONDARY_SCHEDULE_CALLS
+        .get(cpu_id)
+        .map(|counter| counter.load(Ordering::Relaxed))
+        .unwrap_or(0)
+}
 
 /// A Sync wrapper around UnsafeCell that is safe to use as a static.
 struct SyncUnsafeCell<T>(UnsafeCell<T>);
@@ -786,8 +814,11 @@ pub(crate) fn reconcile_riscv_trap_owner(saved_regs: usize) {
 #[cfg(not(target_arch = "riscv64"))]
 #[no_mangle]
 extern "C" fn timer_interrupt_handler() {
+    let cpu_id = current_cpu_id() as usize;
+    note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id);
     if timer_interrupt_handler_common() && !crate::syscall::linux_task::kernel_dispatch_active() {
-        crate::kernel_objects::scheduler::schedule_on_cpu(current_cpu_id() as usize);
+        note_secondary_probe(&SECONDARY_SCHEDULE_CALLS, cpu_id);
+        crate::kernel_objects::scheduler::schedule_on_cpu(cpu_id);
     }
 }
 

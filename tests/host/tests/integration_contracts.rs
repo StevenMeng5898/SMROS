@@ -7839,6 +7839,21 @@ fn fuzzsc_kernel_dispatch_must_not_die_on_linux_timers() {
             && timer.contains("schedule_on_cpu("),
         "precision-sleeper wakeups must not schedule away from kernel-mode fuzzsc"
     );
+    assert!(
+        timer.contains("note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id)")
+            && timer.contains("note_secondary_probe(&SECONDARY_SCHEDULE_CALLS, cpu_id)"),
+        "PR-A1 secondary probes must count timer IRQs and schedule_on_cpu without changing the handoff"
+    );
+    assert!(
+        !timer.contains("if cpu_id != 0") && !timer.contains("if cpu_id == 0"),
+        "PR-A1 must not add a secondary-CPU control-flow gate in timer_interrupt_handler"
+    );
+    let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
+        .expect("read user shell");
+    assert!(shell.contains("if args[0] == \"stat\""));
+    assert!(shell.contains("fn cmd_sched_stat("));
+    assert!(shell.contains("secondary_timer_irqs:"));
+    assert!(shell.contains("secondary_schedule_on_cpu:"));
 }
 
 #[test]

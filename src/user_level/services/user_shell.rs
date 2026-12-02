@@ -12923,6 +12923,11 @@ fn cmd_sched(ctx: &mut ShellContext, args: &[&str]) {
         return;
     }
 
+    if args[0] == "stat" {
+        cmd_sched_stat(ctx);
+        return;
+    }
+
     if args[0] == "test" {
         let result = s.run_policy_self_test();
         ctx.serial.write_str("scheduler policy self-test:\n");
@@ -12966,8 +12971,43 @@ fn cmd_sched(ctx: &mut ShellContext, args: &[&str]) {
     }
 
     ctx.serial.write_str(
-        "usage: sched [status|set <rr|edf|credit|fair>|slice <thread_id> <ms>|credit <thread_id> <credit>|cpu <thread_id> <cpu|any>|priority <thread_id> <1..255 higher=wins>|test|sample [workers]|perfetto [samples]]\n",
+        "usage: sched [status|stat|set <rr|edf|credit|fair>|slice <thread_id> <ms>|credit <thread_id> <credit>|cpu <thread_id> <cpu|any>|priority <thread_id> <1..255 higher=wins>|test|sample [workers]|perfetto [samples]]\n",
     );
+}
+
+fn cmd_sched_stat(ctx: &mut ShellContext) {
+    let configured = crate::kernel_lowlevel::smp::MAX_CPUS;
+    let online = crate::kernel_lowlevel::smp::online_cpu_count() as usize;
+    ctx.serial.write_str("sched stat configured_cpus=");
+    print_usize(&mut ctx.serial, configured);
+    ctx.serial.write_str(" online_cpus=");
+    print_usize(&mut ctx.serial, online);
+    ctx.serial.write_str("\n");
+    ctx.serial.write_str("secondary_timer_irqs:");
+    let mut irq_total = 0u64;
+    let mut sched_total = 0u64;
+    for cpu in 1..configured {
+        let irqs = crate::secondary_timer_irqs(cpu);
+        irq_total = irq_total.saturating_add(irqs);
+        ctx.serial.write_str(" cpu");
+        print_usize(&mut ctx.serial, cpu);
+        ctx.serial.write_str("=");
+        print_u64(&mut ctx.serial, irqs);
+    }
+    ctx.serial.write_str(" total=");
+    print_u64(&mut ctx.serial, irq_total);
+    ctx.serial.write_str("\nsecondary_schedule_on_cpu:");
+    for cpu in 1..configured {
+        let calls = crate::secondary_schedule_calls(cpu);
+        sched_total = sched_total.saturating_add(calls);
+        ctx.serial.write_str(" cpu");
+        print_usize(&mut ctx.serial, cpu);
+        ctx.serial.write_str("=");
+        print_u64(&mut ctx.serial, calls);
+    }
+    ctx.serial.write_str(" total=");
+    print_u64(&mut ctx.serial, sched_total);
+    ctx.serial.write_str("\n");
 }
 
 fn cmd_sched_slice(ctx: &mut ShellContext, args: &[&str]) {

@@ -188,7 +188,9 @@ count; it is not yet a true parallel worker benchmark.
 ### `sched`
 
 `sched` shows the active scheduler policy, active thread count, tick count, time
-slice, and trace-buffer fill level. `sched set <rr|edf|credit|fair>` switches
+slice, and trace-buffer fill level. `sched stat` prints the PR-A1 secondary-CPU
+probe: per-CPU `secondary_timer_irqs` and `secondary_schedule_on_cpu` counts
+(CPU0 is omitted). `sched set <rr|edf|credit|fair>` switches
 between round-robin, earliest-deadline-first, credit, and weighted fair
 scheduling. `sched slice <thread_id> <ms>` sets the configured time slice in
 milliseconds for one scheduler thread. Values are rounded up to the scheduler
