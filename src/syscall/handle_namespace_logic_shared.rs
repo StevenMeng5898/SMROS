@@ -399,3 +399,14 @@ fn next_generation(generation: u32) -> Option<u32> {
 pub fn fd_slot_available(open_fds: usize, limit: usize, replacing: bool) -> bool {
     smros_handle_fd_slot_available_body!(open_fds, limit, replacing)
 }
+
+/// Id stored in a Linux fd description.
+///
+/// Process exit drops the handle table, then closes the fd under
+/// `RawObjectCloseGuard`, which does not translate the stored value.
+/// Compatibility and socket records are keyed by the raw kernel id. The
+/// encoded user handle does not match that id, so the peer stays open.
+pub fn fd_stored_object_id(published_user: u32, resolved_kernel: u32) -> u32 {
+    let _ = published_user;
+    resolved_kernel
+}

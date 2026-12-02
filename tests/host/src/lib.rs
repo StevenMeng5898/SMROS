@@ -14318,6 +14318,14 @@ mod handle_namespace {
         assert!(fd_slot_available(3, 4, false));
     }
 
+    #[test]
+    fn fd_stored_object_id_keeps_the_raw_kernel_id() {
+        let encoded = 0x4000_0400u32;
+        let raw = 0x8000_0001u32;
+        assert_eq!(fd_stored_object_id(encoded, raw), raw);
+        assert_ne!(fd_stored_object_id(encoded, raw), encoded);
+    }
+
     /// Encoded handles still match across tables. M0 recorded that using them
     /// as object ids collides. Object identity is now the koid step below.
     #[test]
