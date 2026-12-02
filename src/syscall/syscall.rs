@@ -2308,10 +2308,12 @@ impl MemorySyscallState {
         rights: u32,
         owns_object: bool,
     ) -> Result<(), HandleNamespaceError> {
-        if self
-            .process_resources(pid)
-            .is_some_and(|resources| resources.handles.find_by_object(object, process_object_id).is_some())
-        {
+        if self.process_resources(pid).is_some_and(|resources| {
+            resources
+                .handles
+                .find_by_object(object, process_object_id)
+                .is_some()
+        }) {
             return Ok(());
         }
         let Some(handles) = self.process_handles_mut(pid) else {
@@ -2333,10 +2335,11 @@ impl MemorySyscallState {
         obj_type: ObjectType,
         rights: u32,
     ) -> Result<u32, HandleNamespaceError> {
-        if let Some(existing) = self
-            .process_resources(pid)
-            .and_then(|resources| resources.handles.encoded_handle_for_object(object, process_object_id))
-        {
+        if let Some(existing) = self.process_resources(pid).and_then(|resources| {
+            resources
+                .handles
+                .encoded_handle_for_object(object, process_object_id)
+        }) {
             return Ok(existing);
         }
         let Some(handles) = self.process_handles_mut(pid) else {
@@ -2571,6 +2574,21 @@ impl MemorySyscallState {
             return false;
         };
         handles.close(handle, process_object_id).is_ok()
+    }
+
+    /// Drop the encoded process slot that `publish_created_handle` installed
+    /// for a compatibility object whose fd stores the raw kernel id.
+    fn forget_encoded_publish_alias(&mut self, pid: usize, kernel_id: u32) {
+        let encoded = self.process_resources(pid).and_then(|resources| {
+            resources
+                .handles
+                .encoded_handle_for_object(kernel_id, process_object_id)
+        });
+        if let Some(encoded) = encoded {
+            if encoded != kernel_id {
+                let _ = self.forget_process_handle(pid, encoded);
+            }
+        }
     }
 
     fn pid_owning_object(&self, object: u32) -> Option<usize> {
@@ -4548,12 +4566,14 @@ pub(crate) fn security_probe_vmo_koid_collision() -> Option<SecurityVmoCollision
             vmo: vmo_b,
         });
         let mut buf = [0u8; 1];
-        let child_read_saw_parent = state.vmos.iter().find(|record| record.handle == id_b).and_then(
-            |record| {
+        let child_read_saw_parent = state
+            .vmos
+            .iter()
+            .find(|record| record.handle == id_b)
+            .and_then(|record| {
                 record.vmo.read(0, &mut buf).ok()?;
                 Some(buf[0] == 0xA1)
-            },
-        )?;
+            })?;
         Some((id_a == id_b, child_read_saw_parent))
     })();
     if let Some((id_a, id_b)) = created_ids {
@@ -4561,10 +4581,12 @@ pub(crate) fn security_probe_vmo_koid_collision() -> Option<SecurityVmoCollision
     } else {
         security_probe_vmo_cleanup(state, PID_A, PID_B, None, None);
     }
-    outcome.map(|(object_ids_equal, child_read_saw_parent)| SecurityVmoCollision {
-        object_ids_equal,
-        child_read_saw_parent,
-    })
+    outcome.map(
+        |(object_ids_equal, child_read_saw_parent)| SecurityVmoCollision {
+            object_ids_equal,
+            child_read_saw_parent,
+        },
+    )
 }
 
 fn security_probe_vmo_cleanup(
@@ -4574,7 +4596,9 @@ fn security_probe_vmo_cleanup(
     id_a: Option<u32>,
     id_b: Option<u32>,
 ) {
-    state.vmos.retain(|record| Some(record.handle) != id_a && Some(record.handle) != id_b);
+    state
+        .vmos
+        .retain(|record| Some(record.handle) != id_a && Some(record.handle) != id_b);
     state
         .linux_process_resources
         .retain(|resources| resources.pid != pid_a && resources.pid != pid_b);
@@ -7898,8 +7922,23 @@ fn close_linux_fd_for_current_process(fd: usize) -> bool {
         // fills, the next library open returns ENOMEM and ld.so exits 127.
         // Named POSIX queues stay in the mqueue table until mq_unlink;
         // only the fd's compatibility object is released here.
+        // `handle` is the raw compatibility id. The encoded slot, when it
+        // differs, is removed after the object close so find_by_object
+        // still works for that close.
+        let encoded_alias = owner.and_then(|pid| {
+            memory_state().process_resources(pid).and_then(|resources| {
+                resources
+                    .handles
+                    .encoded_handle_for_object(handle, process_object_id)
+            })
+        });
         let _ = sys_handle_close(handle);
         if let Some(owner) = owner {
+            if let Some(encoded) = encoded_alias {
+                if encoded != handle {
+                    let _ = memory_state().forget_process_handle(owner, encoded);
+                }
+            }
             let _ = memory_state().forget_process_handle(owner, handle);
         }
     }
@@ -11057,26 +11096,36 @@ pub fn sys_mq_open(name: usize, flags: usize, _mode: usize, attr: usize) -> SysR
         None
     };
 
-    let handle = compat::create_object(ObjectType::MessageQueue).map_err(|_| SysError::ENOMEM)?;
-    let opened = match linux_mqueue::open_named(&name, handle.0, create, exclusive, requested_attr)
-    {
+    let published =
+        compat::create_object(ObjectType::MessageQueue).map_err(|_| SysError::ENOMEM)?;
+    // `create_object` returns the per-process encoded handle. A fork-cloned
+    // table mints that same encoding for the next slot, so the global mqueue
+    // table must be keyed by the raw compatibility id instead.
+    let kernel = el0_resolve_handle(published.0).ok_or(SysError::ENOMEM)?;
+    let opened = match linux_mqueue::open_named(&name, kernel, create, exclusive, requested_attr) {
         Ok(opened) => opened,
         Err(error) => {
-            let _ = sys_handle_close(handle.0);
+            let _ = sys_handle_close(kernel);
+            if let Ok(pid) = linux_process::current_pid() {
+                memory_state().forget_encoded_publish_alias(pid, kernel);
+            }
             return Err(error);
         }
     };
     let _ = (opened.created, opened.attr);
 
     let fd = match memory_state().alloc_fd_with_flags(
-        handle.0,
+        kernel,
         flags & (LINUX_O_ACCMODE | LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     ) {
         Ok(fd) => fd,
         Err(error) => {
-            linux_mqueue::close_handle(handle.0);
-            let _ = sys_handle_close(handle.0);
+            linux_mqueue::close_handle(kernel);
+            let _ = sys_handle_close(kernel);
+            if let Ok(pid) = linux_process::current_pid() {
+                memory_state().forget_encoded_publish_alias(pid, kernel);
+            }
             return Err(error);
         }
     };
