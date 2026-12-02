@@ -25,19 +25,27 @@ impl<T> CapLock<T> {
     }
 
     pub fn lock(&self) -> CapGuard<'_, T> {
-        while self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        // Hold the lock with interrupts masked. A SCHED_FIFO thread that is
+        // preempted while holding this spinlock never runs again if the
+        // preempting thread also calls `alloc_koid` and spins.
+        loop {
+            let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
+            if self
+                .locked
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                return CapGuard { lock: self, irq };
+            }
+            crate::kernel_lowlevel::cpu::restore_interrupts(irq);
             core::hint::spin_loop();
         }
-        CapGuard { lock: self }
     }
 }
 
 pub struct CapGuard<'a, T> {
     lock: &'a CapLock<T>,
+    irq: crate::kernel_lowlevel::cpu::IrqState,
 }
 
 impl<T> core::ops::Deref for CapGuard<'_, T> {
@@ -59,5 +67,6 @@ impl<T> core::ops::DerefMut for CapGuard<'_, T> {
 impl<T> Drop for CapGuard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        crate::kernel_lowlevel::cpu::restore_interrupts(self.irq);
     }
 }

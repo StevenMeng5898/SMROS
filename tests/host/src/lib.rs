@@ -12966,8 +12966,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
     assert!(!hermes_shell_logic::resume_should_drop_for_host_session(
         &state, 0
     ));
-    assert!(!hermes_shell_logic::resume_should_drop_without_host_reboot(true));
-    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(false));
+    assert!(!hermes_shell_logic::resume_should_drop_without_host_reboot(
+        true
+    ));
+    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(
+        false
+    ));
     let finished = HermesResumeState {
         next_round: 8,
         host_jobs_pending: false,
@@ -12995,7 +12999,9 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         &parsed_legacy,
         0
     ));
-    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(false));
+    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(
+        false
+    ));
     assert!(!parsed_legacy.op_running);
     assert_eq!(parsed_legacy.op_timeouts, 0);
     assert_eq!(parsed_legacy.pending_op_str(), "");
@@ -14955,6 +14961,39 @@ mod handle_namespace {
             HandleNamespaceError::Full
         );
     }
+
+    /// A fork-cloned table mints the same encoded value for the next slot.
+    /// That value is not a globally unique message-queue key.
+    #[test]
+    fn fork_clone_mints_the_same_encoded_handle_for_the_next_slot() {
+        let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
+        let _seed = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let mut child = parent.try_clone().unwrap();
+        let parent_next = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let child_next = child
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        assert_eq!(parent_next, child_next);
+        assert!(decode_process_handle(parent_next).is_some());
+        assert_ne!(parent_next, 0x8000_0000);
+        assert_ne!(child_next, 0x8000_0001);
+    }
 }
 
 mod cap_koid {
@@ -14985,6 +15024,48 @@ mod cap_koid {
             smros_cap_koid_step_body!(KOID_EXHAUSTED - 1),
             Some(KOID_EXHAUSTED - 1)
         );
+    }
+}
+
+mod mqueue_fork_keys {
+    extern crate alloc;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_mqueue_logic_shared.rs"
+    ));
+
+    fn attr() -> LinuxMqueueAttr {
+        LinuxMqueueAttr {
+            flags: 0,
+            maxmsg: 4,
+            msgsize: 8,
+            curmsgs: 0,
+        }
+    }
+
+    #[test]
+    fn duplicate_encoded_handle_cannot_attach_a_second_process() {
+        let mut queues = LinuxMqueueState::<4, 8, 1>::new();
+        let encoded = 0x4000_0400u32;
+        queues
+            .open("/mq", encoded, true, false, Some(attr()))
+            .unwrap();
+        assert!(queues.open("/mq", encoded, false, false, None).is_err());
+    }
+
+    #[test]
+    fn distinct_kernel_ids_share_one_named_queue() {
+        let mut queues = LinuxMqueueState::<4, 8, 1>::new();
+        let parent = 0x8000_0000u32;
+        let child = 0x8000_0001u32;
+        queues
+            .open("/mq", parent, true, false, Some(attr()))
+            .unwrap();
+        queues.open("/mq", child, false, false, None).unwrap();
+        queues.send(parent, b"hello\0", 1).unwrap();
+        let received = queues.receive(child, 8).unwrap();
+        assert_eq!(received.message.bytes, b"hello\0");
     }
 }
 
