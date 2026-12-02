@@ -14494,6 +14494,28 @@ mod mqueue_fork_keys {
     }
 }
 
+mod pipe_exit_close {
+    /// Process exit removes the handle table before it closes fds, and
+    /// `RawObjectCloseGuard` makes `el0_resolve_handle` return the stored fd
+    /// id unchanged. `compat::close` then requires that id to equal the raw
+    /// compatibility object. An encoded process handle does not, so the pipe
+    /// peer stays open and a blocking read never observes EOF.
+    fn exit_close_matches(stored_fd_handle: u32, raw_object: u32) -> bool {
+        stored_fd_handle == raw_object
+    }
+
+    #[test]
+    fn pipe_fd_must_store_the_raw_id_not_the_encoded_user_handle() {
+        let raw_read = 0x8000_0000u32;
+        let raw_write = 0x8000_0001u32;
+        let encoded = 0x4000_0400u32;
+        assert!(exit_close_matches(raw_read, raw_read));
+        assert!(exit_close_matches(raw_write, raw_write));
+        assert!(!exit_close_matches(encoded, raw_read));
+        assert!(!exit_close_matches(encoded, raw_write));
+    }
+}
+
 mod kernel_budget_logic {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),

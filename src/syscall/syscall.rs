@@ -7858,15 +7858,30 @@ pub fn sys_pipe2(fds_ptr: usize, flags: usize) -> SysResult {
         return Err(SysError::ENOMEM);
     }
 
-    let (read_handle, write_handle) =
+    let (read_user, write_user) =
         compat::create_pair(ObjectType::LinuxPipe).map_err(|_| SysError::ENOMEM)?;
+    // Process exit drops the handle table, then closes fds under
+    // RawObjectCloseGuard. That guard returns the stored id unchanged, and
+    // compat::close matches it to the raw object. The encoded user handle
+    // from create_pair does not match, so the peer stays open and a blocking
+    // read never sees EOF. sched_setparam/2-1 waits on that pipe.
+    let Some(read_kernel) = el0_resolve_handle(read_user.0) else {
+        let _ = sys_handle_close(read_user.0);
+        let _ = sys_handle_close(write_user.0);
+        return Err(SysError::ENOMEM);
+    };
+    let Some(write_kernel) = el0_resolve_handle(write_user.0) else {
+        let _ = sys_handle_close(read_user.0);
+        let _ = sys_handle_close(write_user.0);
+        return Err(SysError::ENOMEM);
+    };
     let read_fd = memory_state().alloc_fd_with_flags(
-        read_handle.0,
+        read_kernel,
         LINUX_O_RDONLY | (flags & LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     )?;
     let write_fd = match memory_state().alloc_fd_with_flags(
-        write_handle.0,
+        write_kernel,
         LINUX_O_WRONLY | (flags & LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     ) {
