@@ -5535,7 +5535,9 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(timed.contains("LINUX_SIGNAL_INFO_BYTES"));
     assert!(timed.contains("LinuxSignalWait::timed("));
     assert!(timed.contains("LinuxBlockReason::SignalWait"));
-    assert!(timed.contains("scheduler::schedule();"));
+    assert!(timed.contains("prepare_signal_wait("));
+    assert!(timed.contains("block_signal_waiter("));
+    assert!(timed.contains("scheduler::schedule()"));
     assert!(timed.contains("LinuxSignalWaitOutcome::TimedOut => Err(SysError::EAGAIN)"));
     assert!(timed.contains("finish_linux_signal_wait("));
     assert!(!timed.contains("deliver_next_linux_signal("));
@@ -5546,22 +5548,24 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     let suspend = braced_body(&syscall[suspend_start..]);
     assert!(suspend.contains("LinuxSignalWait::suspend("));
     assert!(suspend.contains("LinuxBlockReason::SignalSuspend"));
-    assert!(suspend.contains("scheduler::schedule();"));
+    assert!(suspend.contains("prepare_signal_wait("));
+    assert!(suspend.contains("block_signal_waiter("));
+    assert!(suspend.contains("scheduler::schedule()"));
     assert!(suspend.contains("Err(SysError::EINTR)"));
 
     for body in [timed, suspend] {
         let mask = body.find("mask_interrupts()").expect("outer IRQ mask");
-        let install = body
-            .find("install_current_signal_wait(")
-            .expect("task wait installation");
+        let prepare = body
+            .find("prepare_signal_wait(")
+            .expect("atomic pending check and wait install");
         let block = body
-            .find("linux_task::block_current(")
-            .expect("task block transition");
+            .find("linux_task::block_signal_waiter(")
+            .expect("token-aware scheduler block");
         let scheduler_block = task
             .find("scheduler::scheduler().block_thread(")
             .expect("scheduler block transition");
-        let schedule = body.find("scheduler::schedule();").expect("schedule call");
-        assert!(mask < install && install < block && block < schedule);
+        let schedule = body.find("scheduler::schedule()").expect("schedule call");
+        assert!(mask < prepare && prepare < block && block < schedule);
         assert!(scheduler_block > 0);
     }
 
@@ -5656,6 +5660,11 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(futex.contains("linux_task::current_restart_timeout()"));
     assert!(futex.contains("linux_task::set_current_restart_timeout("));
     assert!(task.contains("pub(crate) fn install_current_signal_wait("));
+    assert!(task.contains("pub(crate) fn prepare_signal_wait("));
+    assert!(task.contains("pub(crate) fn block_signal_waiter("));
+    assert!(task.contains("no unlocked Blocked pre-check"));
+    assert!(!task.contains("scheduler_state != Some(thread::ThreadState::Blocked)"));
+    assert!(!task.contains("runtime.tasks.block(tid, scheduler_thread, reason)"));
     assert!(task.contains("pub(crate) fn on_timer_tick("));
 }
 

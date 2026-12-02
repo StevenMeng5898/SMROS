@@ -75,7 +75,7 @@ GUEST_CFLAGS ?= -O2 -Wall -Wextra -fPIE
 GUEST_LDFLAGS ?= -pie -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now
 GUEST_CASE_SRCS := tests/guest/f1_seccomp.c tests/guest/f2_landlock.c tests/guest/f3_pkey.c tests/guest/f4_iouring.c tests/guest/f5_ptrace.c tests/guest/g1_stopcont.c tests/guest/g1b_stop.c
 
-.PHONY: all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases
+.PHONY: all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model
 
 all: build
 
@@ -423,6 +423,23 @@ cbmc-futex:
 	python3 -c 'import pathlib,re,sys; t=pathlib.Path("verification/logs/cbmc-futex.log").read_text(); covered=re.findall(r"\*\* (\d+) of (\d+) covered", t); failed=re.findall(r"\*\* (0) of (\d+) failed", t); sys.exit(0 if ("3","3") in covered and failed and "cbmc_exit=0" in t and "cbmc_assert_exit=0" in t and "model_fixed_exit=0" in t and "model_broken_exit=1" in t else 1)' || exit 1; \
 	exit $$status
 
+# CBMC + herd7 gate for the SignalWait/SignalSuspend wakeup protocol.
+# CURRENT, TIMER, and two mutants must be VERIFICATION FAILED; FIXED SUCCESSFUL.
+# Missing herd7 is a failure.
+signal-wake-model:
+	@mkdir -p verification/logs
+	@{ \
+		export PATH="$(CURDIR)/.tools/cbmc/current:$$PATH"; \
+		echo "utc=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+		echo "git_head=$$(git rev-parse HEAD)"; \
+		echo "git_dirty=$$(if git status --porcelain --untracked-files=no -- . ':(exclude)verification/logs' | grep -q .; then echo true; else echo false; fi)"; \
+		echo "This log stays in verification/logs/ and is not committed."; \
+		./scripts/run-signal-wake-model.sh; \
+	} > verification/logs/signal-wake-model.log 2>&1; \
+	status=$$?; \
+	tail -n 40 verification/logs/signal-wake-model.log; \
+	exit $$status
+
 # Host stress of the contended futex mutex. Each run must finish and count exactly.
 futex-stress:
 	@mkdir -p verification/logs
@@ -454,7 +471,7 @@ futex-stress:
 	exit $$status
 
 # Full local confidence suite, including QEMU smoke and Verus
-verify: test skt verus cbmc-futex
+verify: test skt verus cbmc-futex signal-wake-model
 
 # Show help
 help:
@@ -505,6 +522,7 @@ help:
 	@echo "  verus-coverage - Audit src-to-Verus coverage classification"
 	@echo "  verus-mutation - Require a failing Verus mutation for each 已证明 function"
 	@echo "  verus     - Run all Verus harnesses, the coverage audit, and the mutation gate"
+	@echo "  signal-wake-model - CBMC+herd7 gate for SignalWait/SignalSuspend wakeup"
 	@echo "  help      - Show this help message"
 	@echo ""
 	@echo "Usage:"

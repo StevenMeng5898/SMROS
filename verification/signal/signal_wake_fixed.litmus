@@ -1,0 +1,12 @@
+AArch64 SMROS-signal-wake-fixed
+{
+ 0:X1=wait; 0:X2=sig;
+ 1:X1=wait; 1:X2=sig;
+}
+ P0            | P1            ;
+ MOV W0,#1     | LDR W0,[X2]   ;
+ DMB ISH       | DMB ISH       ;
+ STR W0,[X2]   | LDR W1,[X1]   ;
+ DMB ISH       |               ;
+ STR W0,[X1]   |               ;
+exists (1:W0=1 /\ 1:W1=0)

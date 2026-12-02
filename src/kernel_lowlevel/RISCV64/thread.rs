@@ -188,6 +188,10 @@ pub struct ThreadControlBlock {
 
     /// Which CPU this thread is currently executing on
     pub current_cpu: Option<usize>,
+
+    /// PR-A3 model S3/W4: wake arrived before `block_thread`. See
+    /// `verification/signal/signal_wake.c` `wake_pending`.
+    pub wake_pending: bool,
 }
 
 impl ThreadControlBlock {
@@ -205,6 +209,7 @@ impl ThreadControlBlock {
             name: "",
             cpu_affinity: None,
             current_cpu: None,
+            wake_pending: false,
         }
     }
 
@@ -229,6 +234,7 @@ impl ThreadControlBlock {
         self.total_ticks = 0;
         self.cpu_affinity = cpu_affinity;
         self.current_cpu = cpu_affinity; // Initially scheduled on affinity CPU
+        self.wake_pending = false;
 
         // Set up initial context
         let stack_top = (stack as u64) + (stack_size as u64);
@@ -251,6 +257,7 @@ impl ThreadControlBlock {
         self.time_slice = 10;
         self.total_ticks = 0;
         self.cpu_affinity = None;
+        self.wake_pending = false;
 
         let stack_top = (stack as u64) + (stack_size as u64);
         self.context = CpuContext::new(idle_entry, stack_top);

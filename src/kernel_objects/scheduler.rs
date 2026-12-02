@@ -14,7 +14,7 @@ use crate::kernel_objects::object_logic;
 use crate::syscall::linux_syscall_context;
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 include!("scheduler_logic_shared.rs");
 
 /// A Sync wrapper around UnsafeCell that is safe to use as a static.
@@ -44,6 +44,68 @@ const SCHED_SAMPLE_WORK_UNITS: u32 = 960;
 const SCHED_SAMPLE_SPIN_UNITS: u32 = 80_000;
 const SCHED_SAMPLE_TRACE_SNAPSHOT_ROUNDS: usize = 8;
 const READY_BITMAP_WORDS: usize = (MAX_THREADS + 63) / 64;
+
+/// PR-A3 model lock L (`verification/signal/signal_wake.c` `sched_lock`).
+/// `lock_cpu` currently aliases the global lock so a later per-CPU map can
+/// replace the body without changing `block_thread` / `wake_thread`.
+pub struct SchedLock {
+    locked: AtomicBool,
+}
+
+pub struct SchedGuard<'a> {
+    lock: &'a SchedLock,
+}
+
+impl SchedLock {
+    pub const fn new() -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+        }
+    }
+
+    pub fn lock_global(&self) -> SchedGuard<'_> {
+        loop {
+            if self
+                .locked
+                .compare_exchange(
+                    false,
+                    true,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                return SchedGuard { lock: self };
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    pub fn lock_cpu(&self, _cpu_id: usize) -> SchedGuard<'_> {
+        self.lock_global()
+    }
+}
+
+impl Drop for SchedGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+    }
+}
+
+static SCHED_LOCK: SchedLock = SchedLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockThreadResult {
+    Blocked,
+    Raced,
+    Failed,
+}
+
+impl BlockThreadResult {
+    pub const fn blocked(self) -> bool {
+        matches!(self, Self::Blocked)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SchedulePolicy {
@@ -962,49 +1024,88 @@ impl Scheduler {
     }
 
     /// Block a running or ready thread; the caller must schedule if blocking current.
-    pub fn block_thread(&mut self, id: ThreadId) -> bool {
-        if id.0 == ThreadId::IDLE.0
-            || id.0 >= MAX_THREADS
-            || self.suspended_threads[id.0]
-            || !matches!(
-                self.threads[id.0].state,
-                ThreadState::Running | ThreadState::Ready
-            )
-        {
-            return false;
+    ///
+    /// PR-A3 model W4 (`verification/signal/signal_wake.c` `waiter_block`): a
+    /// `wake_pending` token means the sender already posted S3, so this returns
+    /// `Raced` and does not sleep.
+    pub fn block_thread(&mut self, id: ThreadId) -> BlockThreadResult {
+        let cpu = self
+            .threads
+            .get(id.0)
+            .and_then(|thread| thread.current_cpu)
+            .unwrap_or(0);
+        let _guard = SCHED_LOCK.lock_cpu(cpu);
+        if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS || self.suspended_threads[id.0] {
+            return BlockThreadResult::Failed;
         }
-        let was_ready = self.threads[id.0].state == ThreadState::Ready;
-        self.threads[id.0].state = ThreadState::Blocked;
-        if was_ready {
-            self.set_ready_bit(id.0, false);
+        let runnable = matches!(
+            self.threads[id.0].state,
+            ThreadState::Running | ThreadState::Ready
+        );
+        match smros_sched_block_token_body!(self.threads[id.0].wake_pending, runnable) {
+            2 => {
+                self.threads[id.0].wake_pending = false;
+                BlockThreadResult::Raced
+            }
+            1 => {
+                let was_ready = self.threads[id.0].state == ThreadState::Ready;
+                self.threads[id.0].state = ThreadState::Blocked;
+                if was_ready {
+                    self.set_ready_bit(id.0, false);
+                }
+                self.threads[id.0].time_slice = 0;
+                if id == self.current_thread {
+                    let scan_limit = self.thread_scan_limit();
+                    self.next_thread = if scan_limit <= 1 {
+                        1
+                    } else {
+                        (id.0 + 1) % scan_limit
+                    };
+                }
+                BlockThreadResult::Blocked
+            }
+            _ => BlockThreadResult::Failed,
         }
-        self.threads[id.0].time_slice = 0;
-        if id == self.current_thread {
-            let scan_limit = self.thread_scan_limit();
-            self.next_thread = if scan_limit <= 1 {
-                1
-            } else {
-                (id.0 + 1) % scan_limit
-            };
-        }
-        true
     }
 
     /// Make an ordinary blocked thread ready; this does not invoke the scheduler.
+    ///
+    /// PR-A3 model S3 (`verification/signal/signal_wake.c` `sender_wake`): if
+    /// the waiter has not reached `block_thread` yet, set `wake_pending`.
     pub fn wake_thread(&mut self, id: ThreadId) -> bool {
+        let cpu = self
+            .threads
+            .get(id.0)
+            .and_then(|thread| thread.current_cpu)
+            .unwrap_or(0);
+        let _guard = SCHED_LOCK.lock_cpu(cpu);
         if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS || self.suspended_threads[id.0] {
             return false;
         }
-        let Some(next_state) = smros_sched_wake_transition_body!(
+        let blocked = self.threads[id.0].state == ThreadState::Blocked;
+        let runnable = matches!(
             self.threads[id.0].state,
-            ThreadState::Blocked,
-            ThreadState::Ready
-        ) else {
-            return false;
-        };
-        self.threads[id.0].state = next_state;
-        self.set_ready_bit(id.0, true);
-        true
+            ThreadState::Running | ThreadState::Ready
+        );
+        match smros_sched_wake_token_body!(blocked, runnable) {
+            1 => {
+                let Some(next_state) = smros_sched_wake_transition_body!(
+                    self.threads[id.0].state,
+                    ThreadState::Blocked,
+                    ThreadState::Ready
+                ) else {
+                    return false;
+                };
+                self.threads[id.0].state = next_state;
+                self.set_ready_bit(id.0, true);
+                true
+            }
+            2 => {
+                self.threads[id.0].wake_pending = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Terminate one live non-idle thread under the caller's scheduler serialization.

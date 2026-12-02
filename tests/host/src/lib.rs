@@ -3993,6 +3993,112 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn prepare_signal_wait_returns_pending_without_installing_a_waiter() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let expected = signal_record(14, 0x11);
+        assert!(tasks
+            .signal_state_mut(first.tid, 8)
+            .unwrap()
+            .pending
+            .queue(expected)
+            .is_ok());
+        let prepared = tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), None, 0x1000),
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .expect("pending prepare");
+        match prepared {
+            LinuxPrepareSignalWait::Pending { source, record } => {
+                assert_eq!(source, LinuxPendingSignalSource::Task);
+                assert_eq!(record.signum, 14);
+            }
+            LinuxPrepareSignalWait::Installed => panic!("pending must not install a wait"),
+        }
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_none());
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+    }
+
+    #[test]
+    fn prepare_signal_wait_installs_when_thread_and_process_pending_are_empty() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let prepared = tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), None, 0x1000),
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .expect("empty pending installs");
+        assert_eq!(prepared, LinuxPrepareSignalWait::Installed);
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_some());
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.block_reason),
+            Some(LinuxBlockReason::SignalWait)
+        );
+    }
+
+    #[test]
+    fn prepare_signal_wait_sees_process_pending_in_the_same_lock() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let process = signal_record(10, 0x22);
+        let prepared = tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                None,
+                Some(process),
+                LinuxBlockReason::SignalWait,
+            )
+            .expect("process pending");
+        match prepared {
+            LinuxPrepareSignalWait::Pending { source, record } => {
+                assert_eq!(source, LinuxPendingSignalSource::Process);
+                assert_eq!(record.signum, 10);
+            }
+            LinuxPrepareSignalWait::Installed => panic!("process pending must win"),
+        }
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_none());
+    }
+
+    #[test]
+    fn prepare_signal_wait_rejects_non_signal_block_reasons() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), None, 0),
+                None,
+                None,
+                LinuxBlockReason::Futex,
+            )
+            .is_none());
+    }
+
+    #[test]
     fn directed_signals_complete_and_wake_only_matching_signal_waiters() {
         let (mut tasks, first, second) = three_live_tasks();
         let expected = signal_record(35, 0xa5);
@@ -8764,6 +8870,22 @@ mod scheduler_logic {
     ));
 
     #[test]
+    fn block_token_races_when_wake_pending_is_set() {
+        assert_eq!(smros_sched_block_token_body!(true, true), 2);
+        assert_eq!(smros_sched_block_token_body!(false, true), 1);
+        assert_eq!(smros_sched_block_token_body!(false, false), 0);
+        assert_eq!(smros_sched_block_token_body!(true, false), 2);
+    }
+
+    #[test]
+    fn wake_token_posts_when_the_waiter_is_still_runnable() {
+        assert_eq!(smros_sched_wake_token_body!(true, false), 1);
+        assert_eq!(smros_sched_wake_token_body!(false, true), 2);
+        assert_eq!(smros_sched_wake_token_body!(false, false), 0);
+        assert_eq!(smros_sched_wake_token_body!(true, true), 1);
+    }
+
+    #[test]
     fn policy_match_prefers_round_robin_then_edf_credit_then_fair() {
         assert_eq!(
             smros_sched_policy_from_match_flags_body!(
@@ -12059,7 +12181,8 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
 fn hermes_opening_suites_gate_test_all_and_round_trip() {
     use hermes_shell_logic::{
         extra_phases_pass, extra_stage_allows_unavailable, extra_stage_is_campaign,
-        format_resume_state, fresh_extra_stages, parse_campaign_options, parse_resume_state,
+        extra_stage_name, format_resume_state, fresh_extra_stages, parse_campaign_options,
+        parse_resume_state,
         posix_phase_pass, sectest_phase_pass, test_all_overall_pass, HermesCampaignMode,
         HermesExtraStage, HermesPosixPhase, HermesResumeKind, HermesResumeState,
         HermesSectestPhase, HermesSuiteDisposition, HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT,
@@ -12165,7 +12288,13 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     assert!(!extra_stage_allows_unavailable(HermesExtraStage::CbmcFutex));
     assert!(!extra_stage_is_campaign(HermesExtraStage::PosixBaseline));
     assert!(extra_stage_is_campaign(HermesExtraStage::PosixStage));
+    assert!(extra_stage_is_campaign(HermesExtraStage::SignalWakeModel));
     assert_eq!(HermesExtraStage::PosixBaseline.index(), 9);
+    assert_eq!(HermesExtraStage::SignalWakeModel.index(), 16);
+    assert_eq!(
+        extra_stage_name(HermesExtraStage::SignalWakeModel),
+        "signal-wake-model"
+    );
     let skipped_baseline = fresh_extra_stages(0);
     assert_eq!(
         skipped_baseline[HermesExtraStage::PosixBaseline.index()].disposition,

@@ -280,10 +280,12 @@ pub(crate) fn take_current_unblocked_signal(
     with_current_signal_state(|signal_state| signal_state.take_unblocked_reserved())
 }
 
+#[allow(dead_code)]
 pub(crate) fn current_matching_signum(wait_mask: u64) -> Result<Option<usize>, SysError> {
     with_current_signal_state(|signal_state| signal_state.matching_signum(wait_mask))
 }
 
+#[allow(dead_code)]
 pub(crate) fn install_current_signal_wait(
     wait: LinuxSignalWait,
     replacement_mask: Option<u64>,
@@ -301,6 +303,67 @@ pub(crate) fn install_current_signal_wait(
     })
 }
 
+/// PR-A3 model W1+W2+W3 (`verification/signal/signal_wake.c` `waiter_prepare`).
+/// One `with_runtime` looks at thread and process pending, then installs the
+/// wait and blocks the Linux task so a sender cannot miss the waiter (window B).
+pub(crate) fn prepare_signal_wait(
+    wait: LinuxSignalWait,
+    replacement_mask: Option<u64>,
+    reason: LinuxBlockReason,
+    peek_process: impl FnOnce(u64) -> Option<LinuxPendingSignal>,
+) -> Result<LinuxPrepareSignalWait, SysError> {
+    with_runtime(|runtime| {
+        let scheduler_thread = scheduler::scheduler().current();
+        let task = runtime
+            .tasks
+            .by_scheduler(scheduler_thread.0)
+            .ok_or(SysError::ESRCH)?;
+        let process_pending = peek_process(wait.wait_mask);
+        runtime
+            .tasks
+            .prepare_signal_wait(
+                task.tid,
+                scheduler_thread.0,
+                wait,
+                replacement_mask,
+                process_pending,
+                reason,
+            )
+            .ok_or(SysError::EAGAIN)
+    })
+}
+
+/// PR-A3 model W4. `Ok(true)` means the waiter slept and the caller must
+/// `schedule()`. `Ok(false)` is `Raced`: take the wait outcome without sleeping.
+pub(crate) fn block_signal_waiter(reason: LinuxBlockReason) -> Result<bool, SysError> {
+    let scheduler_thread = scheduler::scheduler().current();
+    match scheduler::scheduler().block_thread(scheduler_thread) {
+        scheduler::BlockThreadResult::Blocked => {
+            if reason == LinuxBlockReason::SignalWait {
+                let held = with_runtime(|runtime| {
+                    runtime
+                        .timer_notify_gates
+                        .note_signal_wait(scheduler_thread.0)
+                });
+                if held {
+                    crate::kobj_debug!(
+                        "posix-timer",
+                        "notify-gate clear reason=sigwait thread={}",
+                        scheduler_thread.0
+                    );
+                }
+            }
+            Ok(true)
+        }
+        scheduler::BlockThreadResult::Raced => Ok(false),
+        scheduler::BlockThreadResult::Failed => {
+            let _ = cancel_current_signal_wait();
+            Err(SysError::EAGAIN)
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn interrupt_current_signal_suspend(signum: usize) -> Result<bool, SysError> {
     with_current_signal_state(|signal_state| signal_state.interrupt_signal_suspend(signum))
 }
@@ -819,25 +882,29 @@ pub(crate) fn block_current(reason: LinuxBlockReason) -> Result<LinuxTaskCore, S
             }
             Ok(task)
         })?;
-        if scheduler::scheduler().block_thread(scheduler_thread) {
-            if reason == LinuxBlockReason::SignalWait {
-                let held = with_runtime(|runtime| {
-                    runtime
-                        .timer_notify_gates
-                        .note_signal_wait(scheduler_thread.0)
-                });
-                if held {
-                    crate::kobj_debug!(
-                        "posix-timer",
-                        "notify-gate clear reason=sigwait thread={}",
-                        scheduler_thread.0
-                    );
+        match scheduler::scheduler().block_thread(scheduler_thread) {
+            scheduler::BlockThreadResult::Blocked | scheduler::BlockThreadResult::Raced => {
+                if reason == LinuxBlockReason::SignalWait {
+                    let held = with_runtime(|runtime| {
+                        runtime
+                            .timer_notify_gates
+                            .note_signal_wait(scheduler_thread.0)
+                    });
+                    if held {
+                        crate::kobj_debug!(
+                            "posix-timer",
+                            "notify-gate clear reason=sigwait thread={}",
+                            scheduler_thread.0
+                        );
+                    }
                 }
+                Ok(task)
             }
-            return Ok(task);
+            scheduler::BlockThreadResult::Failed => {
+                let _ = with_runtime(|runtime| runtime.tasks.wake(task.tid, scheduler_thread.0));
+                Err(SysError::EAGAIN)
+            }
         }
-        let _ = with_runtime(|runtime| runtime.tasks.wake(task.tid, scheduler_thread.0));
-        Err(SysError::EAGAIN)
     })();
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     result
@@ -850,12 +917,8 @@ pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlo
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
     let result = (|| {
         let scheduler_id = ThreadId(scheduler_thread);
-        let scheduler_state = scheduler::scheduler()
-            .get_thread(scheduler_id)
-            .map(|thread| thread.state);
-        if scheduler_state != Some(thread::ThreadState::Blocked) {
-            return false;
-        }
+        // PR-A3 model S2 (`verification/signal/signal_wake.c` `sender_wake`):
+        // no unlocked Blocked pre-check (window A) and no rollback (window C).
         let woken = with_runtime(|runtime| {
             let Some(task) = runtime.tasks.by_tid(tid) else {
                 return false;
@@ -871,12 +934,7 @@ pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlo
         if !woken {
             return false;
         }
-        let scheduler_woken = scheduler::scheduler().wake_thread(scheduler_id);
-        if scheduler_woken {
-            return true;
-        }
-        let _ = with_runtime(|runtime| runtime.tasks.block(tid, scheduler_thread, reason));
-        false
+        scheduler::scheduler().wake_thread(scheduler_id)
     })();
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     result
@@ -1167,14 +1225,11 @@ pub(crate) fn on_timer_tick(now: u64) {
         while let Some(identity) = with_runtime(|runtime| runtime.tasks.expire_one_signal_wait(now))
         {
             let (tid, scheduler_thread, reason) = identity;
-            if !wake_blocked(tid, scheduler_thread, reason) {
-                let _ = with_runtime(|runtime| {
-                    runtime
-                        .tasks
-                        .signal_state_mut(tid, scheduler_thread)
-                        .and_then(|state| state.take_signal_wait_outcome())
-                });
-            }
+            // PR-A3 model T1 (`verification/signal/signal_wake.c` `timer_expire`):
+            // keep the TimedOut outcome and use the same wake_blocked path as
+            // the sender. Do not discard the wait if the scheduler is not
+            // blocked yet.
+            let _ = wake_blocked(tid, scheduler_thread, reason);
         }
 
         loop {

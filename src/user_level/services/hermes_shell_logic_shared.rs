@@ -158,9 +158,10 @@ pub enum HermesExtraStage {
     Fuzzsc = 13,
     CbmcFutex = 14,
     FutexStress = 15,
+    SignalWakeModel = 16,
 }
 
-pub const HERMES_EXTRA_STAGE_COUNT: usize = 16;
+pub const HERMES_EXTRA_STAGE_COUNT: usize = 17;
 pub const HERMES_GUEST_CASE_COUNT: usize = 7;
 /// `sectest all` listed probes plus the heap-fork and elf-memsz kernel cases.
 pub const HERMES_SECTEST_ALL_CASES: usize = 91;
@@ -183,7 +184,7 @@ pub const HERMES_SECTEST_ONE_ID: &str = "el0-read-kernel-ram";
 /// already executed, and that runner's guest-start check cannot share this VM.
 /// `make posix-baseline` is the host qemu-user reference and is not a campaign
 /// gate. Slot 9 stays in `HermesExtraStage` so resume.cfg indices do not shift.
-pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 13] = [
+pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 14] = [
     HermesExtraStage::El0,
     HermesExtraStage::Skt,
     HermesExtraStage::St,
@@ -195,6 +196,7 @@ pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 13] = [
     HermesExtraStage::Launcher,
     HermesExtraStage::Verus,
     HermesExtraStage::CbmcFutex,
+    HermesExtraStage::SignalWakeModel,
     HermesExtraStage::FutexStress,
     HermesExtraStage::Fuzzsc,
 ];
@@ -222,6 +224,7 @@ impl HermesExtraStage {
             13 => Self::Fuzzsc,
             14 => Self::CbmcFutex,
             15 => Self::FutexStress,
+            16 => Self::SignalWakeModel,
             _ => return None,
         })
     }
@@ -245,6 +248,7 @@ pub fn extra_stage_name(stage: HermesExtraStage) -> &'static str {
         HermesExtraStage::Fuzzsc => "fuzzsc",
         HermesExtraStage::CbmcFutex => "cbmc-futex",
         HermesExtraStage::FutexStress => "futex-stress",
+        HermesExtraStage::SignalWakeModel => "signal-wake-model",
     }
 }
 
@@ -291,6 +295,7 @@ const HOST_STAGE_NAMES: &[&str] = &[
     "launcher-test",
     "verus",
     "cbmc-futex",
+    "signal-wake-model",
     "futex-stress",
 ];
 

@@ -11386,24 +11386,45 @@ pub fn sys_rt_sigtimedwait(
         return Err(SysError::EAGAIN);
     }
     let wait = LinuxSignalWait::timed(wait_mask, deadline, info);
-    let installed = match linux_task::install_current_signal_wait(wait, None) {
-        Ok(installed) => installed,
+    // PR-A3 model W1+W2+W3: check pending, install, and Linux-block in one
+    // `with_runtime`. See `verification/signal/signal_wake.c` `waiter_prepare`.
+    let prepared = match linux_task::prepare_signal_wait(
+        wait,
+        None,
+        LinuxBlockReason::SignalWait,
+        peek_process_linux_signal_matching,
+    ) {
+        Ok(prepared) => prepared,
         Err(error) => {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return Err(error);
         }
     };
-    if !installed {
-        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-        return Err(SysError::EAGAIN);
+    match prepared {
+        linux_task::LinuxPrepareSignalWait::Pending { source, record } => {
+            let immediate = match take_selected_linux_signal(source, record.signum) {
+                Ok(record) => record,
+                Err(error) => {
+                    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                    return Err(error);
+                }
+            };
+            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+            return match immediate {
+                Some(deliverable) => finish_linux_signal_wait(deliverable, info),
+                None => Err(SysError::EAGAIN),
+            };
+        }
+        linux_task::LinuxPrepareSignalWait::Installed => {}
     }
-    if linux_task::block_current(LinuxBlockReason::SignalWait).is_err() {
-        let _ = linux_task::cancel_current_signal_wait();
-        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-        return Err(SysError::EAGAIN);
+    match linux_task::block_signal_waiter(LinuxBlockReason::SignalWait) {
+        Ok(true) => scheduler::schedule(),
+        Ok(false) => {}
+        Err(error) => {
+            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+            return Err(error);
+        }
     }
-
-    scheduler::schedule();
     let outcome = match linux_task::take_current_signal_wait_outcome() {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -11451,49 +11472,34 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
             }
         };
     let wait = LinuxSignalWait::suspend(!replacement_mask, previous_mask);
-    let installed = match linux_task::install_current_signal_wait(wait, Some(replacement_mask)) {
-        Ok(installed) => installed,
+    // PR-A3 model W1+W2+W3 for SignalSuspend. Same prepare as sigtimedwait.
+    let prepared = match linux_task::prepare_signal_wait(
+        wait,
+        Some(replacement_mask),
+        LinuxBlockReason::SignalSuspend,
+        peek_process_linux_signal_matching,
+    ) {
+        Ok(prepared) => prepared,
         Err(error) => {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return Err(error);
         }
     };
-    if !installed {
-        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-        return Err(SysError::EAGAIN);
+    match prepared {
+        linux_task::LinuxPrepareSignalWait::Pending { .. } => {
+            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+            return Err(SysError::EINTR);
+        }
+        linux_task::LinuxPrepareSignalWait::Installed => {}
     }
-
-    let pending = match linux_task::current_matching_signum(!replacement_mask) {
-        Ok(signum) => signum.or_else(|| {
-            peek_process_linux_signal_matching(!replacement_mask).map(|record| record.signum)
-        }),
+    match linux_task::block_signal_waiter(LinuxBlockReason::SignalSuspend) {
+        Ok(true) => scheduler::schedule(),
+        Ok(false) => {}
         Err(error) => {
-            let _ = linux_task::cancel_current_signal_wait();
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return Err(error);
         }
-    };
-    if let Some(signum) = pending {
-        if let Err(error) = linux_task::interrupt_current_signal_suspend(signum) {
-            let _ = linux_task::cancel_current_signal_wait();
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
-        }
-        if let Err(error) = linux_task::take_current_signal_wait_outcome() {
-            let _ = linux_task::cancel_current_signal_wait();
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return Err(error);
-        }
-        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-        return Err(SysError::EINTR);
     }
-    if linux_task::block_current(LinuxBlockReason::SignalSuspend).is_err() {
-        let _ = linux_task::cancel_current_signal_wait();
-        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-        return Err(SysError::EAGAIN);
-    }
-
-    scheduler::schedule();
     let outcome = match linux_task::take_current_signal_wait_outcome() {
         Ok(outcome) => outcome,
         Err(error) => {

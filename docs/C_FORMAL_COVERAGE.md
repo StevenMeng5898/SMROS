@@ -204,6 +204,9 @@ cannot state. No C proof is discharged in this change, so nothing is 已证明.
 - `verification/futex/mutex_interleave.c`
   - 规范假设
     Hand-written 3-thread model of the protocol, not a compilation of `pthread_mutex_futex.c`. Correspondence to the C loop is manual. Limits: no liveness, the exchange and the following wait are one step, and trylock is not in the model. The fixed model exits 0; `-DBROKEN_SLOW_PATH` exits 1. The real-loop gate is `make futex-stress`.
+- `verification/signal/signal_wake.c`
+  - 规范假设
+    Hand-written SignalWait/SignalSuspend wakeup model. Step labels W1–W4, S1–S3, T1 map to `prepare_signal_wait`, `block_thread`, `wake_blocked`, `wake_thread`, and `on_timer_tick`. `make signal-wake-model` requires CURRENT/TIMER/MUTANT_A/MUTANT_C `VERIFICATION FAILED` and FIXED `VERIFICATION SUCCESSFUL`, plus herd7. Not an SMP proof.
 - `src/user_level/apps/tensor_neon_mul.c`
   - 超出范围
     EL0 NEON GEMM demo, not kernel TCB.

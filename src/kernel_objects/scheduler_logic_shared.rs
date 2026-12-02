@@ -231,6 +231,36 @@ macro_rules! smros_sched_wake_transition_body {
     }};
 }
 
+/// PR-A3 model W4 (`verification/signal/signal_wake.c` waiter_block).
+/// 0 Failed, 1 Blocked, 2 Raced (wake_pending token).
+#[allow(unused_macros)]
+macro_rules! smros_sched_block_token_body {
+    ($wake_pending:expr, $runnable:expr) => {{
+        if $wake_pending {
+            2
+        } else if $runnable {
+            1
+        } else {
+            0
+        }
+    }};
+}
+
+/// PR-A3 model S3 (`verification/signal/signal_wake.c` sender_wake).
+/// 0 Failed, 1 Woke a blocked thread, 2 Posted wake_pending.
+#[allow(unused_macros)]
+macro_rules! smros_sched_wake_token_body {
+    ($blocked:expr, $runnable:expr) => {{
+        if $blocked {
+            1
+        } else if $runnable {
+            2
+        } else {
+            0
+        }
+    }};
+}
+
 #[allow(unused_macros)]
 macro_rules! smros_sched_publish_transition_body {
     ($state:expr, $suspended:expr, $blocked:expr, $ready:expr) => {{

@@ -73,6 +73,7 @@ pub enum HermesHostTestJob {
     Launcher,
     Verus,
     CbmcFutex,
+    SignalWakeModel,
     FutexStress,
 }
 
@@ -92,6 +93,7 @@ impl HermesHostTestJob {
             Self::Launcher => "launcher-test",
             Self::Verus => "verus",
             Self::CbmcFutex => "cbmc-futex",
+            Self::SignalWakeModel => "signal-wake-model",
             Self::FutexStress => "futex-stress",
         }
     }
@@ -111,6 +113,7 @@ impl HermesHostTestJob {
             "launcher-test" => Self::Launcher,
             "verus" => Self::Verus,
             "cbmc-futex" => Self::CbmcFutex,
+            "signal-wake-model" => Self::SignalWakeModel,
             "futex-stress" => Self::FutexStress,
             _ => return None,
         })

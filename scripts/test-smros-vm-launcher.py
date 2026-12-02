@@ -55,6 +55,7 @@ class HermesHostTestProtocolTests(unittest.TestCase):
         self.assertIn("skt", skt)
         self.assertIn("SMROS_HERMES_ISOLATED=1", skt)
         self.assertIn("verus", LAUNCHER.parse_test_job({"job": "verus"}))
+        self.assertIn("signal-wake-model", LAUNCHER.parse_test_job({"job": "signal-wake-model"}))
         self.assertIn(
             "run_el0_cases.py",
             " ".join(LAUNCHER.parse_test_job({"job": "el0"})),

@@ -54,8 +54,9 @@ sudo apt-get install qemu-system-arm qemu-system-misc qemu-system-x86 qemu-utils
 `qemu-utils` provides `qemu-img`. AArch64 `make build` needs
 `aarch64-linux-gnu-gcc` and `aarch64-linux-gnu-objcopy`. RISC-V64 POSIX and
 guest builds need `riscv64-linux-gnu-gcc`. `make cbmc-futex` needs `cbmc` on
-`PATH` (or `.tools/cbmc/current`) and a host `cc`. `make futex-stress` needs
-host `cc` with pthread. Neither C tool is pinned in-tree.
+`PATH` (or `.tools/cbmc/current`) and a host `cc`. `make signal-wake-model`
+needs `cbmc` and `herd7`. Missing `herd7` is a failure. `make futex-stress`
+needs host `cc` with pthread. Neither C tool is pinned in-tree.
 
 `make ut` and `make it` run `scripts/run-host-unit-tests.sh`, which `cd`s to
 `/` before Cargo so the kernel `build-std` config is not applied. Those
@@ -280,7 +281,7 @@ Run the constrained host-launcher protocol tests separately with:
 make launcher-test
 ```
 
-The protocol accepts a closed set of named jobs: per-iteration `ut` and `it`, plus once-per-campaign `el0`, `skt`, `st`, `posix-tool-test`, `posix-fetch`, `posix-audit`, `posix-build`, `posix-stage`, `launcher-test`, and `verus`. `make posix-run`, `make posix-report`, and `make posix-baseline` stay host commands outside this set. It still rejects arbitrary command text. `SMROS_TEST_RUN` returns a token immediately and `SMROS_TEST_STATUS` is polled until the host job finishes, so a long `make ut` cannot stall the guest TCP stack. Guest `tcp_connect` always honors its deadline even when leftover virtio RX frames keep arriving, and it RSTs leftover IPv4 TCP frames (including unmatched SYN-ACKs) so ARM64 slirp delayed packets cannot hang a later host-job handshake. ARM64 `arm_at_nanoseconds` rewrites CNTP_CVAL when the cached compare is already behind CNTPCT, because GICv3/TCG will not raise a new edge from a stale past deadline. Lone-thread `yield_now()` programs a 1ms CNTP wakeup, restores IRQs with ISB, then DSB/ISB/WFI so ARM64 TCG can retire virtio completions and advance CNTPCT. Memory Syscall Test component launchers keep a live TTBR0 instead of installing 0, leftover exception VMARs are closed, leftover virtio RX is drained before host `ut`/`it`, leftover launchers ERET into a user-mapped SVC trampoline at `0x10000000` instead of kernel `.text` (ARM64 UXN/`ESR=8200000e`), and ARM64 `wait_for_event()` WFI so leftover EL0 threads cannot freeze CNTPCT after `testsc`. Failed `it` summaries ignore Make `Leaving directory` lines, including as the last fallback line, and read combined stdout/stderr. `hermes test-all` runs its
+The protocol accepts a closed set of named jobs: per-iteration `ut` and `it`, plus once-per-campaign `el0`, `skt`, `st`, `posix-tool-test`, `posix-fetch`, `posix-audit`, `posix-build`, `posix-stage`, `launcher-test`, `verus`, `cbmc-futex`, `signal-wake-model`, and `futex-stress`. `make posix-run`, `make posix-report`, and `make posix-baseline` stay host commands outside this set. It still rejects arbitrary command text. `SMROS_TEST_RUN` returns a token immediately and `SMROS_TEST_STATUS` is polled until the host job finishes, so a long `make ut` cannot stall the guest TCP stack. Guest `tcp_connect` always honors its deadline even when leftover virtio RX frames keep arriving, and it RSTs leftover IPv4 TCP frames (including unmatched SYN-ACKs) so ARM64 slirp delayed packets cannot hang a later host-job handshake. ARM64 `arm_at_nanoseconds` rewrites CNTP_CVAL when the cached compare is already behind CNTPCT, because GICv3/TCG will not raise a new edge from a stale past deadline. Lone-thread `yield_now()` programs a 1ms CNTP wakeup, restores IRQs with ISB, then DSB/ISB/WFI so ARM64 TCG can retire virtio completions and advance CNTPCT. Memory Syscall Test component launchers keep a live TTBR0 instead of installing 0, leftover exception VMARs are closed, leftover virtio RX is drained before host `ut`/`it`, leftover launchers ERET into a user-mapped SVC trampoline at `0x10000000` instead of kernel `.text` (ARM64 UXN/`ESR=8200000e`), and ARM64 `wait_for_event()` WFI so leftover EL0 threads cannot freeze CNTPCT after `testsc`. Failed `it` summaries ignore Make `Leaving directory` lines, including as the last fallback line, and read combined stdout/stderr. `hermes test-all` runs its
 native check once, then mandatory `testsc` while the shell thread still owns a Linux brk, then `posixtest all` and `sectest all` (including `sectest undef`, one case id, and a check that every sectest id ran) once while `/dev/shm`
 is mode `040755`, then the seven guest ELFs under `tests/guest/` (`f1_seccomp`, `f2_landlock`, `f3_pkey`, `f4_iouring`, `f5_ptrace`, `g1_stopcont`, `g1b_stop`) with exit code 0 required. It then runs one random operation and the `ut`/`it` host jobs in
 every iteration. The full POSIX suite is not repeated inside the iteration loop
@@ -322,8 +323,8 @@ it as the existing `verus` stage.
 make verus
 ```
 
-Run logs are local and gitignored. `make futex-stress`, `make cbmc-futex`, and
-`make verus` write under `verification/logs/`. `make ut`, `make it`, and
+Run logs are local and gitignored. `make futex-stress`, `make cbmc-futex`,
+`make signal-wake-model`, and `make verus` write under `verification/logs/`. `make ut`, `make it`, and
 `make skt` write under `target/` (`target/host-tests/`,
 `target/smros-smoke-qemu.log`). `scripts/run-hermes-campaign.sh` writes
 `target/hermes-campaign-serial.log`. POSIX fetch, stage, build, and baseline
@@ -400,6 +401,15 @@ make cbmc-futex
 `make cbmc-futex` passes when the log contains `** 3 of 3 covered`, a
 `** 0 of N failed` line, `cbmc_exit=0`, `cbmc_assert_exit=0`,
 `model_fixed_exit=0`, and `model_broken_exit=1`.
+
+```bash
+make signal-wake-model
+```
+
+`make signal-wake-model` needs `cbmc` and `herd7`. Missing `herd7` fails the
+target. CURRENT, TIMER, MUTANT_A, and MUTANT_C must print `VERIFICATION FAILED`;
+FIXED must print `VERIFICATION SUCCESSFUL`. The current litmus is `Sometimes`
+and the fixed litmus is `Never`.
 
 In-guest POSIX, sectest, and the Hermes campaign share one boot. Start the
 host launcher first. The campaign default is 100 iterations. The guest runs

@@ -566,7 +566,7 @@ Default `hermes test-all` already includes LVGL, QML, syscall smoke, and POSIX
 canaries, so it does not take a UI mode. `posixtest=skip`, `sectest=skip`, and
 `<stage>=skip` (`guest`, `el0`, `skt`, `st`, `posix-tool-test`, `posix-fetch`,
 `posix-audit`, `posix-build`, `posix-stage`,
-`launcher-test`, `verus`, `testsc`, `fuzzsc`)
+`launcher-test`, `verus`, `cbmc-futex`, `signal-wake-model`, `testsc`, `fuzzsc`)
 omit that stage for a short debug run; the default is to run every stage.
 `posixtest all` is on the order of 127k scheduler ticks, so it is not repeated
 on every iteration. It has to run while `/dev/shm` is still mode `040755`.

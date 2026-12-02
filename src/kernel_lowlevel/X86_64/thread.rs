@@ -114,6 +114,8 @@ pub struct ThreadControlBlock {
     pub name: &'static str,
     pub cpu_affinity: Option<usize>,
     pub current_cpu: Option<usize>,
+    /// PR-A3 model S3/W4: wake arrived before `block_thread`.
+    pub wake_pending: bool,
 }
 
 impl ThreadControlBlock {
@@ -130,6 +132,7 @@ impl ThreadControlBlock {
             name: "",
             cpu_affinity: None,
             current_cpu: None,
+            wake_pending: false,
         }
     }
 
@@ -153,6 +156,7 @@ impl ThreadControlBlock {
         self.total_ticks = 0;
         self.cpu_affinity = cpu_affinity;
         self.current_cpu = cpu_affinity;
+        self.wake_pending = false;
         self.context = CpuContext::new(entry, (stack as u64) + (stack_size as u64));
     }
 
@@ -171,6 +175,7 @@ impl ThreadControlBlock {
         self.time_slice = 10;
         self.total_ticks = 0;
         self.cpu_affinity = None;
+        self.wake_pending = false;
         self.context = CpuContext::new(idle_entry, (stack as u64) + (stack_size as u64));
     }
 
