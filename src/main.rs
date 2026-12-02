@@ -815,6 +815,14 @@ pub(crate) fn reconcile_riscv_trap_owner(saved_regs: usize) {
 #[no_mangle]
 extern "C" fn timer_interrupt_handler() {
     let cpu_id = current_cpu_id() as usize;
+    #[cfg(target_arch = "aarch64")]
+    if !kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED && cpu_id != 0 {
+        note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id);
+        kernel_lowlevel::timer::mask_physical_timer();
+        let interrupt_id = kernel_lowlevel::interrupt::acknowledge_interrupt();
+        kernel_lowlevel::interrupt::end_of_interrupt(interrupt_id);
+        return;
+    }
     note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id);
     if timer_interrupt_handler_common() && !crate::syscall::linux_task::kernel_dispatch_active() {
         note_secondary_probe(&SECONDARY_SCHEDULE_CALLS, cpu_id);

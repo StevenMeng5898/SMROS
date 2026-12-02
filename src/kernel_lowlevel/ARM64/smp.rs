@@ -12,6 +12,18 @@ use super::lowlevel_logic;
 /// Maximum number of logical CPUs supported.
 pub const MAX_CPUS: usize = include!(concat!(env!("OUT_DIR"), "/build_config.rs"));
 
+/// PR-A2: secondary CPUs stay parked. Do not set this without a cross-core
+/// signal-wake proof; the const assert below fails the build.
+pub const SECONDARY_SCHED_ENABLED: bool = false;
+/// PR-A2: pending-signal wake / `block_thread` is not an SMP proof.
+pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false;
+
+const _: () = {
+    if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN {
+        panic!("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN");
+    }
+};
+
 /// PSCI (Power State Coordination Interface) function IDs
 /// QEMU virt machine uses PSCI 0.2+ to boot secondary CPUs
 const PSCI_0_2_FN_CPU_ON_64: u32 = 0xC4000003; // 64-bit CPU_ON
@@ -532,9 +544,7 @@ pub fn print_number(serial: &mut Serial, mut num: u32) {
 #[no_mangle]
 pub extern "C" fn secondary_cpu_entry() -> ! {
     if !mmu::activate_bootstrap_on_current_cpu() {
-        loop {
-            crate::kernel_lowlevel::cpu::wait_for_event();
-        }
+        park_secondary();
     }
     let mut serial = Serial::new();
     serial.init();
@@ -615,8 +625,24 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     serial.write_str("[CPU");
     print_number(&mut serial, cpu_id);
     serial.write_str("] parked in idle; scheduler stays on CPU0 until bound work exists\n");
+    park_secondary();
+}
+
+/// Park this secondary CPU. Masks CNTP and WFI-loops.
+///
+/// Must not call `wait_for_interrupt()`: that re-arms CNTP through
+/// `arm_periodic_from_now`.
+pub fn park_secondary() -> ! {
+    crate::kernel_lowlevel::timer::mask_physical_timer();
     loop {
-        crate::kernel_lowlevel::cpu::wait_for_event();
+        // SAFETY: Local WFI. CNTP is masked, so this is not wait_for_interrupt.
+        unsafe {
+            core::arch::asm!(
+                "dsb sy",
+                "wfi",
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
 }
 

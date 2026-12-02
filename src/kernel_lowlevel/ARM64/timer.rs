@@ -120,6 +120,12 @@ fn write_cntp_ctl_el0(value: u64) {
     }
 }
 
+/// Mask and disable this CPU's physical timer. Parked secondaries must not
+/// take CNTP IRQs, and must not go through `arm_periodic_from_now`.
+pub fn mask_physical_timer() {
+    write_cntp_ctl_el0(CNTP_CTL_IMASK);
+}
+
 /// Initialize the ARM Generic Timer
 pub fn driver_name() -> &'static str {
     "ARM Generic Timer"

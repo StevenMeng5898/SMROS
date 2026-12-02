@@ -13574,6 +13574,95 @@ mod linux_child_exit_lifecycle_logic {
 #[path = "../../../src/user_level/services/posix_test.rs"]
 mod posix_test_guest;
 
+mod pr_a2_secondary_sched_gate {
+    use std::process::Command;
+
+    fn arm64_smp_source() -> String {
+        std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/kernel_lowlevel/ARM64/smp.rs"
+        ))
+        .expect("read ARM64 smp.rs")
+    }
+
+    fn compile_gate(enabled: bool, proven: bool) -> std::process::Output {
+        let dir = std::env::temp_dir().join(format!(
+            "smros-pr-a2-gate-{}-{}",
+            enabled as u8, proven as u8
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("gate.rs");
+        std::fs::write(
+            &src,
+            format!(
+                "pub const SECONDARY_SCHED_ENABLED: bool = {enabled};\n\
+                 pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = {proven};\n\
+                 const _: () = {{\n\
+                     if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN {{\n\
+                         panic!(\"SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN\");\n\
+                     }}\n\
+                 }};\n"
+            ),
+        )
+        .expect("write gate.rs");
+        let out = dir.join("gate.rmeta");
+        Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--crate-type",
+                "lib",
+                "--emit=metadata",
+                "-o",
+            ])
+            .arg(&out)
+            .arg(&src)
+            .output()
+            .expect("rustc gate")
+    }
+
+    #[test]
+    fn kernel_source_keeps_secondary_sched_gated_until_signal_wake_is_proven() {
+        let smp = arm64_smp_source();
+        assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = false"));
+        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+        assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+        assert!(smp.contains("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+        assert!(smp.contains("pub fn park_secondary()"));
+        let park = smp
+            .split("pub fn park_secondary() -> ! {")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn cpu_idle_loop").next())
+            .expect("park_secondary body");
+        assert!(park.contains("mask_physical_timer()"));
+        assert!(park.contains("dsb sy"));
+        assert!(park.contains("\"wfi\""));
+        assert!(!park.contains("wait_for_interrupt()"));
+        assert!(!park.contains("arm_periodic_from_now"));
+    }
+
+    #[test]
+    fn enabling_secondary_sched_without_signal_wake_proof_fails_to_compile() {
+        let denied = compile_gate(true, false);
+        assert!(
+            !denied.status.success(),
+            "SECONDARY_SCHED_ENABLED=true must fail to compile while CROSS_CORE_SIGNAL_WAKE_PROVEN=false\n{}",
+            String::from_utf8_lossy(&denied.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&denied.stderr);
+        assert!(
+            stderr.contains("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN"),
+            "negative build must surface the PR-A2 const panic, got:\n{stderr}"
+        );
+
+        let allowed = compile_gate(false, false);
+        assert!(
+            allowed.status.success(),
+            "default gated constants must compile:\n{}",
+            String::from_utf8_lossy(&allowed.stderr)
+        );
+    }
+}
+
 mod linux_ddk_logic {
     #![allow(dead_code, unused_macros)]
     include!(concat!(

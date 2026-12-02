@@ -1368,6 +1368,27 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
     assert!(smp.contains("present_cpu_count()"));
     assert!(!smp.contains("single-core security release is not complete"));
     assert!(smp.contains("interrupt::init_current_cpu(cpu_id)"));
+    assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = false"));
+    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+    assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+    assert!(secondary_body.contains("park_secondary()"));
+    assert!(!secondary_body.contains("wait_for_event()"));
+    assert!(!secondary_body.contains("wait_for_interrupt()"));
+    let after_online = secondary_body
+        .split("mark_cpu_online()")
+        .nth(1)
+        .expect("mark_cpu_online in secondary_cpu_entry");
+    assert!(after_online.contains("park_secondary()"));
+    assert!(!after_online.contains("wait_for_event()"));
+    let park = smp
+        .find("pub fn park_secondary()")
+        .map(|start| braced_body(&smp[start..]))
+        .expect("park_secondary");
+    assert!(park.contains("mask_physical_timer()"));
+    assert!(park.contains("dsb sy"));
+    assert!(park.contains("wfi"));
+    assert!(!park.contains("wait_for_interrupt()"));
+    assert!(!park.contains("arm_periodic_from_now"));
     let drivers = std::fs::read_to_string(
         repository.join("src/kernel_lowlevel/ARM64/drivers.rs"),
     )
@@ -7845,8 +7866,12 @@ fn fuzzsc_kernel_dispatch_must_not_die_on_linux_timers() {
         "PR-A1 secondary probes must count timer IRQs and schedule_on_cpu without changing the handoff"
     );
     assert!(
-        !timer.contains("if cpu_id != 0") && !timer.contains("if cpu_id == 0"),
-        "PR-A1 must not add a secondary-CPU control-flow gate in timer_interrupt_handler"
+        timer.contains("!kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED && cpu_id != 0"),
+        "PR-A2 must park secondaries: count, EOI, and return without schedule_on_cpu"
+    );
+    assert!(
+        timer.contains("end_of_interrupt("),
+        "PR-A2 secondary timer early-return must EOI"
     );
     let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
         .expect("read user shell");
