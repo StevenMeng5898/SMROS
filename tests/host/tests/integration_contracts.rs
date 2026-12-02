@@ -6773,6 +6773,26 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         yield_body.contains("arm_at_nanoseconds(wake_ns)"),
         "lone-thread ARM64 yield must arm a near-term CNTP compare before WFI"
     );
+    let lock_order = std::fs::read_to_string(repository.join("src/syscall/lock_order.rs"))
+        .expect("read lock-order tracker");
+    assert!(
+        lock_order.contains("pub const LOCK_ORDER_PANIC: bool = true;"),
+        "C8 enables panic on inverted lock ranks"
+    );
+    let acquire = braced_body(
+        &lock_order[lock_order
+            .find("pub fn note_acquire(")
+            .expect("lock-order acquire")..],
+    );
+    assert!(acquire.contains("if LOCK_ORDER_PANIC"));
+    assert!(acquire.contains("panic!("));
+    let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
+        .expect("read Linux task runtime");
+    assert!(task.contains("note_acquire(super::lock_order::LOCK_RANK_TASK)"));
+    let process = std::fs::read_to_string(repository.join("src/syscall/linux_process.rs"))
+        .expect("read Linux process runtime");
+    assert!(process.contains("note_acquire(super::lock_order::LOCK_RANK_PROCESS)"));
+    assert!(lock_body.contains("note_acquire(") && lock_body.contains("LOCK_RANK_SCHED"));
     let timer = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/timer.rs"))
         .expect("read ARM64 timer");
     let arm_start = timer

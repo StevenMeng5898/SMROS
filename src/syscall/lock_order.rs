@@ -1,5 +1,5 @@
-//! Runtime lock-order tracker. Count mode first (`LOCK_ORDER_PANIC=false`);
-//! panic mode is a later commit after hermes shows zero violations.
+//! Runtime lock-order tracker. Panic on inverted ranks
+//! (`task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -7,7 +7,7 @@ use crate::kernel_lowlevel::smp::{current_cpu_id, MAX_CPUS};
 
 include!("lock_order_logic_shared.rs");
 
-pub const LOCK_ORDER_PANIC: bool = false;
+pub const LOCK_ORDER_PANIC: bool = true;
 
 static HELD: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(LOCK_RANK_NONE) }; MAX_CPUS];
 static VIOLATIONS: AtomicU64 = AtomicU64::new(0);

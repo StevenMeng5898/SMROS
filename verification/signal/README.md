@@ -2,7 +2,8 @@
 
 PR-A3 models the SignalWait / SignalSuspend protocol. A3-fix uses the same
 W4/S2/S3 token, nested `task_rt → process_rt` for process-directed signals,
-and SchedLock-owned IRQ masking. The kernel still parks ARM64 secondaries
+and SchedLock-owned IRQ masking. Lock-order violations panic
+(`LOCK_ORDER_PANIC=true`). The kernel still parks ARM64 secondaries
 (`SECONDARY_SCHED_ENABLED=false`). This is a single-core proof of the
 wait/wake handshake, not an SMP proof.
 
