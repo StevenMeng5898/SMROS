@@ -1,0 +1,10 @@
+AArch64 SB_signal_wake_plain
+{
+0:X1=x; 0:X2=y;
+1:X1=y; 1:X2=x;
+}
+ P0            | P1            ;
+ MOV X0,#1     | MOV X0,#1     ;
+ STR X0,[X1]   | STR X0,[X1]   ;
+ LDR X3,[X2]   | LDR X3,[X2]   ;
+exists (0:X3=0 /\ 1:X3=0)

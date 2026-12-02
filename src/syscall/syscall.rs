@@ -6170,6 +6170,7 @@ fn queue_process_linux_signal_and_wake_at(
             let _ = continue_linux_process_for_signal(tgid);
             linux_task::wake_stopped_group(tgid);
         }
+        // model: S0
         let route = linux_task::with_task_and_process_signals(tgid, |tasks, _actions, pending| {
             tasks
                 .route_process_signal(tgid, record, pending)

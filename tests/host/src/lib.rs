@@ -4138,6 +4138,105 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn prepare_signal_wait_takes_process_pending_under_the_same_lock() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let mut process = LinuxPendingSignals::new();
+        let expected = signal_record(10, 0x22);
+        assert!(process.queue(expected).is_ok());
+        let peeked = process.peek_matching(linux_signal_bit(10));
+        let prepared = tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                None,
+                peeked,
+                Some(&mut process),
+                LinuxBlockReason::SignalWait,
+            )
+            .expect("process pending taken");
+        match prepared {
+            LinuxPrepareSignalWait::Taken {
+                source,
+                record,
+                reservation: _,
+            } => {
+                assert_eq!(source, LinuxPendingSignalSource::Process);
+                assert_eq!(record.signum, 10);
+            }
+            LinuxPrepareSignalWait::Pending { .. } | LinuxPrepareSignalWait::Installed => {
+                panic!("process pending must be taken under the same lock")
+            }
+        }
+        assert!(process.peek_matching(linux_signal_bit(10)).is_none());
+    }
+
+    #[test]
+    fn abort_signal_wait_keeps_a_decided_outcome_and_restores_runnable() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let wait = LinuxSignalWait::timed(linux_signal_bit(14), None, 0);
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                wait,
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut state = *tasks.signal_state(first.tid, 8).unwrap();
+        assert!(state.complete_signal_wait(
+            signal_record(14, 0x11),
+            LinuxPendingSignalSource::Task,
+            LinuxPendingSignalReservation::Standard(14),
+        ));
+        *tasks.signal_state_mut(first.tid, 8).unwrap() = state;
+        let decided = tasks.abort_signal_wait(first.tid, 8);
+        assert!(decided.is_some());
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        assert!(tasks.abort_signal_wait(first.tid, 8).is_none());
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
+    }
+
+    #[test]
+    fn commit_wake_reports_not_blocked_without_touching_runtime() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks.block(first.tid, 8, LinuxBlockReason::Sleep));
+        assert!(!tasks.commit_wake(first.tid, 8, LinuxBlockReason::Futex));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            Some((LinuxTaskState::Blocked, LinuxBlockReason::Sleep))
+        );
+        assert!(tasks.commit_wake(first.tid, 8, LinuxBlockReason::Sleep));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+    }
+
+    #[test]
     fn prepare_signal_wait_rejects_non_signal_block_reasons() {
         let (mut tasks, first, _second) = three_live_tasks();
         assert!(tasks
@@ -14401,5 +14500,174 @@ mod lock_order_logic {
         assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_CAP));
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_CAP));
+    }
+}
+
+mod signal_wake_protocol {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/scheduler_logic_shared.rs"
+    ));
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HostState {
+        Running,
+        Blocked,
+        Ready,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Protocol {
+        split_sender: bool,
+        no_token: bool,
+        precheck: bool,
+    }
+
+    fn lost(wait_on: bool, pending: bool, complete: bool, token: bool, sched_blocked: bool) -> bool {
+        (sched_blocked && pending && !complete && !token)
+            || (sched_blocked && complete && wait_on && !token)
+    }
+
+    #[derive(Clone, Copy)]
+    struct Sim {
+        wait_on: bool,
+        pending: bool,
+        complete: bool,
+        token: bool,
+        sched_blocked: bool,
+        found: bool,
+        queued: bool,
+        state: HostState,
+    }
+
+    fn apply(mut s: Sim, p: Protocol, who: u8) -> Sim {
+        match who {
+            0 if !s.wait_on && !s.complete => {
+                if s.pending {
+                    s.complete = true;
+                } else {
+                    s.wait_on = true;
+                }
+            }
+            1 if s.wait_on && !s.sched_blocked => {
+                if s.token {
+                    s.token = false;
+                    s.wait_on = false;
+                } else {
+                    let (state, token, code) =
+                        smros_sched_block_step!(s.state, s.token, HostState::Blocked, true);
+                    s.state = state;
+                    s.token = token;
+                    if code == 1 {
+                        s.sched_blocked = true;
+                    }
+                }
+            }
+            2 => {
+                if p.split_sender && !s.found && !s.queued {
+                    s.found = s.wait_on;
+                    return s;
+                }
+                if p.split_sender && s.found && !s.queued {
+                    s.pending = true;
+                    s.queued = true;
+                    return s;
+                }
+                if p.precheck && s.wait_on && !s.sched_blocked {
+                    s.pending = true;
+                    return s;
+                }
+                if s.wait_on {
+                    s.complete = true;
+                    if s.sched_blocked {
+                        s.sched_blocked = false;
+                        s.wait_on = false;
+                    } else if !p.no_token {
+                        s.token = true;
+                    }
+                } else {
+                    s.pending = true;
+                }
+            }
+            _ => {}
+        }
+        s
+    }
+
+    fn dfs(s: Sim, p: Protocol, depth: u8) -> bool {
+        if lost(s.wait_on, s.pending, s.complete, s.token, s.sched_blocked) {
+            return true;
+        }
+        if depth == 0 {
+            return false;
+        }
+        for who in 0..3u8 {
+            if dfs(apply(s, p, who), p, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn step_protocol(p: Protocol) -> bool {
+        dfs(
+            Sim {
+                wait_on: false,
+                pending: false,
+                complete: false,
+                token: false,
+                sched_blocked: false,
+                found: false,
+                queued: false,
+                state: HostState::Running,
+            },
+            p,
+            6,
+        )
+    }
+
+    #[test]
+    fn fixed_protocol_has_no_lost_wakeup_in_any_interleaving() {
+        assert!(!step_protocol(Protocol {
+            split_sender: false,
+            no_token: false,
+            precheck: false,
+        }));
+    }
+
+    #[test]
+    fn harness_detects_missing_token() {
+        assert!(step_protocol(Protocol {
+            split_sender: false,
+            no_token: true,
+            precheck: false,
+        }));
+    }
+
+    #[test]
+    fn harness_detects_lockless_precheck() {
+        assert!(step_protocol(Protocol {
+            split_sender: false,
+            no_token: false,
+            precheck: true,
+        }));
+    }
+
+    #[test]
+    fn harness_detects_split_sender() {
+        assert!(step_protocol(Protocol {
+            split_sender: true,
+            no_token: false,
+            precheck: false,
+        }));
+    }
+
+    #[test]
+    fn harness_detects_failed_without_wake() {
+        let (state, token, code) =
+            smros_sched_block_step!(HostState::Running, false, HostState::Blocked, false);
+        assert_eq!(code, 0);
+        assert_eq!(state, HostState::Running);
+        assert!(!token);
     }
 }

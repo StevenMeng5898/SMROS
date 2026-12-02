@@ -1,0 +1,11 @@
+AArch64 LOCK_handoff_str_ldaxr
+{
+0:X1=lock; 0:X2=data;
+1:X1=lock; 1:X2=data;
+}
+ P0            | P1              ;
+ MOV X0,#1     | LDAXR X0,[X1]   ;
+ STR X0,[X2]   | LDR X1,[X2]     ;
+ MOV X0,#1     |                 ;
+ STR X0,[X1]   |                 ;
+exists (1:X0=1 /\ 1:X1=0)

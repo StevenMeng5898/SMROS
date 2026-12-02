@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# CBMC + herd7 gate for verification/signal. CURRENT/TIMER/mutants must fail;
-# FIXED must succeed. Missing herd7 is a failure.
+# CBMC + herd7 gate for verification/signal. Mutants must fail; FIXED must
+# succeed. Missing herd7 is a failure. Mutant CBMC logs must mention the
+# expected property (P1/P2) so a harness crash is not counted as a kill.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PATH="$ROOT/.tools/herd7/current:$ROOT/.tools/cbmc/current:$PATH"
 SRC="$ROOT/verification/signal/signal_wake.c"
-CBMC_FLAGS=(--function cbmc_signal_wake -DCBMC --unwind 6 --unwinding-assertions
+LITMUS="$ROOT/verification/signal/litmus"
+CBMC_FLAGS=(--function cbmc_signal_wake -DCBMC --unwind 7 --unwinding-assertions
     --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check)
 
 fail=0
@@ -34,34 +36,49 @@ run_cbmc() {
     local rc=$?
     set -e
     cat "$log"
+    local got=UNKNOWN
     if grep -q "VERIFICATION FAILED" "$log"; then
-        echo "cbmc_$name=FAILED rc=$rc"
-        echo FAILED
+        got=FAILED
     elif grep -q "VERIFICATION SUCCESSFUL" "$log"; then
-        echo "cbmc_$name=SUCCESSFUL rc=$rc"
-        echo SUCCESSFUL
-    else
-        echo "cbmc_$name=UNKNOWN rc=$rc"
-        echo UNKNOWN
+        got=SUCCESSFUL
     fi
+    echo "cbmc_$name=$got rc=$rc"
+    if [ -n "${EXPECT_PROP:-}" ]; then
+        if [ "$got" = FAILED ] && ! grep -q "$EXPECT_PROP" "$log"; then
+            echo "cbmc_$name missing expected property $EXPECT_PROP"
+            got=UNKNOWN
+        fi
+    fi
+    echo "$got"
     rm -f "$log"
 }
 
 expect() {
     local name="$1"
     local want="$2"
+    local prop=""
+    shift 2
+    case "${1:-}" in
+        P1|P2|P3|P4|P5) prop="$1"; shift ;;
+    esac
     local got
-    got="$(run_cbmc "$name" "${@:3}" | tail -n 1)"
-    echo "expect_$name=$want got=$got"
+    got="$(EXPECT_PROP="$prop" run_cbmc "$name" "$@" | tail -n 1)"
+    echo "expect_$name=$want got=$got prop=${prop:-none}"
     if [ "$got" != "$want" ]; then
         fail=1
     fi
 }
 
-expect CURRENT FAILED -DCURRENT
-expect TIMER FAILED -DTIMER
-expect MUTANT_A FAILED -DMUTANT_A
-expect MUTANT_C FAILED -DMUTANT_C
+expect CURRENT FAILED P1 -DCURRENT
+expect TIMER FAILED P1 -DTIMER
+expect MUTANT_A FAILED P1 -DMUTANT_A
+expect MUTANT_C FAILED P1 -DMUTANT_C
+expect MUT_NO_TOKEN FAILED P1 -DMUT_NO_TOKEN
+expect MUT_PRECHECK FAILED P1 -DMUT_PRECHECK
+expect MUT_ROLLBACK FAILED P1 -DMUT_ROLLBACK
+expect MUT_TIMER_DISCARD FAILED P1 -DMUT_TIMER_DISCARD
+expect MUT_FAILED_NO_WAKE FAILED P2 -DMUT_FAILED_NO_WAKE
+expect MUT_SPLIT_SENDER FAILED P1 -DMUT_SPLIT_SENDER
 expect FIXED SUCCESSFUL -DFIXED
 
 run_herd() {
@@ -73,6 +90,16 @@ run_herd() {
     local out
     out="$(herd7 "$file" 2>&1)" || true
     printf '%s\n' "$out"
+    if printf '%s\n' "$out" | grep -q "User error"; then
+        echo "herd_$name=User error want=$want"
+        fail=1
+        return
+    fi
+    if ! printf '%s\n' "$out" | grep -q "Observation"; then
+        echo "herd_$name=no Observation want=$want"
+        fail=1
+        return
+    fi
     local got=UNKNOWN
     if printf '%s\n' "$out" | grep -q "Sometimes"; then
         got=Sometimes
@@ -87,8 +114,15 @@ run_herd() {
     fi
 }
 
-run_herd current "$ROOT/verification/signal/signal_wake_current.litmus" Sometimes
-run_herd fixed "$ROOT/verification/signal/signal_wake_fixed.litmus" Never
+run_herd SB_signal_wake_plain "$LITMUS/SB_signal_wake_plain.litmus" Sometimes
+run_herd SB_signal_wake_stlr_ldapr "$LITMUS/SB_signal_wake_stlr_ldapr.litmus" Sometimes
+run_herd SB_signal_wake_stlr_ldar "$LITMUS/SB_signal_wake_stlr_ldar.litmus" Never
+run_herd SB_signal_wake_dmb "$LITMUS/SB_signal_wake_dmb.litmus" Never
+run_herd MP_siginfo_plain "$LITMUS/MP_siginfo_plain.litmus" Sometimes
+run_herd MP_siginfo_rel_acq "$LITMUS/MP_siginfo_rel_acq.litmus" Never
+run_herd LOCK_handoff_stlr_ldaxr "$LITMUS/LOCK_handoff_stlr_ldaxr.litmus" Never
+run_herd LOCK_handoff_str_ldaxr "$LITMUS/LOCK_handoff_str_ldaxr.litmus" Sometimes
+run_herd LOCK_handoff_stlr_ldxr "$LITMUS/LOCK_handoff_stlr_ldxr.litmus" Sometimes
 
 if [ "$fail" -ne 0 ]; then
     echo "signal-wake model gate failed"

@@ -129,6 +129,7 @@ fn with_runtime<R>(operation: impl FnOnce(&mut LinuxTaskRuntime) -> R) -> R {
 
 /// Unique entry that may hold task_rt and process_rt together.
 /// Lock order is task_rt → process_rt. Process signal state is CPU0-only until A7.
+/// model: W0 / S0
 pub(crate) fn with_task_and_process_signals<R>(
     pid: usize,
     operation: impl FnOnce(
@@ -326,7 +327,7 @@ pub(crate) fn install_current_signal_wait(
     })
 }
 
-/// PR-A3 model W0 (`verification/signal/signal_wake.c` `waiter_prepare`).
+/// model: W0
 /// Holds task_rt → process_rt so a sender cannot miss the waiter (window B).
 pub(crate) fn prepare_signal_wait(
     wait: LinuxSignalWait,
@@ -364,7 +365,7 @@ pub(crate) enum SignalBlock {
     Decided(LinuxSignalWait),
 }
 
-/// PR-A3 model W1 (`verification/signal/signal_wake.c` `waiter_block`).
+/// model: W1
 pub(crate) fn block_signal_waiter(reason: LinuxBlockReason) -> Result<SignalBlock, SysError> {
     let scheduler_thread = scheduler::scheduler().current();
     match scheduler::scheduler().block_thread(scheduler_thread) {
@@ -401,6 +402,7 @@ fn note_signal_wait_entered(reason: LinuxBlockReason, scheduler_thread: usize) {
     }
 }
 
+/// model: W1F
 pub(crate) fn abort_current_signal_wait() -> Result<Option<LinuxSignalWait>, SysError> {
     let scheduler_thread = scheduler::scheduler().current();
     let decided = with_runtime(|runtime| {
@@ -728,6 +730,7 @@ impl<const N: usize> LinuxTaskTable<N> {
         Ok(Some((target, reason)))
     }
 
+    /// model: S0
     pub(crate) fn route_process_signal(
         &mut self,
         tgid: usize,
@@ -992,25 +995,53 @@ pub(crate) fn block_current(reason: LinuxBlockReason) -> Result<LinuxTaskCore, S
     result
 }
 
-pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlockReason) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxWakeOutcome {
+    NotBlocked,
+    Woken,
+    TokenPosted,
+    Deferred,
+}
+
+impl LinuxWakeOutcome {
+    pub(crate) const fn committed(self) -> bool {
+        !matches!(self, Self::NotBlocked)
+    }
+}
+
+/// model: S2
+pub(crate) fn wake_blocked_outcome(
+    tid: usize,
+    scheduler_thread: usize,
+    reason: LinuxBlockReason,
+) -> LinuxWakeOutcome {
     if reason == LinuxBlockReason::None {
-        return false;
+        return LinuxWakeOutcome::NotBlocked;
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
     let result = (|| {
         let scheduler_id = ThreadId(scheduler_thread);
-        // PR-A3 model S2 (`verification/signal/signal_wake.c` `sender_wake`):
-        // no unlocked Blocked pre-check (window A) and no rollback (window C).
+        // model: S2 — no unlocked Blocked pre-check (window A) and no rollback
+        // (window C). Runtime commit is the only decision; a suspended TCB
+        // becomes Deferred and stays committed.
         let woken = with_runtime(|runtime| {
             runtime.tasks.commit_wake(tid, scheduler_thread, reason)
         });
         if !woken {
-            return false;
+            return LinuxWakeOutcome::NotBlocked;
         }
-        scheduler::scheduler().wake_or_post_token(scheduler_id).committed()
+        match scheduler::scheduler().wake_or_post_token(scheduler_id) {
+            scheduler::SchedWake::Woke => LinuxWakeOutcome::Woken,
+            scheduler::SchedWake::TokenPosted => LinuxWakeOutcome::TokenPosted,
+            scheduler::SchedWake::Refused => LinuxWakeOutcome::Deferred,
+        }
     })();
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     result
+}
+
+pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlockReason) -> bool {
+    wake_blocked_outcome(tid, scheduler_thread, reason).committed()
 }
 
 pub(crate) fn wake_stopped_group(tgid: usize) -> usize {
@@ -1298,10 +1329,8 @@ pub(crate) fn on_timer_tick(now: u64) {
         while let Some(identity) = with_runtime(|runtime| runtime.tasks.expire_one_signal_wait(now))
         {
             let (tid, scheduler_thread, reason) = identity;
-            // PR-A3 model T1 (`verification/signal/signal_wake.c` `timer_expire`):
-            // keep the TimedOut outcome and use the same wake_blocked path as
-            // the sender. Do not discard the wait if the scheduler is not
-            // blocked yet.
+            // model: T1 — keep the TimedOut outcome; do not discard if W1 has
+            // not run yet. Same wake_blocked path as the sender.
             let _ = wake_blocked(tid, scheduler_thread, reason);
         }
 

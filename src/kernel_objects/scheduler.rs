@@ -77,6 +77,7 @@ impl SchedLock {
         }
     }
 
+    /// model: L
     pub fn lock_global(&self) -> SchedGuard<'_> {
         let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
         crate::syscall::lock_order::note_acquire(crate::syscall::lock_order::LOCK_RANK_SCHED);

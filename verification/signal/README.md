@@ -11,20 +11,35 @@ failure, not a skip.
 
 ## Step map
 
+Each `// model:` tag in `src/` must match a row here.
+
 | Model | Kernel |
 | --- | --- |
-| W0 peek+install under task_rt→process_rt | `src/syscall/linux_task.rs` `prepare_signal_wait` / `with_task_and_process_signals` |
-| W1 sched block / Raced | `src/kernel_objects/scheduler.rs` `block_thread` (`smros_sched_block_step!`) |
-| W1F Failed abort | `src/syscall/linux_task.rs` `abort_current_signal_wait` |
-| S0 route in one CS | `src/syscall/linux_task.rs` `route_process_signal` |
-| S2 wake Linux task | `src/syscall/linux_task.rs` `wake_blocked` / `commit_wake` |
-| S3 Ready or `wake_pending` | `src/kernel_objects/scheduler.rs` `wake_or_post_token` |
-| T1 expire wait | `src/syscall/linux_task.rs` `on_timer_tick` |
-| L `sched_lock` | `src/kernel_objects/scheduler.rs` `SchedLock` |
+| W0 | `src/syscall/linux_task.rs` `prepare_signal_wait` / `with_task_and_process_signals` |
+| W1 | `src/kernel_objects/scheduler.rs` `block_thread` (`smros_sched_block_step!`) |
+| W1F | `src/syscall/linux_task.rs` `abort_current_signal_wait` |
+| S0 | `src/syscall/linux_task.rs` `route_process_signal` |
+| S2 | `src/syscall/linux_task.rs` `wake_blocked_outcome` / `commit_wake` |
+| S3 | `src/kernel_objects/scheduler.rs` `wake_or_post_token` |
+| T1 | `src/syscall/linux_task.rs` `on_timer_tick` |
+| L | `src/kernel_objects/scheduler.rs` `SchedLock::lock_global` |
 
 ## Gate
 
-- `CURRENT`, `TIMER`, `MUTANT_A`, `MUTANT_C`: CBMC `VERIFICATION FAILED`
-- `FIXED`: CBMC `VERIFICATION SUCCESSFUL`
-- `signal_wake_current.litmus`: herd7 `Sometimes`
-- `signal_wake_fixed.litmus`: herd7 `Never`
+CBMC (`verification/signal/signal_wake.c`):
+
+- `CURRENT`, `TIMER`, `MUTANT_A`, `MUTANT_C`, `MUT_NO_TOKEN`, `MUT_PRECHECK`, `MUT_ROLLBACK`, `MUT_TIMER_DISCARD`, `MUT_SPLIT_SENDER`: `VERIFICATION FAILED` (P1)
+- `MUT_FAILED_NO_WAKE`: `VERIFICATION FAILED` (P2)
+- `FIXED`: `VERIFICATION SUCCESSFUL`
+
+herd7 (`verification/signal/litmus/`):
+
+- `SB_signal_wake_plain` Sometimes
+- `SB_signal_wake_stlr_ldapr` Sometimes (RCpc is not enough)
+- `SB_signal_wake_stlr_ldar` Never
+- `SB_signal_wake_dmb` Never
+- `MP_siginfo_plain` Sometimes
+- `MP_siginfo_rel_acq` Never
+- `LOCK_handoff_stlr_ldaxr` Never
+- `LOCK_handoff_str_ldaxr` Sometimes
+- `LOCK_handoff_stlr_ldxr` Sometimes

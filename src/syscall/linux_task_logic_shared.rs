@@ -2725,6 +2725,7 @@ impl<const N: usize> LinuxTaskTable<N> {
         decided
     }
 
+    /// model: S2
     pub(crate) fn commit_wake(
         &mut self,
         tid: usize,

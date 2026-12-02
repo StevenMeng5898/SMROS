@@ -5251,7 +5251,7 @@ fn linux_signal_state_is_owned_by_each_live_task() {
             "})?;",
         ),
         (
-            "pub(crate) fn wake_blocked(",
+            "pub(crate) fn wake_blocked_outcome(",
             "scheduler::scheduler().wake_or_post_token(",
             "});",
         ),
@@ -5276,6 +5276,10 @@ fn linux_signal_state_is_owned_by_each_live_task() {
             .expect("outer interrupt restore");
         assert!(mask < runtime && runtime_end < scheduler && scheduler < restore);
     }
+    assert!(
+        task.contains("wake_blocked_outcome(tid, scheduler_thread, reason).committed()"),
+        "wake_blocked must wrap wake_blocked_outcome"
+    );
 
     for removed_global in [
         "static LINUX_SIGNAL_MASK:",
@@ -5670,10 +5674,34 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(scheduler.contains("smros_sched_block_step!"));
     assert!(scheduler.contains(".wake_pending = next_token"));
     assert!(scheduler.contains("wake_or_post_token("));
+    let wake_outcome = braced_body(
+        &task[task
+            .find("pub(crate) fn wake_blocked_outcome(")
+            .expect("tri-state wake")..],
+    );
+    let runtime = wake_outcome
+        .find("with_runtime(")
+        .expect("runtime commit before TCB");
+    assert!(
+        !wake_outcome[..runtime].contains("get_thread(")
+            && !wake_outcome[..runtime].contains("ThreadState::Blocked"),
+        "wake_blocked_outcome must not pre-check TCB Blocked (window A)"
+    );
+    assert!(!task.contains("runtime.tasks.block(tid, scheduler_thread, reason)"));
     assert!(task.contains("no unlocked Blocked pre-check"));
     assert!(!task.contains("scheduler_state != Some(thread::ThreadState::Blocked)"));
     assert!(!task.contains("runtime.tasks.block(tid, scheduler_thread, reason)"));
     assert!(task.contains("pub(crate) fn on_timer_tick("));
+    let readme = std::fs::read_to_string(repository.join("verification/signal/README.md"))
+        .expect("signal-wake README");
+    for tag in ["W0", "W1", "W1F", "S0", "S2", "S3", "T1", "L"] {
+        let needle = format!("model: {tag}");
+        assert!(
+            task.contains(&needle) || scheduler.contains(&needle) || syscall.contains(&needle),
+            "README tag {tag} must appear as `{needle}` in src/"
+        );
+        assert!(readme.contains(&format!("| {tag} |")), "README missing {tag}");
+    }
 }
 
 #[test]
