@@ -5995,6 +5995,16 @@ fn print_hermes_posix_counts(
     print_usize(&mut ctx.serial, phase.timeouts);
     ctx.serial.write_str(" launch_errors=");
     print_usize(&mut ctx.serial, phase.launch_errors);
+    if phase.timeouts > 0 {
+        let mut test_id = [0u8; 96];
+        let len = crate::user_level::services::posix_test::last_timeout_test_id(&mut test_id);
+        if len > 0 {
+            if let Ok(id) = core::str::from_utf8(&test_id[..len]) {
+                ctx.serial.write_str(" last-timeout=");
+                ctx.serial.write_str(id);
+            }
+        }
+    }
     ctx.serial.write_str("\n");
 }
 

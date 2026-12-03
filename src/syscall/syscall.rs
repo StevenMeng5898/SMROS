@@ -5998,7 +5998,7 @@ fn update_process_linux_signals_and_handoff(
     })?;
     for wake in wakes.into_iter().flatten() {
         let (tid, scheduler_thread, reason) = wake;
-        let _ = linux_task::wake_blocked(tid, scheduler_thread, reason);
+        let _ = linux_task::wake_signal_waiter(tid, scheduler_thread, reason);
     }
     result.map_err(linux_signal_route_error)
 }
@@ -6182,7 +6182,7 @@ fn queue_process_linux_signal_and_wake_at(
                 scheduler_thread,
                 reason,
             } => {
-                let _ = linux_task::wake_blocked(tid, scheduler_thread, reason);
+                let _ = linux_task::wake_signal_waiter(tid, scheduler_thread, reason);
                 if reason == LinuxBlockReason::SignalWait {
                     if let Some(deadline) = timer_deadline_nanos {
                         linux_task::arm_timer_notify_gate(scheduler_thread, deadline);
@@ -6229,7 +6229,11 @@ fn queue_directed_linux_signal(
                     reason @ (LinuxBlockReason::SignalWait | LinuxBlockReason::SignalSuspend),
                 ) = wake_reason
                 {
-                    let _ = linux_task::wake_blocked(target.tid, target.scheduler_thread, reason);
+                    let _ = linux_task::wake_signal_waiter(
+                        target.tid,
+                        target.scheduler_thread,
+                        reason,
+                    );
                 } else {
                     interrupt_linux_signal_target(target, record.signum);
                 }
@@ -11409,6 +11413,7 @@ pub fn sys_rt_sigtimedwait(
                     return Err(SysError::EINTR);
                 }
                 linux_task::note_spurious_signal_wake();
+                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalWait);
             }
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
@@ -11495,6 +11500,7 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
                     return Err(SysError::EINTR);
                 }
                 linux_task::note_spurious_signal_wake();
+                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalSuspend);
             }
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);

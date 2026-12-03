@@ -4221,6 +4221,50 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn expire_one_signal_wait_still_fires_after_a_spurious_linux_wake() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), Some(40), 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        assert!(tasks.wake(first.tid, 8));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
+        );
+        assert_eq!(
+            tasks.signal_wait_target(14).map(|task| task.tid),
+            Some(first.tid)
+        );
+        assert!(tasks.reblock_signal_wait(first.tid, 8, LinuxBlockReason::SignalWait));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            Some((LinuxTaskState::Blocked, LinuxBlockReason::SignalWait))
+        );
+        assert!(tasks.wake(first.tid, 8));
+        assert_eq!(
+            tasks.expire_one_signal_wait(40),
+            Some((first.tid, 8, LinuxBlockReason::SignalWait))
+        );
+        assert_eq!(
+            tasks
+                .signal_state(first.tid, 8)
+                .unwrap()
+                .signal_wait
+                .unwrap()
+                .outcome,
+            LinuxSignalWaitOutcome::TimedOut
+        );
+    }
+
+    #[test]
     fn commit_wake_reports_not_blocked_without_touching_runtime() {
         let (mut tasks, first, _second) = three_live_tasks();
         assert!(tasks.block(first.tid, 8, LinuxBlockReason::Sleep));

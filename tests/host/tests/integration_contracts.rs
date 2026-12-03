@@ -5582,7 +5582,7 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     let directed = braced_body(&syscall[directed_start..]);
     assert!(directed.contains("mask_interrupts()"));
     assert!(directed.contains("route_signal_and_complete_wait("));
-    assert!(directed.contains("wake_blocked("));
+    assert!(directed.contains("wake_signal_waiter("));
     assert!(directed.contains("LinuxBlockReason::SignalWait"));
     assert!(directed.contains("LinuxBlockReason::SignalSuspend"));
 
@@ -5994,7 +5994,7 @@ fn linux_sigtimedwait_rollback_uses_bounded_source_local_reservations() {
         .find("handoff_process_pending_signal_for(tgid, pending)")
         .expect("source-local pending handoff");
     let wake = handoff
-        .rfind("linux_task::wake_blocked(")
+        .rfind("linux_task::wake_signal_waiter(")
         .expect("scheduler wake after handoff");
     assert!(pending_scope < completion && completion < wake);
 

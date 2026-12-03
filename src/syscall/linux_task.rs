@@ -439,6 +439,21 @@ pub(crate) fn take_current_signal_wait_outcome() -> Result<Option<LinuxSignalWai
     with_current_signal_state(|signal_state| signal_state.take_signal_wait_outcome())
 }
 
+/// Restore Linux Blocked after a spurious commit_wake so timer/sender can
+/// still find this waiter. No-op if the wait is gone or already blocked.
+pub(crate) fn reblock_current_signal_wait(reason: LinuxBlockReason) -> Result<bool, SysError> {
+    let scheduler_thread = scheduler::scheduler().current();
+    with_runtime(|runtime| {
+        let task = runtime
+            .tasks
+            .by_scheduler(scheduler_thread.0)
+            .ok_or(SysError::ESRCH)?;
+        Ok(runtime
+            .tasks
+            .reblock_signal_wait(task.tid, scheduler_thread.0, reason))
+    })
+}
+
 #[allow(dead_code)]
 pub(crate) fn cancel_current_signal_wait() -> Result<bool, SysError> {
     with_current_signal_state(|signal_state| signal_state.cancel_signal_wait())
@@ -661,10 +676,6 @@ impl<const N: usize> LinuxTaskTable<N> {
                 .find_map(|(task, signal_state)| {
                     (Self::is_live(*task)
                         && task.tgid == tgid
-                        && matches!(
-                            task.block_reason,
-                            LinuxBlockReason::SignalWait | LinuxBlockReason::SignalSuspend
-                        )
                         && signal_state.signal_wait_accepts(signum))
                     .then_some(*task)
                 });
@@ -675,7 +686,6 @@ impl<const N: usize> LinuxTaskTable<N> {
                 .find_map(|(task, signal_state)| {
                     (Self::is_live(*task)
                         && task.tgid == tgid
-                        && task.block_reason == LinuxBlockReason::SignalWait
                         && signal_state.timed_wait_interrupted_by(signum))
                     .then_some(*task)
                 })
@@ -693,8 +703,10 @@ impl<const N: usize> LinuxTaskTable<N> {
             .find_map(|(task, signal_state)| {
                 (Self::is_live(*task)
                     && task.tgid == tgid
-                    && task.block_reason == LinuxBlockReason::SignalWait
-                    && signal_state.signal_wait_accepts(signum))
+                    && signal_state.signal_wait_accepts(signum)
+                    && signal_state
+                        .signal_wait
+                        .is_some_and(|wait| wait.previous_mask.is_none()))
                 .then_some(*task)
             })
     }
@@ -738,53 +750,34 @@ impl<const N: usize> LinuxTaskTable<N> {
         pending: &mut LinuxPendingSignals,
     ) -> Result<LinuxProcessSignalRoute, LinuxSignalRouteError> {
         if let Some(target) = self.signal_wait_target_for(tgid, record.signum) {
-            match target.block_reason {
-                LinuxBlockReason::SignalWait => {
-                    if let Some(reservation) = pending.reserve_direct(record)? {
-                        if let Some(reason) = self.complete_process_signal_wait(
-                            target.tid,
-                            target.scheduler_thread,
-                            record,
-                            reservation,
-                        ) {
-                            return Ok(LinuxProcessSignalRoute::CompletedWait {
-                                tid: target.tid,
-                                scheduler_thread: target.scheduler_thread,
-                                reason,
-                            });
-                        }
-                        pending.rollback_reservation(reservation, record)?;
-                    }
-                    if let Some(reason) = self.interrupt_process_signal_wait(
-                        target.tid,
-                        target.scheduler_thread,
-                        record.signum,
-                    ) {
-                        return Ok(LinuxProcessSignalRoute::CompletedWait {
-                            tid: target.tid,
-                            scheduler_thread: target.scheduler_thread,
-                            reason,
-                        });
-                    }
-                    return Ok(LinuxProcessSignalRoute::Done);
+            if let Some(reservation) = pending.reserve_direct(record)? {
+                if let Some(reason) = self.complete_process_signal_wait(
+                    target.tid,
+                    target.scheduler_thread,
+                    record,
+                    reservation,
+                ) {
+                    return Ok(LinuxProcessSignalRoute::CompletedWait {
+                        tid: target.tid,
+                        scheduler_thread: target.scheduler_thread,
+                        reason,
+                    });
                 }
-                LinuxBlockReason::SignalSuspend => {
-                    pending.queue(record)?;
-                    if let Some(reason) = self.interrupt_process_signal_wait(
-                        target.tid,
-                        target.scheduler_thread,
-                        record.signum,
-                    ) {
-                        return Ok(LinuxProcessSignalRoute::CompletedWait {
-                            tid: target.tid,
-                            scheduler_thread: target.scheduler_thread,
-                            reason,
-                        });
-                    }
-                    return Ok(LinuxProcessSignalRoute::Done);
-                }
-                _ => {}
+                pending.rollback_reservation(reservation, record)?;
             }
+            pending.queue(record)?;
+            if let Some(reason) = self.interrupt_process_signal_wait(
+                target.tid,
+                target.scheduler_thread,
+                record.signum,
+            ) {
+                return Ok(LinuxProcessSignalRoute::CompletedWait {
+                    tid: target.tid,
+                    scheduler_thread: target.scheduler_thread,
+                    reason,
+                });
+            }
+            return Ok(LinuxProcessSignalRoute::Done);
         }
         pending.queue(record)?;
         if let Some(target) = self.process_signal_target_for(tgid, record.signum) {
@@ -1042,6 +1035,24 @@ pub(crate) fn wake_blocked_outcome(
 
 pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlockReason) -> bool {
     wake_blocked_outcome(tid, scheduler_thread, reason).committed()
+}
+
+/// Unstick a signal waiter after the wait is decided. Linux may already be
+/// Runnable from a previous token; still post/wake the TCB.
+pub(crate) fn wake_signal_waiter(
+    tid: usize,
+    scheduler_thread: usize,
+    reason: LinuxBlockReason,
+) -> LinuxWakeOutcome {
+    let outcome = wake_blocked_outcome(tid, scheduler_thread, reason);
+    if outcome.committed() {
+        return outcome;
+    }
+    match scheduler::scheduler().wake_or_post_token(ThreadId(scheduler_thread)) {
+        scheduler::SchedWake::Woke => LinuxWakeOutcome::Woken,
+        scheduler::SchedWake::TokenPosted => LinuxWakeOutcome::TokenPosted,
+        scheduler::SchedWake::Refused => LinuxWakeOutcome::NotBlocked,
+    }
 }
 
 pub(crate) fn wake_stopped_group(tgid: usize) -> usize {
@@ -1330,8 +1341,9 @@ pub(crate) fn on_timer_tick(now: u64) {
         {
             let (tid, scheduler_thread, reason) = identity;
             // model: T1 — keep the TimedOut outcome; do not discard if W1 has
-            // not run yet. Same wake_blocked path as the sender.
-            let _ = wake_blocked(tid, scheduler_thread, reason);
+            // not run yet. Same wake path as the sender, including a TCB
+            // that is still blocked after a spurious Linux wake.
+            let _ = wake_signal_waiter(tid, scheduler_thread, reason);
         }
 
         loop {

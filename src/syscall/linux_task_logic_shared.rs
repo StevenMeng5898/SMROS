@@ -2151,44 +2151,41 @@ impl<const N: usize> LinuxTaskTable<N> {
             return Ok((task, None));
         }
         let signal_state = &mut self.signal_states[slot];
-        if task.block_reason == LinuxBlockReason::SignalWait
-            && signal_state.signal_wait_accepts(record.signum)
-        {
-            let Some(reservation) = signal_state.pending.reserve_direct(record)? else {
-                return Ok((task, None));
-            };
-            if signal_state.complete_signal_wait(
-                record,
-                LinuxPendingSignalSource::Task,
-                reservation,
-            ) {
-                return Ok((task, Some(LinuxBlockReason::SignalWait)));
-            }
-            signal_state
-                .pending
-                .rollback_reservation(reservation, record)?;
-        }
-        match task.block_reason {
-            LinuxBlockReason::SignalWait => {
-                signal_state.queue(record)?;
-                if signal_state.interrupt_timed_signal_wait(record.signum) {
-                    Ok((task, Some(LinuxBlockReason::SignalWait)))
-                } else {
-                    Ok((task, None))
+        if signal_state.signal_wait_accepts(record.signum) {
+            if signal_state
+                .signal_wait
+                .is_some_and(|wait| wait.previous_mask.is_none())
+            {
+                let Some(reservation) = signal_state.pending.reserve_direct(record)? else {
+                    return Ok((task, None));
+                };
+                if signal_state.complete_signal_wait(
+                    record,
+                    LinuxPendingSignalSource::Task,
+                    reservation,
+                ) {
+                    return Ok((task, Some(LinuxBlockReason::SignalWait)));
                 }
-            }
-            LinuxBlockReason::SignalSuspend if signal_state.signal_wait_accepts(record.signum) => {
+                signal_state
+                    .pending
+                    .rollback_reservation(reservation, record)?;
+            } else {
                 signal_state.queue(record)?;
                 if !signal_state.interrupt_signal_suspend(record.signum) {
                     return Ok((task, None));
                 }
-                Ok((task, Some(LinuxBlockReason::SignalSuspend)))
-            }
-            _ => {
-                signal_state.queue(record)?;
-                Ok((task, None))
+                return Ok((task, Some(LinuxBlockReason::SignalSuspend)));
             }
         }
+        if signal_state.timed_wait_interrupted_by(record.signum) {
+            signal_state.queue(record)?;
+            if signal_state.interrupt_timed_signal_wait(record.signum) {
+                return Ok((task, Some(LinuxBlockReason::SignalWait)));
+            }
+            return Ok((task, None));
+        }
+        signal_state.queue(record)?;
+        Ok((task, None))
     }
 
     #[cfg(not(target_os = "none"))]
@@ -2198,23 +2195,16 @@ impl<const N: usize> LinuxTaskTable<N> {
                 .iter()
                 .zip(self.signal_states.iter())
                 .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task)
-                        && matches!(
-                            task.block_reason,
-                            LinuxBlockReason::SignalWait | LinuxBlockReason::SignalSuspend
-                        )
-                        && signal_state.signal_wait_accepts(signum))
-                    .then_some(*task)
+                    (Self::is_live(*task) && signal_state.signal_wait_accepts(signum))
+                        .then_some(*task)
                 });
         matching.or_else(|| {
             self.tasks
                 .iter()
                 .zip(self.signal_states.iter())
                 .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task)
-                        && task.block_reason == LinuxBlockReason::SignalWait
-                        && signal_state.timed_wait_interrupted_by(signum))
-                    .then_some(*task)
+                    (Self::is_live(*task) && signal_state.timed_wait_interrupted_by(signum))
+                        .then_some(*task)
                 })
         })
     }
@@ -2226,8 +2216,10 @@ impl<const N: usize> LinuxTaskTable<N> {
             .zip(self.signal_states.iter())
             .find_map(|(task, signal_state)| {
                 (Self::is_live(*task)
-                    && task.block_reason == LinuxBlockReason::SignalWait
-                    && signal_state.signal_wait_accepts(signum))
+                    && signal_state.signal_wait_accepts(signum)
+                    && signal_state
+                        .signal_wait
+                        .is_some_and(|wait| wait.previous_mask.is_none()))
                 .then_some(*task)
             })
     }
@@ -2270,25 +2262,18 @@ impl<const N: usize> LinuxTaskTable<N> {
         reservation: LinuxPendingSignalReservation,
     ) -> Option<LinuxBlockReason> {
         let slot = self.task_slot(tid, scheduler_thread)?;
-        let task = self.tasks[slot];
         let signal_state = &mut self.signal_states[slot];
-        match task.block_reason {
-            LinuxBlockReason::SignalWait
-                if signal_state.complete_signal_wait(
-                    record,
-                    LinuxPendingSignalSource::Process,
-                    reservation,
-                ) =>
-            {
-                Some(LinuxBlockReason::SignalWait)
-            }
-            LinuxBlockReason::SignalSuspend
-                if signal_state.interrupt_signal_suspend(record.signum) =>
-            {
-                Some(LinuxBlockReason::SignalSuspend)
-            }
-            _ => None,
+        if signal_state.complete_signal_wait(
+            record,
+            LinuxPendingSignalSource::Process,
+            reservation,
+        ) {
+            return Some(LinuxBlockReason::SignalWait);
         }
+        if signal_state.interrupt_signal_suspend(record.signum) {
+            return Some(LinuxBlockReason::SignalSuspend);
+        }
+        None
     }
 
     pub(crate) fn interrupt_process_signal_wait(
@@ -2298,17 +2283,14 @@ impl<const N: usize> LinuxTaskTable<N> {
         signum: usize,
     ) -> Option<LinuxBlockReason> {
         let slot = self.task_slot(tid, scheduler_thread)?;
-        let task = self.tasks[slot];
         let signal_state = &mut self.signal_states[slot];
-        match task.block_reason {
-            LinuxBlockReason::SignalWait if signal_state.interrupt_timed_signal_wait(signum) => {
-                Some(LinuxBlockReason::SignalWait)
-            }
-            LinuxBlockReason::SignalSuspend if signal_state.interrupt_signal_suspend(signum) => {
-                Some(LinuxBlockReason::SignalSuspend)
-            }
-            _ => None,
+        if signal_state.interrupt_timed_signal_wait(signum) {
+            return Some(LinuxBlockReason::SignalWait);
         }
+        if signal_state.interrupt_signal_suspend(signum) {
+            return Some(LinuxBlockReason::SignalSuspend);
+        }
+        None
     }
 
     #[allow(dead_code)]
@@ -2319,11 +2301,12 @@ impl<const N: usize> LinuxTaskTable<N> {
         let mut expired = [None; N];
         let mut expired_len = 0usize;
         for (task, signal_state) in self.tasks.iter().zip(self.signal_states.iter_mut()) {
-            if task.state == LinuxTaskState::Blocked
-                && task.block_reason == LinuxBlockReason::SignalWait
-                && signal_state.expire_signal_wait(now)
-            {
-                expired[expired_len] = Some((task.tid, task.scheduler_thread, task.block_reason));
+            if signal_state.expire_signal_wait(now) {
+                expired[expired_len] = Some((
+                    task.tid,
+                    task.scheduler_thread,
+                    LinuxBlockReason::SignalWait,
+                ));
                 expired_len += 1;
             }
         }
@@ -2337,11 +2320,8 @@ impl<const N: usize> LinuxTaskTable<N> {
         for index in 0..N {
             let task = self.tasks[index];
             let signal_state = &mut self.signal_states[index];
-            if task.state == LinuxTaskState::Blocked
-                && task.block_reason == LinuxBlockReason::SignalWait
-                && signal_state.expire_signal_wait(now)
-            {
-                return Some((task.tid, task.scheduler_thread, task.block_reason));
+            if signal_state.expire_signal_wait(now) {
+                return Some((task.tid, task.scheduler_thread, LinuxBlockReason::SignalWait));
             }
         }
         None
@@ -2726,6 +2706,27 @@ impl<const N: usize> LinuxTaskTable<N> {
     }
 
     /// model: S2
+    pub(crate) fn reblock_signal_wait(
+        &mut self,
+        tid: usize,
+        scheduler_thread: usize,
+        reason: LinuxBlockReason,
+    ) -> bool {
+        let Some(slot) = self.task_slot(tid, scheduler_thread) else {
+            return false;
+        };
+        let waiting = self.signal_states[slot]
+            .signal_wait
+            .is_some_and(|wait| wait.outcome == LinuxSignalWaitOutcome::Waiting);
+        if !waiting {
+            return false;
+        }
+        if self.tasks[slot].state == LinuxTaskState::Blocked {
+            return true;
+        }
+        self.block(tid, scheduler_thread, reason)
+    }
+
     pub(crate) fn commit_wake(
         &mut self,
         tid: usize,

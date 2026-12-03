@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use crate::alloc::collections::BTreeSet;
 use crate::alloc::string::String;
@@ -466,6 +466,30 @@ static LAST_UNSUPPORTED: AtomicUsize = AtomicUsize::new(0);
 static LAST_UNTESTED: AtomicUsize = AtomicUsize::new(0);
 static LAST_LAUNCH_ERRORS: AtomicUsize = AtomicUsize::new(0);
 static LAST_TIMEOUTS: AtomicUsize = AtomicUsize::new(0);
+const LAST_TIMEOUT_TEST_LIMIT: usize = 96;
+static LAST_TIMEOUT_TEST_LEN: AtomicUsize = AtomicUsize::new(0);
+static LAST_TIMEOUT_TEST: [AtomicU8; LAST_TIMEOUT_TEST_LIMIT] =
+    [const { AtomicU8::new(0) }; LAST_TIMEOUT_TEST_LIMIT];
+
+fn publish_timeout_test(test_id: &str) {
+    let bytes = test_id.as_bytes();
+    let len = core::cmp::min(bytes.len(), LAST_TIMEOUT_TEST_LIMIT);
+    for (index, byte) in bytes.iter().copied().take(len).enumerate() {
+        LAST_TIMEOUT_TEST[index].store(byte, Ordering::Relaxed);
+    }
+    LAST_TIMEOUT_TEST_LEN.store(len, Ordering::Release);
+}
+
+pub fn last_timeout_test_id(out: &mut [u8]) -> usize {
+    let len = core::cmp::min(
+        LAST_TIMEOUT_TEST_LEN.load(Ordering::Acquire),
+        out.len(),
+    );
+    for (index, slot) in out.iter_mut().enumerate().take(len) {
+        *slot = LAST_TIMEOUT_TEST[index].load(Ordering::Relaxed);
+    }
+    len
+}
 
 fn clear_last_completed() {
     LAST_VALID.store(false, Ordering::Release);
@@ -937,6 +961,7 @@ fn record_run_outcome(outcome: &RunOutcome, harness_launcher_active: bool) -> bo
         if timed_out {
             state.timeout_pending = false;
             crate::syscall::linux_task::clear_root_timeout();
+            publish_timeout_test(test.test_id.as_str());
         }
         let status = if timed_out {
             PosixRuntimeStatus::Timeout
@@ -1096,6 +1121,16 @@ fn emit_progress(snapshot: PosixCoverageSnapshot) {
     write_u64(&mut serial, snapshot.status_counts.launch_errors as u64);
     serial.write_str(" timeout=");
     write_u64(&mut serial, snapshot.status_counts.timeouts as u64);
+    if snapshot.status_counts.timeouts > 0 {
+        let mut test_id = [0u8; LAST_TIMEOUT_TEST_LIMIT];
+        let len = last_timeout_test_id(&mut test_id);
+        if len > 0 {
+            serial.write_str(" last-timeout=");
+            if let Ok(id) = core::str::from_utf8(&test_id[..len]) {
+                serial.write_str(id);
+            }
+        }
+    }
     serial.write_str(" scope=selected\n");
 }
 
