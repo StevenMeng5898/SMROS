@@ -639,6 +639,92 @@ def run_mutant(path, original, body_open, body_close, expr, name, bin_path, env)
     return classify(code, output)
 
 
+PROTOCOL_HARNESS = "verus-kernel-objects.log"
+PROTOCOL_FUNCTION = "verified_signal_i1_token_handshake"
+
+
+def protocol_token_mutants():
+    """PR-A5: drop the token, wake without posting, block ignoring the token."""
+    return [
+        (
+            "drop-token",
+            """
+    let (_state2, _token2, code2) =
+        smros_sched_block_step!(THREAD_RUNNING, false, THREAD_BLOCKED, true);
+    code2
+""",
+        ),
+        (
+            "wake-no-token",
+            """
+    let (_state1, token1, _code1) = smros_sched_wake_step!(
+        THREAD_RUNNING,
+        false,
+        THREAD_READY,
+        false,
+        true,
+        false
+    );
+    let (_state2, _token2, code2) =
+        smros_sched_block_step!(THREAD_RUNNING, token1, THREAD_BLOCKED, true);
+    code2
+""",
+        ),
+        (
+            "block-ignore-token",
+            """
+    let (_state1, _token1, _code1) = smros_sched_wake_step!(
+        THREAD_RUNNING,
+        false,
+        THREAD_READY,
+        false,
+        true,
+        post_token
+    );
+    let (_state2, _token2, code2) =
+        smros_sched_block_step!(THREAD_RUNNING, false, THREAD_BLOCKED, true);
+    code2
+""",
+        ),
+    ]
+
+
+def audit_protocol_token_mutants(bin_path, env):
+    """Kill the three token-protocol mutants against I1."""
+    path = HARNESS[PROTOCOL_HARNESS]
+    original = path.read_text()
+    span = function_span(original, PROTOCOL_FUNCTION)
+    if span is None:
+        return fail(f"protocol token mutant target missing: {PROTOCOL_FUNCTION}")
+    _start, body_open, body_close = span
+    status = 0
+    try:
+        baseline_code, baseline_out = run_verus(
+            bin_path, path, PROTOCOL_FUNCTION, env, timeout=90
+        )
+        if classify(baseline_code, baseline_out) != "survived":
+            return fail(f"protocol token baseline did not verify: {PROTOCOL_FUNCTION}")
+        for label, expr in protocol_token_mutants():
+            kind = run_mutant(
+                path,
+                original,
+                body_open,
+                body_close,
+                expr,
+                PROTOCOL_FUNCTION,
+                bin_path,
+                env,
+            )
+            print(f"protocol-token {label} {kind}")
+            if kind != "killed":
+                status |= fail(
+                    f"protocol token mutant survived: {label} ({kind})"
+                )
+    finally:
+        path.write_text(original)
+    return status
+
+
 def prove_function(row, bin_path, env):
     path = HARNESS[row["harness"]]
     original = path.read_text()
@@ -876,6 +962,11 @@ def audit(argv):
         status |= fail(
             f"signed-off functions are 待证明 and are excluded from the proved count: {signed_count}"
         )
+    if bin_path is None:
+        bin_path = verus_bin()
+        env = verus_env()
+    if not selected or selected == PROTOCOL_HARNESS:
+        status |= audit_protocol_token_mutants(bin_path, env)
     print(
         f"mutation gate functions={proved} killed={killed} signed_off={signed_count} status={status}"
     )
@@ -914,6 +1005,12 @@ fn matched(n: u64) -> (out: Option<u64>)
                 failures += 1
             else:
                 print("match-out ensures kept; body mutation is after the spec")
+    labels = [label for label, _expr in protocol_token_mutants()]
+    if labels != ["drop-token", "wake-no-token", "block-ignore-token"]:
+        print(f"protocol token mutants are {labels}", file=sys.stderr)
+        failures += 1
+    else:
+        print("protocol token mutants: drop-token, wake-no-token, block-ignore-token")
     same = cache_digest([b"spec fn old", b"shared", b"verus", b"fn target"])
     changed = cache_digest([b"spec fn new", b"shared", b"verus", b"fn target"])
     if same == changed:

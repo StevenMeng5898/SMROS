@@ -11,12 +11,18 @@ const LEGACY_SBI_SET_TIMER: usize = 0;
 
 static TIMER_FREQUENCY: AtomicU64 = AtomicU64::new(0);
 static TICK_PERIOD: AtomicU64 = AtomicU64::new(0);
-/// Absolute periodic compare value for the next scheduler tick.
-static NEXT_PERIODIC_COMPARE: AtomicU64 = AtomicU64::new(0);
-/// Earliest outstanding precision compare requested by a short sleeper.
-static PRECISION_COMPARE: AtomicU64 = AtomicU64::new(0);
-/// Compare value currently programmed through SBI.
-static PROGRAMMED_COMPARE: AtomicU64 = AtomicU64::new(0);
+
+fn local_next_periodic() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::next_periodic_compare()
+}
+
+fn local_precision() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::precision_compare()
+}
+
+fn local_programmed() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::programmed_compare()
+}
 
 pub fn driver_name() -> &'static str {
     "RISC-V SBI timer"
@@ -53,17 +59,17 @@ pub fn arm_next_tick() {
     let period = TICK_PERIOD.load(Ordering::Relaxed);
     let current = read_time();
     let periodic_compare = lowlevel_logic::timer_compare(current, period);
-    NEXT_PERIODIC_COMPARE.store(periodic_compare, Ordering::Release);
-    let precision_compare = PRECISION_COMPARE.load(Ordering::Acquire);
+    local_next_periodic().store(periodic_compare, Ordering::Release);
+    let precision_compare = local_precision().load(Ordering::Acquire);
     let precision_compare = if precision_compare > current {
         precision_compare
     } else {
-        PRECISION_COMPARE.store(0, Ordering::Release);
+        local_precision().store(0, Ordering::Release);
         0
     };
     let compare_value =
         lowlevel_logic::timer_program_compare(periodic_compare, precision_compare, 0);
-    PROGRAMMED_COMPARE.store(compare_value, Ordering::Release);
+    local_programmed().store(compare_value, Ordering::Release);
     set_timer(compare_value);
 }
 
@@ -92,20 +98,20 @@ pub fn arm_at_nanoseconds(deadline: u64) {
     let target = target
         .min(u64::MAX as u128)
         .max((current as u128).saturating_add(1)) as u64;
-    let existing_precision = PRECISION_COMPARE.load(Ordering::Acquire);
+    let existing_precision = local_precision().load(Ordering::Acquire);
     let precision_compare = if existing_precision > current {
         existing_precision.min(target)
     } else {
         target
     };
-    PRECISION_COMPARE.store(precision_compare, Ordering::Release);
-    let stored_periodic = NEXT_PERIODIC_COMPARE.load(Ordering::Acquire);
+    local_precision().store(precision_compare, Ordering::Release);
+    let stored_periodic = local_next_periodic().load(Ordering::Acquire);
     let periodic_compare = if stored_periodic > current {
         stored_periodic
     } else {
         0
     };
-    let armed_compare = PROGRAMMED_COMPARE.load(Ordering::Acquire);
+    let armed_compare = local_programmed().load(Ordering::Acquire);
     let live_armed = if armed_compare > current {
         armed_compare
     } else {
@@ -114,7 +120,7 @@ pub fn arm_at_nanoseconds(deadline: u64) {
     let programmed_compare =
         lowlevel_logic::timer_program_compare(periodic_compare, live_armed, target);
     if programmed_compare != armed_compare || programmed_compare <= current {
-        PROGRAMMED_COMPARE.store(programmed_compare, Ordering::Release);
+        local_programmed().store(programmed_compare, Ordering::Release);
         set_timer(programmed_compare);
     }
 }
@@ -125,7 +131,7 @@ pub fn clear_interrupt() {
 }
 
 pub fn debug_compare_snapshot() -> (u64, u64) {
-    (read_time(), PROGRAMMED_COMPARE.load(Ordering::Acquire))
+    (read_time(), local_programmed().load(Ordering::Acquire))
 }
 
 #[inline(always)]

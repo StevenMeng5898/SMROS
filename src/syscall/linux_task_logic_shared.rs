@@ -177,6 +177,48 @@ pub(crate) enum LinuxBlockReason {
     Stopped,
 }
 
+/// Runtime Blocked/Runnable step. Independent of the TCB token machine.
+/// `$is_runnable` / `$reason_none` are booleans so Verus never compares the
+/// `LinuxTaskState` / `LinuxBlockReason` enums (those derives are external).
+#[allow(unused_macros)]
+macro_rules! smros_linux_runtime_block_body {
+    ($is_runnable:expr, $reason_none:expr, $blocked:expr, $reason:expr) => {{
+        if $reason_none || !$is_runnable {
+            None
+        } else {
+            Some(($blocked, $reason))
+        }
+    }};
+}
+
+#[allow(unused_macros)]
+macro_rules! smros_linux_runtime_wake_body {
+    ($is_blocked:expr, $runnable:expr, $none:expr) => {{
+        if $is_blocked {
+            Some(($runnable, $none))
+        } else {
+            None
+        }
+    }};
+}
+
+pub(crate) fn linux_runtime_block_core<S: Copy, R: Copy>(
+    is_runnable: bool,
+    reason_none: bool,
+    blocked: S,
+    reason: R,
+) -> Option<(S, R)> {
+    smros_linux_runtime_block_body!(is_runnable, reason_none, blocked, reason)
+}
+
+pub(crate) fn linux_runtime_wake_core<S: Copy, R: Copy>(
+    is_blocked: bool,
+    runnable: S,
+    none: R,
+) -> Option<(S, R)> {
+    smros_linux_runtime_wake_body!(is_blocked, runnable, none)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinuxSleepOutcome {
     Waiting,
@@ -2818,30 +2860,40 @@ impl<const N: usize> LinuxTaskTable<N> {
         scheduler_thread: usize,
         reason: LinuxBlockReason,
     ) -> bool {
-        if reason == LinuxBlockReason::None {
-            return false;
-        }
         let Some(task) = self.task_for_transition(tid, scheduler_thread) else {
             return false;
         };
-        if task.state != LinuxTaskState::Runnable {
-            return false;
+        match linux_runtime_block_core(
+            task.state == LinuxTaskState::Runnable,
+            reason == LinuxBlockReason::None,
+            LinuxTaskState::Blocked,
+            reason,
+        ) {
+            Some((state, next_reason)) => {
+                task.state = state;
+                task.block_reason = next_reason;
+                true
+            }
+            None => false,
         }
-        task.state = LinuxTaskState::Blocked;
-        task.block_reason = reason;
-        true
     }
 
     pub(crate) fn wake(&mut self, tid: usize, scheduler_thread: usize) -> bool {
         let Some(task) = self.task_for_transition(tid, scheduler_thread) else {
             return false;
         };
-        if task.state != LinuxTaskState::Blocked {
-            return false;
+        match linux_runtime_wake_core(
+            task.state == LinuxTaskState::Blocked,
+            LinuxTaskState::Runnable,
+            LinuxBlockReason::None,
+        ) {
+            Some((state, next_reason)) => {
+                task.state = state;
+                task.block_reason = next_reason;
+                true
+            }
+            None => false,
         }
-        task.state = LinuxTaskState::Runnable;
-        task.block_reason = LinuxBlockReason::None;
-        true
     }
 
     pub(crate) fn set_clear_child_tid(

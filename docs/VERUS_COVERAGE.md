@@ -141,7 +141,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/kernel_lowlevel/lowlevel_logic_shared.rs`
   - 待证明
-    The file stays 待证明. `ll_pfn_index` and `ll_pfn_address` expand `smros_ll_pfn_index_body` and `smros_ll_pfn_address_body`, which `pfn_index` and `pfn_address` also call. The address postcondition is `pfn_address_spec`, including `None` when `checked_mul` overflows, with no precondition that assumes the product fits. `smros_ll_bitmap_mask_body` is compiled for the kernel target and used by `alloc` and `free`. `verified_page_bit_free` and `verified_page_range_admitted` are the bit test and the `init_range` admission check.
+    The file stays 待证明. `ll_pfn_index` and `ll_pfn_address` expand `smros_ll_pfn_index_body` and `smros_ll_pfn_address_body`, which `pfn_index` and `pfn_address` also call. The address postcondition is `pfn_address_spec`, including `None` when `checked_mul` overflows, with no precondition that assumes the product fits. `smros_ll_bitmap_mask_body` is compiled for the kernel target and used by `alloc` and `free`. `verified_page_bit_free` and `verified_page_range_admitted` are the bit test and the `init_range` admission check. `verified_timer_rearm_decision` expands `smros_ll_timer_rearm_decision_body`.
+- `src/kernel_lowlevel/cpu_local.rs`
+  - 待证明
+    Per-CPU current thread, MPIDR, and timer compare caches. ARM64 hangs the block on TPIDR_EL1.
 - `src/kernel_lowlevel/memory.rs`
   - 待证明
 - `src/kernel_lowlevel/mmu.rs`
@@ -203,7 +206,14 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/kernel_objects/scheduler_logic_shared.rs`
   - 待证明
-    Scheduler arithmetic macros expand inside specified harness functions. `record_before_switch`, `confirm_after_switch`, `take_reclaimable`, and `scheduler_retired_slot_reuse_action` are absent from func-details.
+    Scheduler arithmetic macros expand inside specified harness functions.
+    `verified_sched_block_step` and `verified_sched_wake_step` expand
+    `smros_sched_block_step` and `smros_sched_wake_step`. PR-A5 I1/I2 are
+    `signal_i1_holds` / `signal_i2_holds` with harness wrappers
+    `verified_signal_i1_token_handshake`, `verified_signal_i1_holds`, and
+    `verified_signal_i2_holds`. `record_before_switch`,
+    `confirm_after_switch`, `take_reclaimable`, and
+    `scheduler_retired_slot_reuse_action` are absent from func-details.
 - `src/kernel_objects/socket.rs`
   - 待证明
 - `src/kernel_objects/socket_logic.rs`
@@ -291,10 +301,12 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     CPU-local rank tracker. Panic on inverted ranks is a runtime wrapper.
 - `src/syscall/lock_order_logic_shared.rs`
   - 待证明
-    Rank bitmask predicates. Included beside the syscall harness, not inside `verus!`.
+    Rank bitmask predicates. Included inside the syscall `verus!` harness;
+    `verified_lock_order_allows` / `after_acquire` / `after_release` call the
+    const fns. The AtomicU8 tracker in `lock_order.rs` stays runtime-only.
 - `src/syscall/linux_task_logic_shared.rs`
   - 待证明
-    Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file.
+    Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file. PR-A5 runtime steps are `smros_linux_runtime_block_body` / `linux_runtime_block_core` and `smros_linux_runtime_wake_body` / `linux_runtime_wake_core`.
 - `src/syscall/mod.rs`
   - 待证明
 - `src/syscall/syscall.rs`

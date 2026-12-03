@@ -318,6 +318,30 @@ pub unsafe fn linux_syscall(syscall_num: u32, args: [u64; 6]) -> u64 {
     ret
 }
 
+/// Point `TPIDR_EL1` at this CPU's `CpuLocal` block.
+pub fn bind_cpu_local(ptr: usize) {
+    unsafe {
+        core::arch::asm!(
+            "msr tpidr_el1, {ptr}",
+            "isb",
+            ptr = in(reg) ptr,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+pub fn cpu_local_from_register() -> usize {
+    let ptr: usize;
+    unsafe {
+        core::arch::asm!(
+            "mrs {ptr}, tpidr_el1",
+            ptr = out(reg) ptr,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    ptr
+}
+
 pub fn print_system_info(serial: &mut crate::kernel_lowlevel::serial::Serial) {
     use tock_registers::interfaces::Readable;
 

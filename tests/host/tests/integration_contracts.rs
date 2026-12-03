@@ -1044,9 +1044,14 @@ fn scheduler_irq_work_is_owned_by_cpu0() {
         .expect("CPU0 scheduler owner guard");
     let cpu0_body = braced_body(&timer[cpu0..]);
     assert!(cpu0_body.contains("scheduler().on_timer_tick()"));
-    assert!(cpu0_body.contains("scheduler().record_trace_sample(0)"));
+    assert!(cpu0_body.contains("record_trace_sample("));
     assert!(!timer[..cpu0].contains("scheduler().on_timer_tick()"));
     assert!(!timer[..cpu0].contains("scheduler().record_trace_sample"));
+    assert!(timer.contains("on_local_timeslice()"));
+    let local = timer
+        .find("on_local_timeslice()")
+        .expect("secondary timeslice");
+    assert!(local > cpu0, "secondary timers only charge this CPU's slice");
 
     let preemption = braced_body(
         &main[main
@@ -1384,6 +1389,17 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
         .expect("mark_cpu_online in secondary_cpu_entry");
     assert!(after_online.contains("park_secondary()"));
     assert!(!after_online.contains("wait_for_event()"));
+    assert!(smp.contains("cpu_local::install(0,"));
+    assert!(secondary_body.contains("cpu_local::install(cpu_id, read_mpidr())"));
+    let cpu = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/cpu.rs"))
+        .expect("read ARM64 cpu");
+    assert!(cpu.contains("msr tpidr_el1"));
+    assert!(cpu.contains("mrs {ptr}, tpidr_el1"));
+    let local = std::fs::read_to_string(repository.join("src/kernel_lowlevel/cpu_local.rs"))
+        .expect("read cpu_local");
+    assert!(local.contains("pub current_thread: AtomicUsize"));
+    assert!(local.contains("pub mpidr: AtomicU64"));
+    assert!(local.contains("pub programmed_compare: AtomicU64"));
     let park = smp
         .find("pub fn park_secondary()")
         .map(|start| braced_body(&smp[start..]))
@@ -5518,6 +5534,10 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
         .expect("read timer interrupt boundary");
     let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
         .expect("read scheduler");
+    let scheduler_logic = std::fs::read_to_string(
+        repository.join("src/kernel_objects/scheduler_logic_shared.rs"),
+    )
+    .expect("read scheduler logic");
 
     for owned_state in [
         "pub(crate) struct LinuxSignalWait",
@@ -5681,6 +5701,14 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(task.contains("abort_signal_wait("));
     assert!(scheduler.contains("sched_block_core("));
     assert!(scheduler.contains("sched_wake_core("));
+    assert!(scheduler_logic.contains("smros_signal_i1_holds_body!"));
+    assert!(scheduler_logic.contains("smros_signal_i2_holds_body!"));
+    assert!(scheduler_logic.contains("pub fn signal_i1_holds("));
+    assert!(scheduler_logic.contains("pub fn signal_i2_holds("));
+    assert!(task_logic.contains("smros_linux_runtime_block_body!"));
+    assert!(task_logic.contains("smros_linux_runtime_wake_body!"));
+    assert!(task_logic.contains("fn linux_runtime_block_core<"));
+    assert!(task_logic.contains("fn linux_runtime_wake_core<"));
     assert!(scheduler.contains(".wake_pending = next_token"));
     assert!(scheduler.contains("wake_or_post_token("));
     let wake_outcome = braced_body(
@@ -6736,26 +6764,38 @@ fn aarch64_context_switch_preserves_irq_mask_until_the_resumed_owner_restores_it
         .expect("generic EL0 transfer installs user stack");
     assert!(user_mask < user_stack);
 
-    for (entry, next_entry) in [
-        ("pub fn schedule()", "fn current_logical_cpu("),
-        (
-            "pub fn schedule_on_cpu(",
-            "pub fn start_first_thread_for_cpu(",
-        ),
-    ] {
-        let start = scheduler.find(entry).expect("scheduler switch entry");
-        let end = scheduler[start..]
-            .find(next_entry)
-            .expect("end of scheduler switch entry");
-        let body = &scheduler[start..start + end];
-        let switch_call = body
-            .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr);")
-            .expect("context-switch call");
-        let restore = body[switch_call..]
-            .find("crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);")
-            .expect("captured DAIF restore");
-        assert!(restore > 0, "{entry} restores DAIF too early");
-    }
+    let schedule = braced_body(
+        &scheduler[scheduler
+            .find("pub fn schedule()")
+            .expect("schedule entry")..],
+    );
+    assert!(schedule.contains("schedule_on_cpu(current_logical_cpu())"));
+    let logical = braced_body(
+        &scheduler[scheduler
+            .find("fn current_logical_cpu()")
+            .expect("physical CPU id")..],
+    );
+    assert!(logical.contains("smp::current_cpu_id()"));
+    assert!(!logical.contains("thread.current_cpu"));
+
+    let start = scheduler
+        .find("pub fn schedule_on_cpu(")
+        .expect("scheduler switch entry");
+    let end = scheduler[start..]
+        .find("pub fn start_first_thread_for_cpu(")
+        .expect("end of scheduler switch entry");
+    let body = &scheduler[start..start + end];
+    let switch_call = body
+        .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr);")
+        .expect("context-switch call");
+    let restore = body[switch_call..]
+        .find("crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);")
+        .expect("captured DAIF restore");
+    assert!(restore > 0, "schedule_on_cpu restores DAIF too early");
+    let lock = body
+        .find("SCHED_LOCK.lock_global()")
+        .expect("schedule takes the global sched lock");
+    assert!(lock < switch_call, "SchedLock must be dropped before switch_context");
 }
 
 #[test]
@@ -6764,20 +6804,23 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
         .expect("read scheduler");
 
-    for function in ["pub fn schedule()", "pub fn schedule_on_cpu(cpu_id: usize)"] {
-        let start = scheduler.find(function).expect("scheduler handoff");
-        let body = braced_body(&scheduler[start..]);
-        let mask = body
-            .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
-            .expect("scheduler handoff IRQ mask");
-        let state_read = body
-            .find("s.reap_deferred_thread_for_cpu(executing_cpu)")
-            .expect("scheduler state read");
-        let picker = body
-            .find("s.schedule_next_for_cpu")
-            .expect("scheduler picker");
-        assert!(mask < state_read && state_read < picker);
-    }
+    let start = scheduler
+        .find("pub fn schedule_on_cpu(cpu_id: usize)")
+        .expect("scheduler handoff");
+    let body = braced_body(&scheduler[start..]);
+    let mask = body
+        .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
+        .expect("scheduler handoff IRQ mask");
+    let lock = body
+        .find("SCHED_LOCK.lock_global()")
+        .expect("schedule takes SchedLock");
+    let state_read = body
+        .find("s.reap_deferred_thread_for_cpu(executing_cpu)")
+        .expect("scheduler state read");
+    let picker = body
+        .find("s.schedule_next_for_cpu")
+        .expect("scheduler picker");
+    assert!(mask < lock && lock < state_read && state_read < picker);
 
     let yield_start = scheduler
         .find("pub fn yield_now()")
@@ -6794,6 +6837,41 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .find("pub fn lock_global(")
         .expect("SchedLock lock_global");
     let lock_body = braced_body(&scheduler[lock_start..]);
+    assert!(scheduler.contains("pub mpidr: u64"));
+    assert!(scheduler.contains("cpu_local::mpidr()"));
+    assert!(scheduler.contains("smp::cpu_mpidr(cpu_id)"));
+    let first_cpu = braced_body(
+        &scheduler[scheduler
+            .find("pub fn start_first_thread_for_cpu(")
+            .expect("per-CPU first thread")..],
+    );
+    assert!(first_cpu.contains("s.current_on(cpu_id)"));
+    assert!(first_cpu.contains("s.set_current_on(cpu_id, next_id)"));
+    assert!(!first_cpu.contains("s.set_current(next_id)"));
+    let riscv_smp = std::fs::read_to_string(
+        repository.join("src/kernel_lowlevel/RISCV64/smp.rs"),
+    )
+    .expect("read RISC-V smp");
+    let riscv_entry = braced_body(
+        &riscv_smp[riscv_smp
+            .find("pub extern \"C\" fn secondary_cpu_entry()")
+            .expect("RISC-V secondary entry")..],
+    );
+    assert!(riscv_entry.contains("cpu_local::install(cpu_id, read_mpidr())"));
+    assert!(riscv_entry.contains("start_first_thread_for_cpu(cpu_id as usize)"));
+    let x86_smp = std::fs::read_to_string(repository.join("src/kernel_lowlevel/X86_64/smp.rs"))
+        .expect("read x86 smp");
+    let x86_entry = braced_body(
+        &x86_smp[x86_smp
+            .find("pub extern \"C\" fn secondary_cpu_entry()")
+            .expect("x86 secondary entry")..],
+    );
+    assert!(x86_entry.contains("cpu_local::install(cpu_id, cpu_id as u64)"));
+    assert!(x86_entry.contains("start_first_thread_for_cpu(cpu_id as usize)"));
+    let arm_timer = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/timer.rs"))
+        .expect("read ARM64 timer");
+    assert!(arm_timer.contains("fn local_programmed()"));
+    assert!(!arm_timer.contains("static PROGRAMMED_COMPARE: AtomicU64"));
     let lock_mask = lock_body
         .find("mask_interrupts()")
         .expect("SchedLock must mask IRQs");

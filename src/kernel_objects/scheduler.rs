@@ -59,8 +59,9 @@ const SCHED_SAMPLE_TRACE_SNAPSHOT_ROUNDS: usize = 8;
 const READY_BITMAP_WORDS: usize = (MAX_THREADS + 63) / 64;
 
 /// PR-A3 model lock L (`verification/signal/signal_wake.c` `sched_lock`).
-/// `lock_cpu` currently aliases the global lock so a later per-CPU map can
-/// replace the body without changing `block_thread` / `wake_thread`.
+/// One global lock covers the ready bitmap and TCB state. `lock_global`
+/// masks this CPU's IRQs before the CAS. `lock_cpu` stays an alias so
+/// `block_thread` / `wake_thread` keep a CPU argument.
 pub struct SchedLock {
     locked: AtomicBool,
 }
@@ -244,6 +245,9 @@ pub struct SchedulerTraceEntry {
     pub tick: u64,
     pub cpu_id: usize,
     pub thread_id: usize,
+    /// Physical MPIDR (or hart / APIC id) recorded with `cpu_id` so a trace
+    /// can cross-check the scheduler CPU against the core that wrote it.
+    pub mpidr: u64,
 }
 
 impl SchedulerTraceEntry {
@@ -252,6 +256,7 @@ impl SchedulerTraceEntry {
             tick: 0,
             cpu_id: 0,
             thread_id: 0,
+            mpidr: 0,
         }
     }
 }
@@ -268,9 +273,6 @@ pub struct SchedulerSampleResult {
 pub struct Scheduler {
     /// Thread control blocks
     threads: [ThreadControlBlock; MAX_THREADS],
-
-    /// Current running thread ID
-    current_thread: ThreadId,
 
     /// Next thread to run (for round-robin)
     next_thread: usize,
@@ -504,7 +506,7 @@ extern "C" fn sched_sample_worker() -> ! {
 
 fn current_sample_slot() -> usize {
     let s = scheduler();
-    let current = s.current_thread.0;
+    let current = s.current().0;
     let mut slot = 0usize;
     for idx in 1..MAX_THREADS {
         if s.threads[idx].name == "sched_sample" && s.threads[idx].state != ThreadState::Empty {
@@ -831,7 +833,6 @@ impl Scheduler {
     pub const fn new() -> Self {
         Scheduler {
             threads: [const { ThreadControlBlock::new() }; MAX_THREADS],
-            current_thread: ThreadId::INVALID,
             next_thread: 0,
             active_threads: 0,
             thread_scan_limit: 1,
@@ -870,7 +871,7 @@ impl Scheduler {
         // Create idle thread (thread 0)
         self.create_idle_thread();
 
-        self.current_thread = ThreadId::IDLE;
+        self.set_current(ThreadId::IDLE);
         self.next_thread = 1;
         self.active_threads = 1;
         self.thread_scan_limit = 1;
@@ -1014,7 +1015,7 @@ impl Scheduler {
             "scheduler",
             "thread-slot-exhausted active={} current={} empty={} ready={} blocked={} terminated={}",
             self.active_threads,
-            self.current_thread.0,
+            self.current().0,
             empty,
             ready,
             blocked,
@@ -1076,7 +1077,7 @@ impl Scheduler {
             1 => {
                 self.set_ready_bit(id.0, false);
                 self.threads[id.0].time_slice = 0;
-                if id == self.current_thread {
+                if id == self.current() {
                     let scan_limit = self.thread_scan_limit();
                     self.next_thread = if scan_limit <= 1 {
                         1
@@ -1156,7 +1157,7 @@ impl Scheduler {
         }
         let Some((defer_current, next_active_threads)) = smros_sched_terminate_transition_body!(
             id.0,
-            self.current_thread.0,
+            self.current().0,
             self.threads[id.0].state,
             self.active_threads,
             ThreadState::Empty,
@@ -1364,7 +1365,7 @@ impl Scheduler {
             return false;
         }
         self.schedule_info[id.0].time_slice_ticks = ticks;
-        if id == self.current_thread {
+        if id == self.current() {
             if let Some(tcb) = self.get_thread_mut(id) {
                 tcb.time_slice = core::cmp::min(tcb.time_slice, ticks);
                 if tcb.time_slice == 0 {
@@ -1444,7 +1445,7 @@ impl Scheduler {
     fn reap_deferred_thread_for_cpu(&mut self, cpu_id: usize) {
         let _ = self
             .deferred_retirements
-            .confirm_after_switch(cpu_id, self.current_thread.0);
+            .confirm_after_switch(cpu_id, self.current().0);
         let Some(idx) = self.deferred_retirements.take_reclaimable(cpu_id) else {
             return;
         };
@@ -1455,14 +1456,14 @@ impl Scheduler {
         // before reusing its kernel stack, and never from that stack.
         crate::syscall::linux_process_memory::reclaim_deferred_address_space(
             idx,
-            self.current_thread.0,
+            self.current().0,
         );
 
         let thread = &self.threads[idx];
         let action = scheduler_retired_slot_reuse_action(
             thread.state == ThreadState::Terminated,
             idx,
-            self.current_thread.0,
+            self.current().0,
             Some(idx),
             !thread.stack.0.is_null(),
             thread.stack_size != 0,
@@ -1509,6 +1510,11 @@ impl Scheduler {
             tick,
             cpu_id,
             thread_id,
+            mpidr: if cpu_id == crate::kernel_lowlevel::smp::current_cpu_id() as usize {
+                crate::kernel_lowlevel::cpu_local::mpidr()
+            } else {
+                crate::kernel_lowlevel::smp::cpu_mpidr(cpu_id)
+            },
         };
         self.trace_next = (self.trace_next + 1) % SCHED_TRACE_CAPACITY;
         if self.trace_len < SCHED_TRACE_CAPACITY {
@@ -1646,22 +1652,22 @@ impl Scheduler {
             };
             let last = self.trace_entries[last_idx];
             let min_tick_delta = self
-                .thread_time_slice_ticks(self.current_thread)
+                .thread_time_slice_ticks(self.current_on(cpu_id))
                 .unwrap_or(self.time_slice_ticks)
                 .max(1) as u64;
             if last.cpu_id == cpu_id
-                && last.thread_id == self.current_thread.0
+                && last.thread_id == self.current_on(cpu_id).0
                 && self.tick_count.saturating_sub(last.tick) < min_tick_delta
             {
                 return;
             }
         }
 
-        self.push_trace_entry(cpu_id, self.current_thread.0);
+        self.push_trace_entry(cpu_id, self.current_on(cpu_id).0);
     }
 
     pub fn record_trace_switch(&mut self, cpu_id: usize) {
-        self.push_trace_entry(cpu_id, self.current_thread.0);
+        self.push_trace_entry(cpu_id, self.current_on(cpu_id).0);
     }
 
     pub fn trace_len(&self) -> usize {
@@ -1704,9 +1710,21 @@ impl Scheduler {
         self.active_threads
     }
 
-    /// Get the current thread ID
+    /// Get the current thread ID for this physical CPU.
     pub fn current(&self) -> ThreadId {
-        self.current_thread
+        ThreadId(crate::kernel_lowlevel::cpu_local::current_thread_id())
+    }
+
+    fn current_on(&self, cpu_id: usize) -> ThreadId {
+        ThreadId(crate::kernel_lowlevel::cpu_local::current_thread_id_on(cpu_id))
+    }
+
+    fn set_current(&mut self, id: ThreadId) {
+        crate::kernel_lowlevel::cpu_local::set_current_thread_id(id.0);
+    }
+
+    fn set_current_on(&mut self, cpu_id: usize, id: ThreadId) {
+        crate::kernel_lowlevel::cpu_local::set_current_thread_id_on(cpu_id, id.0);
     }
 
     /// Reconcile the current-thread marker with a trap frame that interrupted
@@ -1718,7 +1736,7 @@ impl Scheduler {
         if self.threads[id.0].state != ThreadState::Running {
             return false;
         }
-        self.current_thread = id;
+        self.set_current(id);
         true
     }
 
@@ -1881,7 +1899,7 @@ impl Scheduler {
     }
 
     fn highest_ready_priority(&self, cpu_id: Option<usize>) -> Option<u8> {
-        let current = self.current_thread.0;
+        let current = self.current().0;
         let current_ready = current < MAX_THREADS
             && self.ready_threads[current / 64] & (1u64 << (current % 64)) != 0;
         for priority in (0..256).rev() {
@@ -1914,19 +1932,19 @@ impl Scheduler {
     }
 
     fn ready_higher_priority_exists(&self, cpu_id: Option<usize>) -> bool {
-        if self.current_thread.0 == ThreadId::IDLE.0 {
+        if self.current().0 == ThreadId::IDLE.0 {
             return false;
         }
         let Some(best_ready_priority) = self.highest_ready_priority(cpu_id) else {
             return false;
         };
-        let current_priority = self.schedule_info[self.current_thread.0].priority;
+        let current_priority = self.schedule_info[self.current().0].priority;
         smros_sched_priority_should_preempt_body!(current_priority, true, best_ready_priority)
     }
 
     fn pick_round_robin(&mut self, cpu_id: Option<usize>) -> Option<usize> {
         let start = self.next_thread;
-        let current = self.current_thread.0;
+        let current = self.current().0;
         let scan_limit = self.thread_scan_limit();
         let mut selected = None;
         let best_priority = self.highest_ready_priority(cpu_id)?;
@@ -1947,7 +1965,7 @@ impl Scheduler {
     fn pick_edf(&mut self, cpu_id: Option<usize>) -> Option<usize> {
         let start = self.next_thread;
         let mut attempts = 0;
-        let current = self.current_thread.0;
+        let current = self.current().0;
         let mut best: Option<usize> = None;
         let mut best_deadline = u64::MAX;
         let best_priority = self.highest_ready_priority(cpu_id)?;
@@ -1981,7 +1999,7 @@ impl Scheduler {
 
         let start = self.next_thread;
         let mut attempts = 0;
-        let current = self.current_thread.0;
+        let current = self.current().0;
         let mut best: Option<usize> = None;
         let mut best_credit = i32::MIN;
         let scan_limit = self.thread_scan_limit();
@@ -2009,7 +2027,7 @@ impl Scheduler {
     fn pick_fair(&mut self, cpu_id: Option<usize>) -> Option<usize> {
         let start = self.next_thread;
         let mut attempts = 0;
-        let current = self.current_thread.0;
+        let current = self.current().0;
         let mut best: Option<usize> = None;
         let mut best_ticks = 0u32;
         let mut best_weight = 1u32;
@@ -2045,7 +2063,7 @@ impl Scheduler {
     }
 
     fn any_ready_credit(&self, cpu_id: Option<usize>, priority: u8) -> bool {
-        let current = self.current_thread.0;
+        let current = self.current().0;
         for idx in 1..self.thread_scan_limit() {
             if self.candidate_can_run(idx, current, cpu_id)
                 && self.schedule_info[idx].priority == priority
@@ -2140,13 +2158,14 @@ impl Scheduler {
 
     /// Handle timer tick (called from interrupt handler)
     pub fn on_timer_tick(&mut self) {
+        let _guard = SCHED_LOCK.lock_global();
         let elapsed = ELAPSED_TIMER_TICKS.swap(1, Ordering::AcqRel).max(1);
         let current_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
         self.reap_deferred_thread_for_cpu(current_cpu);
         self.tick_count = self.tick_count.saturating_add(elapsed);
 
         // Decrement current thread's time slice by every missed period.
-        let current = self.current_thread;
+        let current = self.current();
         let policy = self.policy;
         let tick_count = self.tick_count;
         let mut advance_deadline = false;
@@ -2192,9 +2211,20 @@ impl Scheduler {
         }
     }
 
+    /// Charge this CPU's current thread only. Secondaries must not bump the
+    /// global tick or run the CPU0 expiry scan.
+    pub fn on_local_timeslice(&mut self) {
+        let _guard = SCHED_LOCK.lock_global();
+        let current = self.current();
+        if let Some(tcb) = self.get_thread_mut(current) {
+            tcb.time_slice = smros_sched_time_slice_after_elapsed_body!(tcb.time_slice, 1u64);
+            tcb.total_ticks = tcb.total_ticks.saturating_add(1);
+        }
+    }
+
     /// Check if preemption is needed
     pub fn should_preempt(&self) -> bool {
-        if let Some(tcb) = self.get_thread(self.current_thread) {
+        if let Some(tcb) = self.get_thread(self.current()) {
             if self.active_threads <= 1 {
                 return false;
             }
@@ -2202,12 +2232,12 @@ impl Scheduler {
                 return true;
             }
             if tcb.time_slice == 0
-                && self.schedule_info[self.current_thread.0].priority
+                && self.schedule_info[self.current().0].priority
                     > self.highest_ready_priority(tcb.current_cpu).unwrap_or(0)
             {
                 return false;
             }
-            let info = self.schedule_info[self.current_thread.0];
+            let info = self.schedule_info[self.current().0];
             smros_sched_should_preempt_body!(
                 self.policy,
                 SchedulePolicy::RoundRobin,
@@ -2236,17 +2266,17 @@ impl Scheduler {
     }
 
     fn charge_current_runtime(&mut self, units: u32) {
-        if self.current_thread.0 == ThreadId::IDLE.0 {
+        if self.current().0 == ThreadId::IDLE.0 {
             return;
         }
-        if let Some(tcb) = self.get_thread_mut(self.current_thread) {
+        if let Some(tcb) = self.get_thread_mut(self.current()) {
             tcb.total_ticks = tcb.total_ticks.saturating_add(units);
         }
     }
 
     /// Block the current thread
     pub fn block_current(&mut self) {
-        let current = self.current_thread;
+        let current = self.current();
         if let Some(tcb) = self.get_thread_mut(current) {
             tcb.state = ThreadState::Blocked;
             tcb.time_slice = 0;
@@ -2256,7 +2286,7 @@ impl Scheduler {
 
     /// Terminate the current thread
     pub fn terminate_current(&mut self) {
-        let _ = self.terminate_thread(self.current_thread);
+        let _ = self.terminate_thread(self.current());
     }
 
     /// Mark the current thread terminated without freeing its stack.
@@ -2264,7 +2294,7 @@ impl Scheduler {
     /// This is used by EL0 launcher return paths that are still executing on
     /// the launcher stack while selecting the next runnable thread.
     pub fn finish_current_without_stack_free(&mut self) {
-        let _ = self.terminate_thread(self.current_thread);
+        let _ = self.terminate_thread(self.current());
     }
 
     /// Get tick count
@@ -2279,7 +2309,7 @@ impl Scheduler {
         print_number(serial, self.active_threads as u32);
         serial.write_str("\n");
         serial.write_str("Current thread: ");
-        print_number(serial, self.current_thread.0 as u32);
+        print_number(serial, self.current().0 as u32);
         serial.write_str("\n");
         serial.write_str("Tick count: ");
         print_number(serial, self.tick_count as u32);
@@ -2342,124 +2372,58 @@ extern "C" fn idle_thread_entry() -> ! {
 
 /// Perform a context switch to the next thread
 pub fn schedule() {
-    let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
-    let s = scheduler();
-    let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
-    let cpu_id = current_logical_cpu(s);
-    s.reap_deferred_thread_for_cpu(executing_cpu);
-
-    // Find next thread to run
-    if let Some(next_id) = s.schedule_next_for_cpu(cpu_id) {
-        let current_id = s.current_thread;
-        if next_id == current_id {
-            // No need to switch
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return;
-        }
-
-        if !s.defer_terminated_thread_before_switch(executing_cpu, current_id) {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return;
-        }
-
-        // Update states - get raw pointers first to avoid borrow issues
-        let current_tcb_ptr = s.get_thread_mut(current_id).unwrap() as *mut ThreadControlBlock;
-        let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
-        let next_time_slice = s
-            .thread_time_slice_ticks(next_id)
-            .unwrap_or(s.time_slice_ticks);
-
-        // Update states through raw pointers
-        unsafe {
-            if (*current_tcb_ptr).state == ThreadState::Running {
-                (*current_tcb_ptr).state = ThreadState::Ready;
-                s.set_ready_bit(current_id.0, true);
-            }
-            (*next_tcb_ptr).state = ThreadState::Running;
-            s.set_ready_bit(next_id.0, false);
-            (*next_tcb_ptr).time_slice = next_time_slice;
-            (*next_tcb_ptr).current_cpu = Some(cpu_id);
-        }
-
-        s.current_thread = next_id;
-        s.record_trace_switch(cpu_id);
-
-        #[cfg(target_arch = "riscv64")]
-        crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
-
-        #[cfg(target_arch = "riscv64")]
-        crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
-
-        // Perform context switch
-        // SAFETY: These pointers are valid TCB references
-        unsafe {
-            thread::switch_context(current_tcb_ptr, next_tcb_ptr);
-        }
-        // Now on the destination stack. Reap the thread we just left before
-        // this thread runs more process code, so its page tables are released
-        // before a new process can be forked.
-        s.reap_deferred_thread_for_cpu(executing_cpu);
-    }
-    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+    schedule_on_cpu(current_logical_cpu());
 }
 
-fn current_logical_cpu(s: &Scheduler) -> usize {
-    let current_cpu = s
-        .get_thread(s.current_thread)
-        .and_then(|thread| thread.current_cpu)
-        .unwrap_or_else(|| crate::kernel_lowlevel::smp::current_cpu_id() as usize);
-    let online_cpus = core::cmp::max(crate::kernel_lowlevel::smp::online_cpu_count() as usize, 1);
-    let max_cpu = core::cmp::min(online_cpus, MAX_CPUS).saturating_sub(1);
-    core::cmp::min(current_cpu, max_cpu)
+/// Physical CPU id of the core executing this call.
+fn current_logical_cpu() -> usize {
+    let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    core::cmp::min(cpu, MAX_CPUS.saturating_sub(1))
 }
 
 /// Start the first user thread (called from kernel_main)
 /// This function never returns - it jumps to the first thread
 pub fn start_first_thread() -> ! {
     let s = scheduler();
-
-    // Find first ready thread
-    let mut found_thread: Option<usize> = None;
-    for i in 1..MAX_THREADS {
-        if s.threads[i].state == ThreadState::Ready {
-            found_thread = Some(i);
-            break;
+    let next = {
+        let _guard = SCHED_LOCK.lock_global();
+        let mut found_thread: Option<usize> = None;
+        for i in 1..MAX_THREADS {
+            if s.threads[i].state == ThreadState::Ready {
+                found_thread = Some(i);
+                break;
+            }
         }
-    }
+        found_thread.map(|i| {
+            let next_id = ThreadId(i);
+            let current_id = s.current();
+            let current_tcb_ptr =
+                s.get_thread_mut(current_id).unwrap() as *mut ThreadControlBlock;
+            let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
+            let next_time_slice = s
+                .thread_time_slice_ticks(next_id)
+                .unwrap_or(s.time_slice_ticks);
+            unsafe {
+                (*current_tcb_ptr).state = ThreadState::Ready;
+                s.set_ready_bit(current_id.0, true);
+                (*next_tcb_ptr).state = ThreadState::Running;
+                s.set_ready_bit(next_id.0, false);
+                (*next_tcb_ptr).time_slice = next_time_slice;
+                (*next_tcb_ptr).current_cpu = Some(0);
+            }
+            s.set_current_on(0, next_id);
+            s.record_trace_switch(0);
+            next_tcb_ptr
+        })
+    };
 
-    if let Some(i) = found_thread {
-        let next_id = ThreadId(i);
-
-        // Update states - get raw pointers first
-        let current_id = s.current_thread;
-        let current_tcb_ptr = s.get_thread_mut(current_id).unwrap() as *mut ThreadControlBlock;
-        let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
-
-        let next_time_slice = s
-            .thread_time_slice_ticks(next_id)
-            .unwrap_or(s.time_slice_ticks);
-
-        // Update states through raw pointers
-        unsafe {
-            (*current_tcb_ptr).state = ThreadState::Ready;
-            s.set_ready_bit(current_id.0, true);
-            (*next_tcb_ptr).state = ThreadState::Running;
-            s.set_ready_bit(next_id.0, false);
-            (*next_tcb_ptr).time_slice = next_time_slice;
-            (*next_tcb_ptr).current_cpu = Some(0);
-        }
-
-        s.current_thread = next_id;
-        s.record_trace_switch(0);
+    if let Some(next_tcb_ptr) = next {
+        #[cfg(target_arch = "riscv64")]
+        crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(s.current().0);
 
         #[cfg(target_arch = "riscv64")]
-        crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
+        crate::syscall::linux_process::switch_riscv_process_address_space(s.current().0);
 
-        #[cfg(target_arch = "riscv64")]
-        crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
-
-        // Jump to the first thread (don't save current context)
-        // SAFETY: This is safe - we're jumping to a valid thread entry point
         unsafe {
             thread::start_context(next_tcb_ptr);
         }
@@ -2536,9 +2500,9 @@ pub fn yield_now() {
     // Reset time slice to force preemption
     let s = scheduler();
     s.charge_current_runtime(1);
-    let current = s.current_thread;
+    let current = s.current();
     if current.0 != ThreadId::IDLE.0 {
-        let cpu_id = current_logical_cpu(s);
+        let cpu_id = current_logical_cpu();
         s.rebuild_ready_index();
         if s.highest_ready_priority(Some(cpu_id)).is_none() {
             if let Some(tcb) = s.get_thread_mut(current) {
@@ -2575,10 +2539,10 @@ pub fn yield_now() {
     s.next_thread = current.0.saturating_add(1);
     schedule();
     let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current_thread) {
+    if let Some(tcb) = s.get_thread_mut(s.current()) {
         if tcb.state == ThreadState::Ready {
             tcb.state = ThreadState::Running;
-            s.set_ready_bit(s.current_thread.0, false);
+            s.set_ready_bit(s.current().0, false);
         }
     }
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
@@ -2594,7 +2558,7 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
     let s = scheduler();
     s.charge_current_runtime(1);
-    let current = s.current_thread;
+    let current = s.current();
     if current.0 != ThreadId::IDLE.0 {
         s.rebuild_ready_index();
         if s.highest_ready_priority(Some(cpu_id)).is_none() {
@@ -2621,10 +2585,10 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
     s.next_thread = current.0.saturating_add(1);
     schedule_on_cpu(cpu_id);
     let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current_thread) {
+    if let Some(tcb) = s.get_thread_mut(s.current()) {
         if tcb.state == ThreadState::Ready {
             tcb.state = ThreadState::Running;
-            s.set_ready_bit(s.current_thread.0, false);
+            s.set_ready_bit(s.current().0, false);
         }
     }
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
@@ -2635,61 +2599,83 @@ pub fn schedule_on_cpu(cpu_id: usize) {
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
     let s = scheduler();
     let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
-    s.reap_deferred_thread_for_cpu(executing_cpu);
-
-    // Find next thread to run for this CPU
-    if let Some(next_id) = s.schedule_next_for_cpu(cpu_id) {
-        let current_id = s.current_thread;
-        if next_id == current_id {
-            // No need to switch
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return;
-        }
-
-        if !s.defer_terminated_thread_before_switch(executing_cpu, current_id) {
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            return;
-        }
-
-        // Update states - get raw pointers first to avoid borrow issues
-        let current_tcb_ptr = s.get_thread_mut(current_id).unwrap() as *mut ThreadControlBlock;
-        let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
-
-        let next_time_slice = s
-            .thread_time_slice_ticks(next_id)
-            .unwrap_or(s.time_slice_ticks);
-
-        // Update states through raw pointers
-        unsafe {
-            if (*current_tcb_ptr).state == ThreadState::Running {
-                (*current_tcb_ptr).state = ThreadState::Ready;
-                s.set_ready_bit(current_id.0, true);
-            }
-            (*next_tcb_ptr).state = ThreadState::Running;
-            s.set_ready_bit(next_id.0, false);
-            (*next_tcb_ptr).time_slice = next_time_slice;
-            // Mark which logical CPU this thread is running on
-            (*next_tcb_ptr).current_cpu = Some(cpu_id);
-        }
-
-        s.current_thread = next_id;
-        s.record_trace_switch(cpu_id);
-
-        #[cfg(target_arch = "riscv64")]
-        crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
-
-        #[cfg(target_arch = "riscv64")]
-        crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
-
-        // Perform context switch
-        // SAFETY: These pointers are valid TCB references
-        unsafe {
-            thread::switch_context(current_tcb_ptr, next_tcb_ptr);
-        }
-        // Now on the destination stack. Reap the thread we just left before
-        // this thread runs more process code, so its page tables are released
-        // before a new process can be forked.
+    enum Switch {
+        Context(*mut ThreadControlBlock, *mut ThreadControlBlock, ThreadId),
+        Start(*mut ThreadControlBlock, ThreadId),
+    }
+    let switch = {
+        let _guard = SCHED_LOCK.lock_global();
         s.reap_deferred_thread_for_cpu(executing_cpu);
+        s.schedule_next_for_cpu(cpu_id).and_then(|next_id| {
+            let current_id = s.current_on(cpu_id);
+            if next_id == current_id {
+                return None;
+            }
+            if current_id.0 < MAX_THREADS
+                && !s.defer_terminated_thread_before_switch(executing_cpu, current_id)
+            {
+                return None;
+            }
+            let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
+            let next_time_slice = s
+                .thread_time_slice_ticks(next_id)
+                .unwrap_or(s.time_slice_ticks);
+            unsafe {
+                (*next_tcb_ptr).state = ThreadState::Running;
+                s.set_ready_bit(next_id.0, false);
+                (*next_tcb_ptr).time_slice = next_time_slice;
+                (*next_tcb_ptr).current_cpu = Some(cpu_id);
+            }
+            let owns_current = current_id.0 < MAX_THREADS
+                && (current_id.0 != ThreadId::IDLE.0 || cpu_id == 0);
+            let current_tcb_ptr = if owns_current {
+                let was_running = s
+                    .get_thread(current_id)
+                    .is_some_and(|tcb| tcb.state == ThreadState::Running);
+                if was_running {
+                    if let Some(tcb) = s.get_thread_mut(current_id) {
+                        tcb.state = ThreadState::Ready;
+                    }
+                    s.set_ready_bit(current_id.0, true);
+                }
+                s.get_thread_mut(current_id)
+                    .map(|tcb| tcb as *mut ThreadControlBlock)
+            } else {
+                None
+            };
+            s.set_current_on(cpu_id, next_id);
+            s.record_trace_switch(cpu_id);
+            Some(match current_tcb_ptr {
+                Some(current) => Switch::Context(current, next_tcb_ptr, next_id),
+                None => Switch::Start(next_tcb_ptr, next_id),
+            })
+        })
+    };
+
+    match switch {
+        Some(Switch::Context(current_tcb_ptr, next_tcb_ptr, next_id)) => {
+            let _ = next_id;
+            #[cfg(target_arch = "riscv64")]
+            crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
+            #[cfg(target_arch = "riscv64")]
+            crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
+            unsafe {
+                thread::switch_context(current_tcb_ptr, next_tcb_ptr);
+            }
+            let _guard = SCHED_LOCK.lock_global();
+            s.reap_deferred_thread_for_cpu(executing_cpu);
+        }
+        Some(Switch::Start(next_tcb_ptr, next_id)) => {
+            let _ = next_id;
+            #[cfg(target_arch = "riscv64")]
+            crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
+            #[cfg(target_arch = "riscv64")]
+            crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
+            unsafe {
+                thread::start_context(next_tcb_ptr);
+            }
+        }
+        None => {}
     }
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
@@ -2697,63 +2683,61 @@ pub fn schedule_on_cpu(cpu_id: usize) {
 /// Start the first user thread on a specific CPU (called from secondary CPU entry)
 /// This function never returns - it jumps to the first thread for this CPU
 pub fn start_first_thread_for_cpu(cpu_id: usize) -> ! {
-    let s = scheduler();
-
-    // Mark CPU as fully online before trying to start threads
     crate::kernel_lowlevel::smp::mark_cpu_online();
-
-    // Find first ready thread bound to this CPU or unbound
-    let mut found_thread: Option<usize> = None;
-    for i in 1..MAX_THREADS {
-        if s.threads[i].state == ThreadState::Ready {
-            // Check if thread is bound to this CPU or unbound
-            let thread_cpu = s.threads[i].cpu_affinity;
-            if thread_cpu.is_none() || thread_cpu == Some(cpu_id) {
-                found_thread = Some(i);
-                break;
+    let s = scheduler();
+    let next = {
+        let _guard = SCHED_LOCK.lock_global();
+        if s.current_on(cpu_id).0 == ThreadId::INVALID.0 {
+            s.set_current_on(cpu_id, ThreadId::IDLE);
+        }
+        let mut found_thread = None;
+        for i in 1..MAX_THREADS {
+            if s.threads[i].state == ThreadState::Ready {
+                let thread_cpu = s.threads[i].cpu_affinity;
+                if thread_cpu.is_none() || thread_cpu == Some(cpu_id) {
+                    found_thread = Some(i);
+                    break;
+                }
             }
         }
-    }
+        found_thread.map(|i| {
+            let next_id = ThreadId(i);
+            let current_id = s.current_on(cpu_id);
+            let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
+            let next_time_slice = s
+                .thread_time_slice_ticks(next_id)
+                .unwrap_or(s.time_slice_ticks);
+            if current_id.0 != ThreadId::IDLE.0 && current_id.0 != ThreadId::INVALID.0 {
+                if let Some(current) = s.get_thread_mut(current_id) {
+                    current.state = ThreadState::Ready;
+                }
+                s.set_ready_bit(current_id.0, true);
+            }
+            unsafe {
+                (*next_tcb_ptr).state = ThreadState::Running;
+                s.set_ready_bit(next_id.0, false);
+                (*next_tcb_ptr).time_slice = next_time_slice;
+                (*next_tcb_ptr).current_cpu = Some(cpu_id);
+            }
+            s.set_current_on(cpu_id, next_id);
+            s.record_trace_switch(cpu_id);
+            (next_tcb_ptr, next_id)
+        })
+    };
 
-    if let Some(i) = found_thread {
-        let next_id = ThreadId(i);
-
-        // Update states - get raw pointers first
-        let current_id = s.current_thread;
-        let current_tcb_ptr = s.get_thread_mut(current_id).unwrap() as *mut ThreadControlBlock;
-        let next_tcb_ptr = s.get_thread_mut(next_id).unwrap() as *mut ThreadControlBlock;
-
-        let next_time_slice = s
-            .thread_time_slice_ticks(next_id)
-            .unwrap_or(s.time_slice_ticks);
-
-        // Update states through raw pointers
-        unsafe {
-            (*current_tcb_ptr).state = ThreadState::Ready;
-            s.set_ready_bit(current_id.0, true);
-            (*next_tcb_ptr).state = ThreadState::Running;
-            s.set_ready_bit(next_id.0, false);
-            (*next_tcb_ptr).time_slice = next_time_slice;
-            (*next_tcb_ptr).current_cpu = Some(cpu_id);
-        }
-
-        s.current_thread = next_id;
-        s.record_trace_switch(cpu_id);
-
+    if let Some((next_tcb_ptr, next_id)) = next {
+        let _ = next_id;
         #[cfg(target_arch = "riscv64")]
         crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
 
         #[cfg(target_arch = "riscv64")]
         crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
 
-        // Jump to the first thread (don't save current context)
-        // SAFETY: This is safe - we're jumping to a valid thread entry point
         unsafe {
             thread::start_context(next_tcb_ptr);
         }
     }
 
-    // No ready thread found for this CPU, enter idle loop
     loop {
         thread::wait_for_interrupt();
     }
@@ -2762,9 +2746,9 @@ pub fn start_first_thread_for_cpu(cpu_id: usize) -> ! {
 /// Sleep for a number of ticks
 pub fn sleep_ticks(_ticks: u32) {
     let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current_thread) {
+    if let Some(tcb) = s.get_thread_mut(s.current()) {
         tcb.state = ThreadState::Blocked;
-        s.set_ready_bit(s.current_thread.0, false);
+        s.set_ready_bit(s.current().0, false);
     }
     schedule();
 }

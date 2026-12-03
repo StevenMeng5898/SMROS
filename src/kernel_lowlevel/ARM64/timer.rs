@@ -23,16 +23,18 @@ static TIMER_FREQUENCY: AtomicU64 = AtomicU64::new(0);
 
 /// Timer tick period in timer counts (for 10ms tick)
 static TICK_PERIOD: AtomicU64 = AtomicU64::new(0);
-/// The next periodic compare value. Precision sleepers may program an earlier
-/// compare, but they must never postpone this scheduler tick.
-static NEXT_PERIODIC_COMPARE: AtomicU64 = AtomicU64::new(0);
-/// The earliest outstanding precision compare. Periodic IRQs preserve this
-/// deadline until the precision waiter has actually expired.
-static PRECISION_COMPARE: AtomicU64 = AtomicU64::new(0);
-/// The compare value currently programmed in CNTP_CVAL_EL0. Keeping this
-/// separately from the periodic deadline prevents a later precision waiter
-/// from postponing an earlier one already armed in the hardware timer.
-static PROGRAMMED_COMPARE: AtomicU64 = AtomicU64::new(0);
+
+fn local_next_periodic() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::next_periodic_compare()
+}
+
+fn local_precision() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::precision_compare()
+}
+
+fn local_programmed() -> &'static AtomicU64 {
+    crate::kernel_lowlevel::cpu_local::programmed_compare()
+}
 
 /// Read the Counter-timer Frequency Register
 fn read_cntfrq_el0() -> u64 {
@@ -146,8 +148,8 @@ pub fn init() {
     // Set the timer to fire after TICK_PERIOD counts
     let current_count = read_cntpct_el0();
     let compare_value = lowlevel_logic::timer_compare(current_count, tick_period);
-    NEXT_PERIODIC_COMPARE.store(compare_value, Ordering::Release);
-    PROGRAMMED_COMPARE.store(compare_value, Ordering::Release);
+    local_next_periodic().store(compare_value, Ordering::Release);
+    local_programmed().store(compare_value, Ordering::Release);
     write_cntp_cval_el0(compare_value);
 
     // Enable timer with interrupt unmasked
@@ -191,17 +193,17 @@ pub fn arm_next_tick() {
     let period = TICK_PERIOD.load(Ordering::Relaxed);
     let current_count = read_cntpct_el0();
     let periodic_compare = lowlevel_logic::timer_compare(current_count, period);
-    NEXT_PERIODIC_COMPARE.store(periodic_compare, Ordering::Release);
-    let precision_compare = PRECISION_COMPARE.load(Ordering::Acquire);
+    local_next_periodic().store(periodic_compare, Ordering::Release);
+    let precision_compare = local_precision().load(Ordering::Acquire);
     let precision_compare = if precision_compare > current_count {
         precision_compare
     } else {
-        PRECISION_COMPARE.store(0, Ordering::Release);
+        local_precision().store(0, Ordering::Release);
         0
     };
     let compare_value =
         lowlevel_logic::timer_program_compare(periodic_compare, precision_compare, 0);
-    PROGRAMMED_COMPARE.store(compare_value, Ordering::Release);
+    local_programmed().store(compare_value, Ordering::Release);
     write_cntp_cval_el0(compare_value);
     ensure_hardware_compare_can_wake();
 }
@@ -229,16 +231,16 @@ pub fn arm_at_nanoseconds(deadline: u64) {
     let target_count = target_count
         .min(u64::MAX as u128)
         .max((current_count as u128).saturating_add(1)) as u64;
-    let existing_precision = PRECISION_COMPARE.load(Ordering::Acquire);
+    let existing_precision = local_precision().load(Ordering::Acquire);
     let precision_compare = if existing_precision > current_count {
         existing_precision.min(target_count)
     } else {
         target_count
     };
-    PRECISION_COMPARE.store(precision_compare, Ordering::Release);
+    local_precision().store(precision_compare, Ordering::Release);
     let periodic_compare =
-        live_compare(NEXT_PERIODIC_COMPARE.load(Ordering::Acquire), current_count);
-    let armed_compare = PROGRAMMED_COMPARE.load(Ordering::Acquire);
+        live_compare(local_next_periodic().load(Ordering::Acquire), current_count);
+    let armed_compare = local_programmed().load(Ordering::Acquire);
     let programmed_compare = lowlevel_logic::timer_program_compare(
         periodic_compare,
         live_compare(armed_compare, current_count),
@@ -246,7 +248,7 @@ pub fn arm_at_nanoseconds(deadline: u64) {
     );
     if programmed_compare != armed_compare || programmed_compare <= current_count {
         write_cntp_cval_el0(programmed_compare);
-        PROGRAMMED_COMPARE.store(programmed_compare, Ordering::Release);
+        local_programmed().store(programmed_compare, Ordering::Release);
     }
     // The cache can claim a future compare while the register itself is still
     // in the past (a skipped write, or CNTPCT advancing past the value we just
@@ -275,7 +277,7 @@ pub fn arm_periodic_from_now() {
     write_cntp_tval_el0(period);
     let now = read_cntpct_el0();
     let mut hardware = read_cntp_cval_el0();
-    let precision = PRECISION_COMPARE.load(Ordering::Acquire);
+    let precision = local_precision().load(Ordering::Acquire);
     if precision > now && (hardware <= now || precision < hardware) {
         write_cntp_cval_el0(precision);
         hardware = precision;
@@ -284,14 +286,14 @@ pub fn arm_periodic_from_now() {
         write_cntp_tval_el0(period);
         hardware = read_cntp_cval_el0();
     }
-    NEXT_PERIODIC_COMPARE.store(hardware, Ordering::Release);
-    PROGRAMMED_COMPARE.store(hardware, Ordering::Release);
+    local_next_periodic().store(hardware, Ordering::Release);
+    local_programmed().store(hardware, Ordering::Release);
 }
 
 /// Make sure the next WFI has a timer edge to wake on.
 ///
 /// AArch64 TCG/GICv3 will not re-raise the physical timer from a compare that
-/// is already <= CNTPCT. Callers that trust `PROGRAMMED_COMPARE` can skip the
+/// is already <= CNTPCT. Callers that trust this CPU's programmed compare can skip the
 /// MSR and then sleep forever. This reads the register itself.
 pub fn ensure_hardware_compare_can_wake() {
     let now = read_cntpct_el0();
@@ -299,26 +301,26 @@ pub fn ensure_hardware_compare_can_wake() {
     if !lowlevel_logic::timer_compare_needs_rearm(hardware, now) {
         return;
     }
-    let precision = PRECISION_COMPARE.load(Ordering::Acquire);
+    let precision = local_precision().load(Ordering::Acquire);
     // A stale compare does not raise another GICv3 edge. If a precision
     // deadline is still ahead, program that instead of jumping a full
     // scheduler tick past it. If it is already due, fire on the next count
     // so the sleeper is not postponed by 10 ms.
     if precision > now {
-        PROGRAMMED_COMPARE.store(precision, Ordering::Release);
+        local_programmed().store(precision, Ordering::Release);
         write_cntp_cval_el0(precision);
         return;
     }
     if precision != 0 {
         let next = now.saturating_add(1);
-        PROGRAMMED_COMPARE.store(next, Ordering::Release);
+        local_programmed().store(next, Ordering::Release);
         write_cntp_cval_el0(next);
         return;
     }
     let period = TICK_PERIOD.load(Ordering::Relaxed);
     let next = lowlevel_logic::timer_rearm_compare(now, period);
-    NEXT_PERIODIC_COMPARE.store(next, Ordering::Release);
-    PROGRAMMED_COMPARE.store(next, Ordering::Release);
+    local_next_periodic().store(next, Ordering::Release);
+    local_programmed().store(next, Ordering::Release);
     write_cntp_cval_el0(next);
 }
 

@@ -77,6 +77,13 @@ pub fn is_boot_cpu() -> bool {
     true
 }
 
+pub fn cpu_mpidr(cpu_id: usize) -> u64 {
+    if cpu_id >= MAX_CPUS {
+        return 0;
+    }
+    unsafe { (*per_cpu()).cpu_info[cpu_id].mpidr }
+}
+
 pub fn boot_secondary_cpu(cpu_id: u32, _stack_ptr: u64) -> Result<(), &'static str> {
     if !lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
         return Err("Invalid CPU ID");
@@ -119,6 +126,7 @@ pub fn init() {
     per_cpu.cpu_info[0].cpu_id = 0;
     per_cpu.cpu_info[0].state = CpuState::Online;
     per_cpu.cpu_info[0].mpidr = 0;
+    crate::kernel_lowlevel::cpu_local::install(0, 0);
 }
 
 pub fn boot_all_cpus() {
@@ -192,5 +200,7 @@ pub fn print_number(serial: &mut Serial, mut num: u32) {
 
 #[no_mangle]
 pub extern "C" fn secondary_cpu_entry() -> ! {
-    crate::kernel_objects::scheduler::start_first_thread_for_cpu(current_cpu_id() as usize);
+    let cpu_id = current_cpu_id();
+    crate::kernel_lowlevel::cpu_local::install(cpu_id, cpu_id as u64);
+    crate::kernel_objects::scheduler::start_first_thread_for_cpu(cpu_id as usize);
 }

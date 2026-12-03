@@ -146,6 +146,14 @@ pub fn is_boot_cpu() -> bool {
     current_cpu_id() == 0
 }
 
+/// MPIDR recorded for `cpu_id`, or 0 if the slot is unused.
+pub fn cpu_mpidr(cpu_id: usize) -> u64 {
+    if cpu_id >= MAX_CPUS {
+        return 0;
+    }
+    unsafe { (*per_cpu()).cpu_info[cpu_id].mpidr }
+}
+
 /// PSCI CPU_ON call to boot a secondary CPU
 ///
 /// # Arguments
@@ -381,6 +389,7 @@ pub fn init() {
     per_cpu.cpu_info[0].cpu_id = 0;
     per_cpu.cpu_info[0].state = CpuState::Online;
     per_cpu.cpu_info[0].mpidr = read_mpidr();
+    crate::kernel_lowlevel::cpu_local::install(0, per_cpu.cpu_info[0].mpidr);
 
     serial.write_str("[SMP] Boot CPU (CPU0) MPIDR: 0x");
     serial.write_hex(per_cpu.cpu_info[0].mpidr);
@@ -427,6 +436,7 @@ pub fn boot_all_cpus() {
         per_cpu.cpu_info[0].cpu_id = 0;
         per_cpu.cpu_info[0].state = CpuState::Online;
         per_cpu.cpu_info[0].mpidr = read_mpidr();
+        crate::kernel_lowlevel::cpu_local::install(0, per_cpu.cpu_info[0].mpidr);
         for i in 1..MAX_CPUS {
             per_cpu.cpu_info[i].cpu_id = i as u32;
             per_cpu.cpu_info[i].state = CpuState::Offline;
@@ -550,6 +560,7 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     serial.init();
 
     let cpu_id = current_cpu_id();
+    crate::kernel_lowlevel::cpu_local::install(cpu_id, read_mpidr());
 
     serial.write_str("[CPU");
     print_number(&mut serial, cpu_id);

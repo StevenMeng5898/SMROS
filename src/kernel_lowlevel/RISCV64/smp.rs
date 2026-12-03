@@ -91,6 +91,13 @@ pub fn is_boot_cpu() -> bool {
     current_cpu_id() == 0
 }
 
+pub fn cpu_mpidr(cpu_id: usize) -> u64 {
+    if cpu_id >= MAX_CPUS {
+        return 0;
+    }
+    unsafe { (*per_cpu()).cpu_info[cpu_id].mpidr }
+}
+
 pub fn boot_secondary_cpu(cpu_id: u32, stack_ptr: u64) -> Result<(), &'static str> {
     let _ = stack_ptr;
     if !lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
@@ -119,6 +126,7 @@ pub fn init() {
     per_cpu.cpu_info[0].cpu_id = current_cpu_id();
     per_cpu.cpu_info[0].state = CpuState::Online;
     per_cpu.cpu_info[0].mpidr = read_hartid() as u64;
+    crate::kernel_lowlevel::cpu_local::install(current_cpu_id(), per_cpu.cpu_info[0].mpidr);
 
     serial.write_str("[SMP] Boot hart: ");
     print_number(&mut serial, per_cpu.cpu_info[0].mpidr as u32);
@@ -206,8 +214,10 @@ pub fn print_number(serial: &mut Serial, mut num: u32) {
 
 #[no_mangle]
 pub extern "C" fn secondary_cpu_entry() -> ! {
+    let cpu_id = current_cpu_id();
+    crate::kernel_lowlevel::cpu_local::install(cpu_id, read_mpidr());
     mark_cpu_online();
-    crate::kernel_objects::scheduler::start_first_thread_for_cpu(current_cpu_id() as usize);
+    crate::kernel_objects::scheduler::start_first_thread_for_cpu(cpu_id as usize);
 }
 
 #[inline(always)]

@@ -2601,6 +2601,44 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn runtime_block_and_wake_are_pure_state_steps() {
+        assert_eq!(
+            linux_runtime_block_core(
+                true,
+                false,
+                LinuxTaskState::Blocked,
+                LinuxBlockReason::SignalWait,
+            ),
+            Some((LinuxTaskState::Blocked, LinuxBlockReason::SignalWait))
+        );
+        assert!(
+            linux_runtime_block_core(
+                false,
+                false,
+                LinuxTaskState::Blocked,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            linux_runtime_wake_core(
+                true,
+                LinuxTaskState::Runnable,
+                LinuxBlockReason::None,
+            ),
+            Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
+        );
+        assert!(
+            linux_runtime_wake_core(
+                false,
+                LinuxTaskState::Runnable,
+                LinuxBlockReason::None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn child_waiter_snapshot_includes_every_waiter_in_the_parent_tgid() {
         let mut tasks = LinuxTaskTable::<4>::new();
         tasks.register_root(7).unwrap();
@@ -9649,6 +9687,28 @@ mod scheduler_logic {
         assert_eq!(code, 0);
         assert!(!token);
         assert_eq!(state, HostThreadState::Blocked);
+    }
+
+    #[test]
+    fn signal_i1_and_i2_hold_on_the_token_handshake() {
+        let (_state, token, _code) = smros_sched_wake_step!(
+            HostThreadState::Running,
+            false,
+            HostThreadState::Ready,
+            false,
+            true,
+            true
+        );
+        let (state, next_token, code) =
+            smros_sched_block_step!(HostThreadState::Running, token, HostThreadState::Blocked, true);
+        assert_eq!(code, 2);
+        assert!(!next_token);
+        assert_eq!(state, HostThreadState::Running);
+        assert!(signal_i1_holds(true, true, true));
+        assert!(!signal_i1_holds(true, false, true));
+        assert!(signal_i2_holds(true, true, false, true, false));
+        assert!(!signal_i2_holds(true, false, false, false, false));
+        assert!(!signal_i2_holds(false, true, false, false, false));
     }
 
     #[test]

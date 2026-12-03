@@ -7,16 +7,6 @@ mod vmo_runtime_shared {
     include!("../../../src/kernel_objects/vmo_logic_shared.rs");
 }
 
-#[allow(dead_code, unused_macros)]
-mod scheduler_runtime_macro_checks {
-    include!("../../../src/kernel_objects/scheduler_logic_shared.rs");
-
-    fn exercise_block_and_wake_steps() {
-        let _ = smros_sched_block_step!(2u8, false, 3u8, true);
-        let _ = smros_sched_wake_step!(3u8, false, 1u8, true, false, true);
-    }
-}
-
 verus! {
 
 include!("../../../src/kernel_objects/object_logic_shared.rs");
@@ -3389,6 +3379,76 @@ fn verified_credit_after_elapsed(credit: i32, elapsed: u64) -> (out: i32)
         credit > 0 && elapsed < credit as u64 ==> out == credit - elapsed as i32,
 {
     smros_sched_credit_after_elapsed_body!(credit, elapsed)
+}
+
+fn verified_sched_block_step(
+    state: u8,
+    token: bool,
+    blocked: u8,
+    runnable: bool,
+) -> (out: (u8, bool, u8))
+    ensures
+        token ==> out == (state, false, 2u8),
+        !token && runnable ==> out == (blocked, false, 1u8),
+        !token && !runnable ==> out == (state, token, 0u8),
+{
+    smros_sched_block_step!(state, token, blocked, runnable)
+}
+
+fn verified_sched_wake_step(
+    state: u8,
+    token: bool,
+    ready: u8,
+    is_blocked: bool,
+    runnable: bool,
+    post_token: bool,
+) -> (out: (u8, bool, u8))
+    ensures
+        is_blocked ==> out == (ready, false, 1u8),
+        !is_blocked && runnable && post_token ==> out == (state, true, 2u8),
+        !is_blocked && !(runnable && post_token) ==> out == (state, token, 0u8),
+{
+    smros_sched_wake_step!(state, token, ready, is_blocked, runnable, post_token)
+}
+
+/// I1: after S3 then W1, a posted token is consumed as a race, not a sleep.
+fn verified_signal_i1_token_handshake(post_token: bool) -> (out: u8)
+    ensures
+        post_token ==> out == 2u8,
+        !post_token ==> out == 1u8,
+{
+    let (_state1, token1, _code1) = smros_sched_wake_step!(
+        THREAD_RUNNING,
+        false,
+        THREAD_READY,
+        false,
+        true,
+        post_token
+    );
+    let (_state2, _token2, code2) =
+        smros_sched_block_step!(THREAD_RUNNING, token1, THREAD_BLOCKED, true);
+    code2
+}
+
+fn verified_signal_i1_holds(sched_blocked: bool, token: bool, complete: bool) -> (out: bool)
+    ensures
+        out == !(sched_blocked && complete && !token),
+{
+    smros_signal_i1_holds_body!(sched_blocked, token, complete)
+}
+
+fn verified_signal_i2_holds(
+    sched_blocked: bool,
+    linux_blocked: bool,
+    token: bool,
+    wait_on: bool,
+    complete: bool,
+) -> (out: bool)
+    ensures
+        out == !((sched_blocked && !linux_blocked && !token && !complete && !wait_on)
+            || (linux_blocked && !wait_on && !complete)),
+{
+    smros_signal_i2_holds_body!(sched_blocked, linux_blocked, token, wait_on, complete)
 }
 
 } // verus!

@@ -128,6 +128,25 @@ pub fn print_system_info(serial: &mut crate::kernel_lowlevel::serial::Serial) {
     serial.write_str("\n");
 }
 
+/// Point `GS.base` at this CPU's `CpuLocal` block.
+pub fn bind_cpu_local(ptr: usize) {
+    let low = ptr as u32;
+    let high = (ptr as u64 >> 32) as u32;
+    unsafe {
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0101u32,
+            in("eax") low,
+            in("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+pub fn cpu_local_from_register() -> usize {
+    0
+}
+
 fn read_rflags() -> usize {
     let flags: usize;
     unsafe {

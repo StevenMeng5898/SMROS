@@ -46,11 +46,6 @@ mod linux_runtime_lock_for_verification {
     include!("../../../src/syscall/linux_runtime_lock_shared.rs");
 }
 
-#[allow(dead_code)]
-mod lock_order_runtime_shared {
-    include!("../../../src/syscall/lock_order_logic_shared.rs");
-}
-
 #[allow(dead_code, unused_macros)]
 mod syscall_bridge_pointer_smoke {
     include!("../../../src/syscall/syscall_bridge_shared.rs");
@@ -86,6 +81,7 @@ verus! {
 
 include!("../../../src/syscall/uaccess_logic_shared.rs");
 include!("../../../src/syscall/linux_riscv_syscall_context_logic_shared.rs");
+include!("../../../src/syscall/lock_order_logic_shared.rs");
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2759,6 +2755,51 @@ fn verified_linux_mmap_fd_access(
         out == (readable && (!prot_write || !map_shared || writable)),
 {
     smros_linux_mmap_fd_access_ok_body!(readable, writable, prot_write, map_shared)
+}
+
+fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
+    ensures
+        next == 0 ==> !out,
+        held & next != 0 ==> !out,
+{
+    smros_lock_order_allows_body!(held, next)
+}
+
+fn verified_lock_order_after_acquire(held: u8, next: u8) -> (out: (u8, bool))
+    ensures
+        out.0 == (held | next),
+{
+    smros_lock_order_after_acquire_body!(held, next)
+}
+
+fn verified_lock_order_after_release(held: u8, rank: u8) -> (out: u8)
+    ensures
+        out == (held & !rank),
+{
+    smros_lock_order_after_release_body!(held, rank)
+}
+
+fn verified_linux_runtime_block(
+    runnable: bool,
+    reason_none: bool,
+) -> (out: bool)
+    ensures
+        out == (runnable && !reason_none),
+{
+    match smros_linux_runtime_block_body!(runnable, reason_none, 1u8, 1u8) {
+        Some(_next) => true,
+        None => false,
+    }
+}
+
+fn verified_linux_runtime_wake(blocked: bool) -> (out: bool)
+    ensures
+        out == blocked,
+{
+    match smros_linux_runtime_wake_body!(blocked, 1u8, 0u8) {
+        Some(_next) => true,
+        None => false,
+    }
 }
 
 } // verus!

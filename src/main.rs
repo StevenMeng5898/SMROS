@@ -737,9 +737,13 @@ fn process_timer_work() -> bool {
                 crate::syscall::linux_futex::on_timer_tick(now, now);
                 crate::syscall::linux_mqueue::on_timer_tick(now);
             }
-            crate::kernel_objects::scheduler::scheduler().record_trace_sample(0);
+            crate::kernel_objects::scheduler::scheduler().record_trace_sample(
+                current_cpu_id() as usize,
+            );
             crate::user_level::services::posix_test::poll_timeout(now);
         }
+    } else {
+        crate::kernel_objects::scheduler::scheduler().on_local_timeslice();
     }
 
     precision_woke_task

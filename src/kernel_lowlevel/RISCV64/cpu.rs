@@ -380,3 +380,19 @@ pub fn print_system_info(serial: &mut crate::kernel_lowlevel::serial::Serial) {
     serial.write_hex(sie as u64);
     serial.write_str("\n");
 }
+
+/// Point `tp` at this CPU's `CpuLocal` block. Trap entry still saves the
+/// user `tp`; kernel `current()` indexes the table by hart, not this register.
+pub fn bind_cpu_local(ptr: usize) {
+    unsafe {
+        core::arch::asm!(
+            "mv tp, {ptr}",
+            ptr = in(reg) ptr,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+pub fn cpu_local_from_register() -> usize {
+    0
+}

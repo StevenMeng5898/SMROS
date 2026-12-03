@@ -285,6 +285,40 @@ pub fn sched_wake_core<S: Copy>(
     smros_sched_wake_step!(state, token, ready, is_blocked, runnable, post_token)
 }
 
+/// I1: a completed wait is never left TCB-blocked without a token.
+#[allow(unused_macros)]
+macro_rules! smros_signal_i1_holds_body {
+    ($sched_blocked:expr, $token:expr, $complete:expr) => {{
+        !($sched_blocked && $complete && !$token)
+    }};
+}
+
+/// I2: TCB Blocked implies Linux Blocked, a token, a live wait, or a decided
+/// wait; Linux Blocked implies a wait is still installed unless complete.
+#[allow(unused_macros)]
+macro_rules! smros_signal_i2_holds_body {
+    ($sched_blocked:expr, $linux_blocked:expr, $token:expr, $wait_on:expr, $complete:expr) => {{
+        !($sched_blocked && !$linux_blocked && !$token && !$complete && !$wait_on)
+            && !($linux_blocked && !$wait_on && !$complete)
+    }};
+}
+
+#[allow(dead_code)]
+pub fn signal_i1_holds(sched_blocked: bool, token: bool, complete: bool) -> bool {
+    smros_signal_i1_holds_body!(sched_blocked, token, complete)
+}
+
+#[allow(dead_code)]
+pub fn signal_i2_holds(
+    sched_blocked: bool,
+    linux_blocked: bool,
+    token: bool,
+    wait_on: bool,
+    complete: bool,
+) -> bool {
+    smros_signal_i2_holds_body!(sched_blocked, linux_blocked, token, wait_on, complete)
+}
+
 #[allow(unused_macros)]
 macro_rules! smros_sched_publish_transition_body {
     ($state:expr, $suspended:expr, $blocked:expr, $ready:expr) => {{

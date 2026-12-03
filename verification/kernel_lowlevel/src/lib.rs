@@ -29,7 +29,6 @@ mod lowlevel_runtime_macro_checks {
         let _ = smros_ll_timer_earliest_compare_body!(10u64, 4u64);
         let _ = smros_ll_timer_program_compare_body!(10u64, 4u64, 6u64);
         let _ = smros_ll_timer_counter_nanoseconds_body!(100u64, 50u64);
-        let _ = smros_ll_timer_rearm_decision_body!(Some(1_000u64), 1_000u64, 10_000_000u64);
     }
 }
 
@@ -1290,6 +1289,16 @@ fn verified_timer_rearm_compare(now: u64, period: u64) -> (out: u64)
         period > 0 && now > u64::MAX - period ==> out == u64::MAX,
 {
     smros_ll_timer_rearm_compare_body!(now, period)
+}
+
+fn verified_timer_rearm_decision(deadline: Option<u64>, now: u64, tick: u64) -> (out: bool)
+    ensures
+        match deadline {
+            Some(d) if d <= now.saturating_add(tick) => out,
+            _ => !out,
+        },
+{
+    smros_ll_timer_rearm_decision_body!(deadline, now, tick)
 }
 
 proof fn driver_platform_table_smoke() {
