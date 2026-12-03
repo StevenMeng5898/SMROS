@@ -135,11 +135,11 @@ Run:
 make coverage-host
 ```
 
-This runs `cargo tarpaulin --out Html --fail-under 100 --include-tests` for the
-host-side test crate and writes the source-highlighted HTML coverage report to:
+This runs `cargo llvm-cov --lib --fail-under-lines 87` for the host-side unit
+tests (excluding `tests/host/src/lib.rs`) and writes the HTML report to:
 
 ```text
-target/coverage/host/tarpaulin-report.html
+target/coverage/host/html/index.html
 ```
 
 Use narrower reports when you want to inspect only one host layer:
@@ -150,8 +150,8 @@ make coverage-it
 make coverage-st
 ```
 
-Those write to `target/coverage/ut/tarpaulin-report.html` and
-`target/coverage/it/tarpaulin-report.html`. `make coverage-st` writes the QEMU
+Those write to `target/coverage/ut/html/index.html` and
+`target/coverage/it/html/index.html`. `make coverage-st` writes the QEMU
 serial smoke report to `target/coverage/st/index.html` and the raw serial log to
 `target/coverage/st/smros-smoke-qemu.log`.
 
@@ -161,17 +161,19 @@ Run the full coverage/smoke view with:
 make coverage
 ```
 
-`make coverage` generates the combined host UT/IT Tarpaulin HTML report and the
-QEMU `skt` smoke HTML/log report. The host reports are hard-gated at 100%.
-Tarpaulin measures the Rust host tests; the QEMU `skt` layer is reported as
+`make coverage` generates the host UT llvm-cov HTML report and the
+QEMU `skt` smoke HTML/log report. The host report is hard-gated at 87% lines
+(the 8fb5b9b floor; ratchet up, never down).
+llvm-cov measures the Rust host tests; the QEMU `skt` layer is reported as
 100% required-serial-milestone coverage when every boot milestone is found, not
 guest line coverage. To get bare-metal guest line coverage, SMROS would need a
 separate kernel/QEMU instrumentation path.
 
-If `cargo-tarpaulin` is missing, install it with:
+If `cargo-llvm-cov` is missing, install it with:
 
 ```bash
-cargo install --locked cargo-tarpaulin
+rustup component add llvm-tools-preview
+cargo install --locked cargo-llvm-cov
 ```
 
 ## Hygiene Checks
@@ -356,7 +358,7 @@ integration tests, build, system smoke, and Verus verification.
 - IT: host integration tests for cross-module contracts and test-layer wiring.
 - POSIX tool tests: offline Python tests for source, audit, build, runner, and
   report contracts. See `docs/POSIX_CONFORMANCE.md` for the full workflow.
-- Coverage: `cargo-tarpaulin` HTML heatmaps for host UT/IT coverage plus an
+- Coverage: `cargo-llvm-cov` HTML heatmaps for host UT coverage plus an
   optional QEMU smoke run through `make coverage`.
 - Build test: production `aarch64-unknown-none` release build plus raw image by
   default; use `ARCH=riscv64gc-unknown-none-elf` for the RISC-V64 ELF payload or

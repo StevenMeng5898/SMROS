@@ -29,6 +29,7 @@ mod lowlevel_runtime_macro_checks {
         let _ = smros_ll_timer_earliest_compare_body!(10u64, 4u64);
         let _ = smros_ll_timer_program_compare_body!(10u64, 4u64, 6u64);
         let _ = smros_ll_timer_counter_nanoseconds_body!(100u64, 50u64);
+        let _ = smros_ll_timer_rearm_decision_body!(Some(1_000u64), 1_000u64, 10_000_000u64);
     }
 }
 

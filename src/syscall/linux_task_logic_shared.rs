@@ -3000,7 +3000,6 @@ pub(crate) enum SignalWaitPoll<T> {
 
 /// Decision after a signal-wait wake: take the outcome, EINTR on root timeout
 /// (caller must still rollback/commit `decided`), or reblock and spin.
-#[allow(dead_code)]
 pub(crate) fn poll_signal_wait_after_wake<T>(
     outcome: Option<T>,
     root_timeout_armed: bool,
@@ -3012,5 +3011,33 @@ pub(crate) fn poll_signal_wait_after_wake<T>(
             decided: abort_result,
         },
         None => SignalWaitPoll::Respin,
+    }
+}
+
+/// Root-timeout EINTR must abort after a None take so a sender that completed
+/// between take and abort cannot leak `signal_reservation`.
+pub(crate) fn poll_root_timeout_signal_wait<T>(
+    outcome: Option<T>,
+    root_timeout_armed: bool,
+    abort: impl FnOnce() -> Option<T>,
+) -> SignalWaitPoll<T> {
+    let abort_result = if outcome.is_none() && root_timeout_armed {
+        abort()
+    } else {
+        None
+    };
+    poll_signal_wait_after_wake(outcome, root_timeout_armed, abort_result)
+}
+
+pub(crate) fn aborted_signal_wait_reservation(
+    wait: LinuxSignalWait,
+) -> Option<(
+    LinuxPendingSignal,
+    LinuxPendingSignalSource,
+    LinuxPendingSignalReservation,
+)> {
+    match (wait.signal_source, wait.signal_reservation) {
+        (Some(source), Some(reservation)) => Some((wait.signal, source, reservation)),
+        _ => None,
     }
 }

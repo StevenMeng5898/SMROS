@@ -283,6 +283,12 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Included as ordinary Rust for the frame owner table. It is not a Verus proof.
 - `src/syscall/linux_task.rs`
   - 待证明
+- `src/syscall/lock_order.rs`
+  - 待证明
+    CPU-local rank tracker. Panic on inverted ranks is a runtime wrapper.
+- `src/syscall/lock_order_logic_shared.rs`
+  - 待证明
+    Rank bitmask predicates. Included beside the syscall harness, not inside `verus!`.
 - `src/syscall/linux_task_logic_shared.rs`
   - 待证明
     Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file.

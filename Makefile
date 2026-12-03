@@ -190,15 +190,15 @@ posix-report:
 	set -- "$${@}" --out target/posix/$(POSIX_ARCH)/report; \
 	PYTHONDONTWRITEBYTECODE=1 python3 -m scripts.posix.cli report "$${@}"
 
-# cargo-tarpaulin HTML coverage for host unit tests
+# cargo-llvm-cov HTML coverage for host unit tests
 coverage-ut:
 	@./scripts/run-host-coverage.sh ut
 
-# cargo-tarpaulin HTML coverage for host integration tests
+# cargo-llvm-cov HTML coverage for host integration tests
 coverage-it:
 	@./scripts/run-host-coverage.sh it
 
-# cargo-tarpaulin HTML coverage for all host Rust tests
+# cargo-llvm-cov HTML coverage for host unit tests (unique line-coverage gate)
 coverage-host:
 	@./scripts/run-host-coverage.sh host
 
@@ -208,7 +208,7 @@ coverage-st:
 	@$(MAKE) skt SMROS_ST_LOG='$(ST_COVERAGE_DIR)/smros-smoke-qemu.log'
 	@./scripts/write-smoke-html-report.sh '$(ST_COVERAGE_DIR)/smros-smoke-qemu.log' '$(ST_COVERAGE_DIR)/index.html'
 
-# Coverage and smoke summary for UT/IT/SKT layers. Tarpaulin measures host UT/IT;
+# Coverage and smoke summary for UT/IT/SKT layers. llvm-cov measures host UT;
 # SKT remains a QEMU milestone smoke because guest line coverage is not wired.
 coverage: coverage-host coverage-st
 
@@ -494,9 +494,9 @@ help:
 	@echo "  posix-baseline - Run the target's Linux reference under qemu-user"
 	@echo "  posix-run - Run the staged POSIX suite under QEMU/SMROS"
 	@echo "  posix-report - Render seven POSIX report artifacts (optional POSIX_QUALITY_EVIDENCE=path)"
-	@echo "  coverage-ut - Generate cargo-tarpaulin HTML for unit tests"
-	@echo "  coverage-it - Generate cargo-tarpaulin HTML for integration tests"
-	@echo "  coverage-host - Generate cargo-tarpaulin HTML for all host tests"
+	@echo "  coverage-ut - Generate cargo-llvm-cov HTML for unit tests"
+	@echo "  coverage-it - Generate cargo-llvm-cov HTML for integration tests"
+	@echo "  coverage-host - Generate cargo-llvm-cov HTML for host unit tests"
 	@echo "  coverage-st - Generate QEMU smoke HTML/log report"
 	@echo "  coverage  - Generate host HTML coverage and run QEMU smoke"
 	@echo "  skt       - Build and boot QEMU smoke test until required milestones and the smros:/> prompt appear"

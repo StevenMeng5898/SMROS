@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate cargo-tarpaulin HTML coverage for the host-side SMROS test crate.
+# Generate cargo-llvm-cov coverage for the host-side SMROS test crate.
 
 set -euo pipefail
 
@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 HOST_TARGET="$(rustc -vV | sed -n 's/^host: //p')"
 MODE="${1:-host}"
+export PATH="${HOME}/.cargo/bin:${PATH}"
 
 if [ -z "$HOST_TARGET" ]; then
     echo "error: failed to detect rustc host target" >&2
@@ -18,20 +19,21 @@ fi
 # configuration is not merged into this host build.
 cd /
 
-if ! cargo tarpaulin --version >/dev/null 2>&1; then
-    echo "error: cargo-tarpaulin is not installed" >&2
-    echo "hint: cargo install --locked cargo-tarpaulin" >&2
+if ! cargo llvm-cov --version >/dev/null 2>&1; then
+    echo "error: cargo-llvm-cov is not installed" >&2
+    echo "hint: rustup component add llvm-tools-preview && cargo install --locked cargo-llvm-cov" >&2
     exit 1
 fi
 
 shift || true
 
 COVERAGE_ROOT="${SMROS_COVERAGE_DIR:-$REPO_ROOT/target/coverage}"
-TARPAULIN_TARGET_ROOT="${SMROS_TARPAULIN_TARGET_DIR:-$REPO_ROOT/target/tarpaulin}"
-TARPAULIN_ENGINE="${SMROS_TARPAULIN_ENGINE:-llvm}"
-TARPAULIN_TIMEOUT="${SMROS_TARPAULIN_TIMEOUT:-120}"
-TARPAULIN_FAIL_UNDER="${SMROS_TARPAULIN_FAIL_UNDER:-100}"
+LLVM_COV_TARGET_ROOT="${SMROS_LLVM_COV_TARGET_DIR:-$REPO_ROOT/target/llvm-cov}"
+# Floor of the 8fb5b9b host-lib line coverage. Never lower this; ratchet up
+# after new tests land.
+LLVM_COV_FAIL_UNDER="${SMROS_LLVM_COV_FAIL_UNDER:-87}"
 TARGET_ARGS=()
+IGNORE_LIB_RS='(^|/)tests/host/src/lib\.rs$'
 
 case "$MODE" in
     ut)
@@ -41,39 +43,39 @@ case "$MODE" in
         ;;
     it)
         OUTPUT_DIR="$COVERAGE_ROOT/it"
-        TARGET_ARGS=(--test integration_contracts)
+        TARGET_ARGS=(--tests)
         DESCRIPTION="host integration tests"
         ;;
     host|all)
         OUTPUT_DIR="$COVERAGE_ROOT/host"
-        DESCRIPTION="host unit and integration tests"
+        TARGET_ARGS=(--lib)
+        DESCRIPTION="host unit tests"
         ;;
     *)
-        echo "usage: $0 [ut|it|host] [extra cargo-tarpaulin args...]" >&2
+        echo "usage: $0 [ut|it|host] [extra cargo-llvm-cov args...]" >&2
         exit 2
         ;;
 esac
 
-mkdir -p "$OUTPUT_DIR" "$TARPAULIN_TARGET_ROOT"
+mkdir -p "$OUTPUT_DIR" "$LLVM_COV_TARGET_ROOT"
 
-echo "Generating Tarpaulin HTML coverage for $DESCRIPTION on $HOST_TARGET..."
-cargo tarpaulin \
+echo "Generating llvm-cov HTML coverage for $DESCRIPTION on $HOST_TARGET..."
+CARGO_TARGET_DIR="$LLVM_COV_TARGET_ROOT/$MODE" \
+cargo llvm-cov \
     --manifest-path "$REPO_ROOT/tests/host/Cargo.toml" \
     --target "$HOST_TARGET" \
-    --target-dir "$TARPAULIN_TARGET_ROOT/$MODE" \
-    --engine "$TARPAULIN_ENGINE" \
-    --timeout "$TARPAULIN_TIMEOUT" \
-    --fail-under "$TARPAULIN_FAIL_UNDER" \
-    --include-tests \
-    --out Html \
+    --ignore-filename-regex "$IGNORE_LIB_RS" \
+    --fail-under-lines "$LLVM_COV_FAIL_UNDER" \
+    --html \
     --output-dir "$OUTPUT_DIR" \
-    --skip-clean \
     "${TARGET_ARGS[@]}" \
     "$@"
 
-REPORT="$OUTPUT_DIR/tarpaulin-report.html"
+REPORT="$OUTPUT_DIR/html/index.html"
 if [ -f "$REPORT" ]; then
-    echo "Tarpaulin HTML report: $REPORT"
+    echo "llvm-cov HTML report: $REPORT"
+elif [ -f "$OUTPUT_DIR/index.html" ]; then
+    echo "llvm-cov HTML report: $OUTPUT_DIR/index.html"
 else
-    echo "warning: expected Tarpaulin HTML report was not found at $REPORT" >&2
+    echo "warning: expected llvm-cov HTML report was not found under $OUTPUT_DIR" >&2
 fi

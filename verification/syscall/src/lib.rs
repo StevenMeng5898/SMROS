@@ -46,6 +46,11 @@ mod linux_runtime_lock_for_verification {
     include!("../../../src/syscall/linux_runtime_lock_shared.rs");
 }
 
+#[allow(dead_code)]
+mod lock_order_runtime_shared {
+    include!("../../../src/syscall/lock_order_logic_shared.rs");
+}
+
 #[allow(dead_code, unused_macros)]
 mod syscall_bridge_pointer_smoke {
     include!("../../../src/syscall/syscall_bridge_shared.rs");

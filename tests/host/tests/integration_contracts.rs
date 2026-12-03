@@ -2640,13 +2640,15 @@ fn host_coverage_runs_outside_repository_cargo_configuration() {
     let change_directory = coverage
         .find("\ncd /\n")
         .expect("coverage wrapper changes outside the repository");
-    let run_tarpaulin = coverage
-        .find("\ncargo tarpaulin \\\n")
-        .expect("coverage wrapper invokes Tarpaulin");
+    let run_llvm_cov = coverage
+        .find("\ncargo llvm-cov \\\n")
+        .expect("coverage wrapper invokes cargo-llvm-cov");
     assert!(
-        change_directory < run_tarpaulin,
-        "coverage wrapper must leave the repository before invoking Tarpaulin"
+        change_directory < run_llvm_cov,
+        "coverage wrapper must leave the repository before invoking cargo-llvm-cov"
     );
+    assert!(coverage.contains("--fail-under-lines"));
+    assert!(coverage.contains("cargo-llvm-cov is not installed"));
 }
 
 #[test]
@@ -5702,8 +5704,39 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(task.contains("pub(crate) fn wake_signal_waiter("));
     assert!(task.contains("pub(crate) fn reblock_current_signal_wait("));
     assert!(
-        syscall.contains("poll_signal_wait_after_wake("),
+        syscall.contains("poll_current_signal_wait_after_wake("),
         "sigtimedwait/sigsuspend must share the post-wake EINTR vs respin decision"
+    );
+    let poll_current = braced_body(
+        &syscall[syscall
+            .find("fn poll_current_signal_wait_after_wake(")
+            .expect("shared post-wake poll")..],
+    );
+    assert!(
+        poll_current.contains("poll_root_timeout_signal_wait("),
+        "root-timeout EINTR must abort through poll_root_timeout_signal_wait"
+    );
+    assert!(
+        poll_current.contains("abort_current_signal_wait("),
+        "None take plus root timeout must abort before returning EINTR"
+    );
+    assert!(
+        !syscall.contains("let _ = linux_task::abort_current_signal_wait()"),
+        "root-timeout EINTR must not discard abort_current_signal_wait"
+    );
+    let release = braced_body(
+        &syscall[syscall
+            .find("fn release_aborted_signal_wait(")
+            .expect("abort reservation release")..],
+    );
+    assert!(
+        release.contains("aborted_signal_wait_reservation(")
+            && release.contains("requeue_linux_signal("),
+        "EINTR abort with a reservation must requeue/rollback"
+    );
+    assert!(
+        syscall.contains("release_aborted_signal_wait"),
+        "both sigtimedwait and sigsuspend EINTR paths must release the abort reservation"
     );
     assert!(
         task_logic.contains("fn signal_waiter_wake_outcome("),

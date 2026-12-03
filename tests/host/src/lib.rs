@@ -4393,30 +4393,89 @@ mod linux_task_logic {
     }
 
     #[test]
-    fn poll_signal_wait_after_wake_eintr_keeps_the_abort_reservation() {
+    fn poll_root_timeout_aborts_after_a_none_take_and_forwards_the_reservation() {
         let wait = LinuxSignalWait::timed(linux_signal_bit(14), None, 0);
-        match poll_signal_wait_after_wake(Some(wait), false, None) {
+        let mut aborted = false;
+        match poll_root_timeout_signal_wait(Some(wait), true, || {
+            aborted = true;
+            None
+        }) {
             SignalWaitPoll::Break(got) => assert_eq!(got.wait_mask, wait.wait_mask),
             other => panic!("expected break, got {other:?}"),
         }
-        match poll_signal_wait_after_wake(None::<LinuxSignalWait>, false, None) {
+        assert!(!aborted, "a taken outcome must not abort");
+
+        match poll_root_timeout_signal_wait(None::<LinuxSignalWait>, false, || {
+            panic!("abort must not run without a root timeout")
+        }) {
             SignalWaitPoll::Respin => {}
             other => panic!("expected respin, got {other:?}"),
         }
+
         let mut decided = LinuxSignalWait::timed(linux_signal_bit(14), None, 0);
         decided.outcome = LinuxSignalWaitOutcome::Signal;
+        decided.signal = signal_record(14, 0x11);
+        decided.signal_source = Some(LinuxPendingSignalSource::Process);
         decided.signal_reservation = Some(LinuxPendingSignalReservation::Standard(14));
-        match poll_signal_wait_after_wake(None, true, Some(decided)) {
+        match poll_root_timeout_signal_wait(None, true, || Some(decided)) {
             SignalWaitPoll::ReturnEintr {
                 decided: Some(got),
             } => {
+                let (record, source, reservation) =
+                    aborted_signal_wait_reservation(got).expect("reservation");
+                assert_eq!(record.signum, 14);
+                assert_eq!(source, LinuxPendingSignalSource::Process);
                 assert_eq!(
-                    got.signal_reservation,
-                    Some(LinuxPendingSignalReservation::Standard(14))
+                    reservation,
+                    LinuxPendingSignalReservation::Standard(14)
                 );
             }
             other => panic!("expected eintr with reservation, got {other:?}"),
         }
+        match poll_signal_wait_after_wake(None::<LinuxSignalWait>, true, None) {
+            SignalWaitPoll::ReturnEintr { decided: None } => {}
+            other => panic!("discarding abort is the leak, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn abort_after_process_complete_rolls_back_the_reservation() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        let reservation = pending.reserve_direct(record).unwrap().expect("reserved");
+        assert_eq!(
+            tasks.complete_process_signal_wait(first.tid, 8, record, reservation),
+            Some(LinuxBlockReason::SignalWait)
+        );
+        assert_eq!(pending.standard_reserved, linux_signal_bit(10));
+        assert!(pending.peek_matching(linux_signal_bit(10)).is_none());
+        let aborted = tasks
+            .abort_signal_wait(first.tid, 8)
+            .expect("decided wait");
+        let (record, source, reservation) =
+            aborted_signal_wait_reservation(aborted).expect("reservation");
+        assert_eq!(source, LinuxPendingSignalSource::Process);
+        pending
+            .rollback_reservation(reservation, record)
+            .expect("rollback");
+        assert_eq!(pending.standard_reserved, 0);
+        assert_eq!(
+            pending.peek_matching(linux_signal_bit(10)).map(|pending| pending.signum),
+            Some(10)
+        );
+        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
     }
 
     #[test]

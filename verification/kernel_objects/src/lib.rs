@@ -1,5 +1,15 @@
 use vstd::prelude::*;
 
+#[allow(dead_code, unused_macros)]
+mod scheduler_runtime_macro_checks {
+    include!("../../../src/kernel_objects/scheduler_logic_shared.rs");
+
+    fn exercise_block_and_wake_steps() {
+        let _ = smros_sched_block_step!(2u8, false, 3u8, true);
+        let _ = smros_sched_wake_step!(3u8, false, 1u8, true, false, true);
+    }
+}
+
 verus! {
 
 include!("../../../src/kernel_objects/object_logic_shared.rs");

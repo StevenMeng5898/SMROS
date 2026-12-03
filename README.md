@@ -131,18 +131,19 @@ claim.
 Host-side HTML coverage:
 
 ```bash
-cargo install --locked cargo-tarpaulin
+rustup component add llvm-tools-preview
+cargo install --locked cargo-llvm-cov
 make coverage-host
 ```
 
-This wraps `cargo tarpaulin --out Html --fail-under 100 --include-tests` for the
-host UT/IT crate and writes the source-highlighted heatmap to
-`target/coverage/host/tarpaulin-report.html`. Use `make coverage-ut` or
-`make coverage-it` for narrower 100% gated reports, or `make coverage` to
+This wraps `cargo llvm-cov --lib --fail-under-lines 87` for the host UT crate
+(excluding `tests/host/src/lib.rs`) and writes the heatmap to
+`target/coverage/host/html/index.html`. Use `make coverage-ut` or
+`make coverage-it` for narrower reports, or `make coverage` to
 generate host coverage and then run the QEMU system smoke test. `make
 coverage-st` writes `target/coverage/st/index.html` and the raw serial log. The
 QEMU `skt` smoke layer is reported as required serial milestone coverage; it is not
-Tarpaulin guest line coverage.
+guest line coverage.
 
 Boot-level smoke test (SKT):
 

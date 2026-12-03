@@ -6023,6 +6023,39 @@ fn update_process_linux_signals_and_handoff(
     result.map_err(linux_signal_route_error)
 }
 
+fn poll_current_signal_wait_after_wake(
+) -> Result<linux_task::SignalWaitPoll<LinuxSignalWait>, SysError> {
+    let outcome = linux_task::take_current_signal_wait_outcome()?;
+    let mut abort_error = None;
+    let poll = linux_task::poll_root_timeout_signal_wait(
+        outcome,
+        linux_task::root_timeout_armed(),
+        || match linux_task::abort_current_signal_wait() {
+            Ok(wait) => wait,
+            Err(error) => {
+                abort_error = Some(error);
+                None
+            }
+        },
+    );
+    match abort_error {
+        Some(error) => Err(error),
+        None => Ok(poll),
+    }
+}
+
+fn release_aborted_signal_wait(wait: LinuxSignalWait) -> Result<(), SysError> {
+    let Some((record, source, reservation)) = linux_task::aborted_signal_wait_reservation(wait)
+    else {
+        return Ok(());
+    };
+    requeue_linux_signal(LinuxDeliverableSignal {
+        record,
+        source,
+        reservation: Some(reservation),
+    })
+}
+
 fn requeue_linux_signal(deliverable: LinuxDeliverableSignal) -> Result<(), SysError> {
     match deliverable.source {
         LinuxPendingSignalSource::Task => {
@@ -11434,23 +11467,18 @@ pub fn sys_rt_sigtimedwait(
                 return Err(error);
             }
         }
-        match linux_task::take_current_signal_wait_outcome() {
-            Ok(outcome) => match linux_task::poll_signal_wait_after_wake(
-                outcome,
-                linux_task::root_timeout_armed(),
-                None,
-            ) {
-                linux_task::SignalWaitPoll::Break(wait) => break Some(wait),
-                linux_task::SignalWaitPoll::ReturnEintr { decided: _ } => {
-                    let _ = linux_task::abort_current_signal_wait();
-                    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-                    return Err(SysError::EINTR);
-                }
-                linux_task::SignalWaitPoll::Respin => {
-                    linux_task::note_spurious_signal_wake();
-                    let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalWait);
-                }
-            },
+        match poll_current_signal_wait_after_wake() {
+            Ok(linux_task::SignalWaitPoll::Break(wait)) => break Some(wait),
+            Ok(linux_task::SignalWaitPoll::ReturnEintr { decided }) => {
+                let release = decided.map_or(Ok(()), release_aborted_signal_wait);
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                release?;
+                return Err(SysError::EINTR);
+            }
+            Ok(linux_task::SignalWaitPoll::Respin) => {
+                linux_task::note_spurious_signal_wake();
+                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalWait);
+            }
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                 return Err(error);
@@ -11527,23 +11555,18 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
                 return Err(error);
             }
         }
-        match linux_task::take_current_signal_wait_outcome() {
-            Ok(outcome) => match linux_task::poll_signal_wait_after_wake(
-                outcome,
-                linux_task::root_timeout_armed(),
-                None,
-            ) {
-                linux_task::SignalWaitPoll::Break(wait) => break Some(wait),
-                linux_task::SignalWaitPoll::ReturnEintr { decided: _ } => {
-                    let _ = linux_task::abort_current_signal_wait();
-                    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-                    return Err(SysError::EINTR);
-                }
-                linux_task::SignalWaitPoll::Respin => {
-                    linux_task::note_spurious_signal_wake();
-                    let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalSuspend);
-                }
-            },
+        match poll_current_signal_wait_after_wake() {
+            Ok(linux_task::SignalWaitPoll::Break(wait)) => break Some(wait),
+            Ok(linux_task::SignalWaitPoll::ReturnEintr { decided }) => {
+                let release = decided.map_or(Ok(()), release_aborted_signal_wait);
+                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+                release?;
+                return Err(SysError::EINTR);
+            }
+            Ok(linux_task::SignalWaitPoll::Respin) => {
+                linux_task::note_spurious_signal_wake();
+                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalSuspend);
+            }
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                 return Err(error);
