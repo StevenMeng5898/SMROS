@@ -7474,19 +7474,19 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(shell.contains("test_all_overall_pass"));
     assert!(shell.contains("Hermes resume kept opening phases"));
     assert!(policy.contains("HERMES_POSIXTEST_ALL_EXPECTED: usize = 1600"));
-    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 92"));
+    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 94"));
     let sectest = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/user_level/services/security_case.rs"
     ));
-    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 90"));
+    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 92"));
     assert!(sectest.contains("id: \"zircon-vmo-oversize-rejected\""));
     assert!(
         sectest.contains("a0: 0x0C40_0000"),
         "oversize VMO probe must exceed ZX_VMO_MAX_SIZE (192 MiB)"
     );
-    assert!(testing.contains("sectest=92/0/0/0"));
-    assert!(testing.contains("SECTEST SUMMARY pass=92 fail=0 xfail=0 xpass=0"));
+    assert!(testing.contains("sectest=94/0/0/0"));
+    assert!(testing.contains("SECTEST SUMMARY pass=94 fail=0 xfail=0 xpass=0"));
     assert!(policy.contains("\"skip\" => false"));
     assert!(
         policy.contains("[\"test\", \"getpid/1-1.c\"] => HermesShellPolicy::Allowed"),
