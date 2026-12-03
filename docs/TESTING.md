@@ -430,7 +430,7 @@ both of these, and the POSIX progress line in the serial log has
 `pass=1600 fail=0 unresolved=0` and `timeout=0`:
 
 ```text
-Hermes test-all summary posixtest=1600/1600 fail=0 sectest=91/0/0/0 overall=PASS
+Hermes test-all summary posixtest=1600/1600 fail=0 sectest=92/0/0/0 overall=PASS
 Hermes test-all result: PASS
 ```
 
@@ -438,7 +438,7 @@ Hermes test-all result: PASS
 `sectest undef`, and one case id. The required guest line is:
 
 ```text
-SECTEST SUMMARY pass=91 fail=0 xfail=0 xpass=0
+SECTEST SUMMARY pass=92 fail=0 xfail=0 xpass=0
 ```
 
 At the `smros:/>` prompt the same probe is `sectest all`.

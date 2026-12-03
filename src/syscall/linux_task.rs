@@ -669,124 +669,6 @@ pub(crate) fn route_signal_and_complete_wait(
 }
 
 impl<const N: usize> LinuxTaskTable<N> {
-    pub(crate) fn signal_wait_target_for(&self, tgid: usize, signum: usize) -> Option<LinuxTaskCore> {
-        let matching =
-            self.tasks
-                .iter()
-                .zip(self.signal_states.iter())
-                .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task)
-                        && task.tgid == tgid
-                        && signal_state.signal_wait_accepts(signum))
-                    .then_some(*task)
-                });
-        matching.or_else(|| {
-            self.tasks
-                .iter()
-                .zip(self.signal_states.iter())
-                .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task)
-                        && task.tgid == tgid
-                        && signal_state.timed_wait_interrupted_by(signum))
-                    .then_some(*task)
-                })
-        })
-    }
-
-    pub(crate) fn accepting_signal_wait_target_for(
-        &self,
-        tgid: usize,
-        signum: usize,
-    ) -> Option<LinuxTaskCore> {
-        self.tasks
-            .iter()
-            .zip(self.signal_states.iter())
-            .find_map(|(task, signal_state)| {
-                (Self::is_live(*task)
-                    && task.tgid == tgid
-                    && signal_state.signal_wait_accepts(signum)
-                    && signal_state
-                        .signal_wait
-                        .is_some_and(|wait| wait.previous_mask.is_none()))
-                .then_some(*task)
-            })
-    }
-
-    pub(crate) fn handoff_process_pending_signal_for(
-        &mut self,
-        tgid: usize,
-        pending: &mut LinuxPendingSignals,
-    ) -> Result<Option<(LinuxTaskCore, LinuxBlockReason)>, LinuxSignalRouteError> {
-        let Some(record) = pending.peek_eligible(|signum| {
-            self.accepting_signal_wait_target_for(tgid, signum)
-                .is_some()
-        }) else {
-            return Ok(None);
-        };
-        let Some(target) = self.accepting_signal_wait_target_for(tgid, record.signum) else {
-            return Ok(None);
-        };
-        let Some((record, reservation)) =
-            pending.take_matching_reserved(linux_signal_bit(record.signum))
-        else {
-            return Ok(None);
-        };
-        let Some(reason) = self.complete_process_signal_wait(
-            target.tid,
-            target.scheduler_thread,
-            record,
-            reservation,
-        ) else {
-            pending.rollback_reservation(reservation, record)?;
-            return Ok(None);
-        };
-        Ok(Some((target, reason)))
-    }
-
-    /// model: S0
-    pub(crate) fn route_process_signal(
-        &mut self,
-        tgid: usize,
-        record: LinuxPendingSignal,
-        pending: &mut LinuxPendingSignals,
-    ) -> Result<LinuxProcessSignalRoute, LinuxSignalRouteError> {
-        if let Some(target) = self.signal_wait_target_for(tgid, record.signum) {
-            if let Some(reservation) = pending.reserve_direct(record)? {
-                if let Some(reason) = self.complete_process_signal_wait(
-                    target.tid,
-                    target.scheduler_thread,
-                    record,
-                    reservation,
-                ) {
-                    return Ok(LinuxProcessSignalRoute::CompletedWait {
-                        tid: target.tid,
-                        scheduler_thread: target.scheduler_thread,
-                        reason,
-                    });
-                }
-                pending.rollback_reservation(reservation, record)?;
-            }
-            pending.queue(record)?;
-            if let Some(reason) = self.interrupt_process_signal_wait(
-                target.tid,
-                target.scheduler_thread,
-                record.signum,
-            ) {
-                return Ok(LinuxProcessSignalRoute::CompletedWait {
-                    tid: target.tid,
-                    scheduler_thread: target.scheduler_thread,
-                    reason,
-                });
-            }
-            return Ok(LinuxProcessSignalRoute::Done);
-        }
-        pending.queue(record)?;
-        if let Some(target) = self.process_signal_target_for(tgid, record.signum) {
-            return Ok(LinuxProcessSignalRoute::Interrupt(target));
-        }
-        Ok(LinuxProcessSignalRoute::Done)
-    }
-
     pub(crate) fn process_signal_target_for(&self, tgid: usize, signum: usize) -> Option<LinuxTaskCore> {
         super::linux_process::select_linux_process_signal_target(
             &self.tasks,
@@ -989,17 +871,11 @@ pub(crate) fn block_current(reason: LinuxBlockReason) -> Result<LinuxTaskCore, S
     result
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinuxWakeOutcome {
-    NotBlocked,
-    Woken,
-    TokenPosted,
-    Deferred,
-}
-
-impl LinuxWakeOutcome {
-    pub(crate) const fn committed(self) -> bool {
-        !matches!(self, Self::NotBlocked)
+fn sched_wake_kind(wake: scheduler::SchedWake) -> LinuxSchedWakeKind {
+    match wake {
+        scheduler::SchedWake::Woke => LinuxSchedWakeKind::Woke,
+        scheduler::SchedWake::TokenPosted => LinuxSchedWakeKind::TokenPosted,
+        scheduler::SchedWake::Refused => LinuxSchedWakeKind::Refused,
     }
 }
 
@@ -1024,11 +900,10 @@ pub(crate) fn wake_blocked_outcome(
         if !woken {
             return LinuxWakeOutcome::NotBlocked;
         }
-        match scheduler::scheduler().wake_or_post_token(scheduler_id) {
-            scheduler::SchedWake::Woke => LinuxWakeOutcome::Woken,
-            scheduler::SchedWake::TokenPosted => LinuxWakeOutcome::TokenPosted,
-            scheduler::SchedWake::Refused => LinuxWakeOutcome::Deferred,
-        }
+        signal_waiter_wake_outcome(
+            true,
+            sched_wake_kind(scheduler::scheduler().wake_or_post_token(scheduler_id)),
+        )
     })();
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     result
@@ -1050,11 +925,10 @@ pub(crate) fn wake_signal_waiter(
     if outcome.committed() {
         return outcome;
     }
-    match scheduler::scheduler().wake_or_post_token(ThreadId(scheduler_thread)) {
-        scheduler::SchedWake::Woke => LinuxWakeOutcome::Woken,
-        scheduler::SchedWake::TokenPosted => LinuxWakeOutcome::TokenPosted,
-        scheduler::SchedWake::Refused => LinuxWakeOutcome::NotBlocked,
-    }
+    signal_waiter_wake_outcome(
+        false,
+        sched_wake_kind(scheduler::scheduler().wake_or_post_token(ThreadId(scheduler_thread))),
+    )
 }
 
 pub(crate) fn wake_stopped_group(tgid: usize) -> usize {

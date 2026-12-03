@@ -1655,7 +1655,6 @@ impl LinuxTaskSignalState {
         true
     }
 
-    #[cfg(not(target_os = "none"))]
     pub(crate) fn take_suspend_restore_mask(&mut self) -> Option<u64> {
         self.suspend_restore_mask.take()
     }
@@ -2188,34 +2187,41 @@ impl<const N: usize> LinuxTaskTable<N> {
         Ok((task, None))
     }
 
-    #[cfg(not(target_os = "none"))]
-    pub(crate) fn signal_wait_target(&self, signum: usize) -> Option<LinuxTaskCore> {
+    pub(crate) fn signal_wait_target_for(&self, tgid: usize, signum: usize) -> Option<LinuxTaskCore> {
         let matching =
             self.tasks
                 .iter()
                 .zip(self.signal_states.iter())
                 .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task) && signal_state.signal_wait_accepts(signum))
-                        .then_some(*task)
+                    (Self::is_live(*task)
+                        && task.tgid == tgid
+                        && signal_state.signal_wait_accepts(signum))
+                    .then_some(*task)
                 });
         matching.or_else(|| {
             self.tasks
                 .iter()
                 .zip(self.signal_states.iter())
                 .find_map(|(task, signal_state)| {
-                    (Self::is_live(*task) && signal_state.timed_wait_interrupted_by(signum))
-                        .then_some(*task)
+                    (Self::is_live(*task)
+                        && task.tgid == tgid
+                        && signal_state.timed_wait_interrupted_by(signum))
+                    .then_some(*task)
                 })
         })
     }
 
-    #[cfg(not(target_os = "none"))]
-    fn accepting_signal_wait_target(&self, signum: usize) -> Option<LinuxTaskCore> {
+    pub(crate) fn accepting_signal_wait_target_for(
+        &self,
+        tgid: usize,
+        signum: usize,
+    ) -> Option<LinuxTaskCore> {
         self.tasks
             .iter()
             .zip(self.signal_states.iter())
             .find_map(|(task, signal_state)| {
                 (Self::is_live(*task)
+                    && task.tgid == tgid
                     && signal_state.signal_wait_accepts(signum)
                     && signal_state
                         .signal_wait
@@ -2224,17 +2230,18 @@ impl<const N: usize> LinuxTaskTable<N> {
             })
     }
 
-    #[cfg(not(target_os = "none"))]
-    pub(crate) fn handoff_process_pending_signal(
+    pub(crate) fn handoff_process_pending_signal_for(
         &mut self,
+        tgid: usize,
         pending: &mut LinuxPendingSignals,
     ) -> Result<Option<(LinuxTaskCore, LinuxBlockReason)>, LinuxSignalRouteError> {
-        let Some(record) =
-            pending.peek_eligible(|signum| self.accepting_signal_wait_target(signum).is_some())
-        else {
+        let Some(record) = pending.peek_eligible(|signum| {
+            self.accepting_signal_wait_target_for(tgid, signum)
+                .is_some()
+        }) else {
             return Ok(None);
         };
-        let Some(target) = self.accepting_signal_wait_target(record.signum) else {
+        let Some(target) = self.accepting_signal_wait_target_for(tgid, record.signum) else {
             return Ok(None);
         };
         let Some((record, reservation)) =
@@ -2254,6 +2261,69 @@ impl<const N: usize> LinuxTaskTable<N> {
         Ok(Some((target, reason)))
     }
 
+    /// model: S0
+    pub(crate) fn route_process_signal(
+        &mut self,
+        tgid: usize,
+        record: LinuxPendingSignal,
+        pending: &mut LinuxPendingSignals,
+        select_interrupt_target: impl FnOnce(&Self, usize, usize) -> Option<LinuxTaskCore>,
+    ) -> Result<LinuxProcessSignalRoute, LinuxSignalRouteError> {
+        if let Some(target) = self.signal_wait_target_for(tgid, record.signum) {
+            let suspend = self
+                .task_slot(target.tid, target.scheduler_thread)
+                .and_then(|slot| self.signal_states[slot].signal_wait)
+                .is_some_and(|wait| wait.previous_mask.is_some());
+            if suspend {
+                pending.queue(record)?;
+            } else if let Some(reservation) = pending.reserve_direct(record)? {
+                if let Some(reason) = self.complete_process_signal_wait(
+                    target.tid,
+                    target.scheduler_thread,
+                    record,
+                    reservation,
+                ) {
+                    return Ok(LinuxProcessSignalRoute::CompletedWait {
+                        tid: target.tid,
+                        scheduler_thread: target.scheduler_thread,
+                        reason,
+                    });
+                }
+                pending.rollback_reservation(reservation, record)?;
+            }
+            if let Some(reason) = self.interrupt_process_signal_wait(
+                target.tid,
+                target.scheduler_thread,
+                record.signum,
+            ) {
+                return Ok(LinuxProcessSignalRoute::CompletedWait {
+                    tid: target.tid,
+                    scheduler_thread: target.scheduler_thread,
+                    reason,
+                });
+            }
+            return Ok(LinuxProcessSignalRoute::Done);
+        }
+        pending.queue(record)?;
+        if let Some(target) = select_interrupt_target(self, tgid, record.signum) {
+            return Ok(LinuxProcessSignalRoute::Interrupt(target));
+        }
+        Ok(LinuxProcessSignalRoute::Done)
+    }
+
+    #[cfg(not(target_os = "none"))]
+    pub(crate) fn signal_wait_target(&self, signum: usize) -> Option<LinuxTaskCore> {
+        self.signal_wait_target_for(LINUX_ROOT_TID, signum)
+    }
+
+    #[cfg(not(target_os = "none"))]
+    pub(crate) fn handoff_process_pending_signal(
+        &mut self,
+        pending: &mut LinuxPendingSignals,
+    ) -> Result<Option<(LinuxTaskCore, LinuxBlockReason)>, LinuxSignalRouteError> {
+        self.handoff_process_pending_signal_for(LINUX_ROOT_TID, pending)
+    }
+
     pub(crate) fn complete_process_signal_wait(
         &mut self,
         tid: usize,
@@ -2269,9 +2339,6 @@ impl<const N: usize> LinuxTaskTable<N> {
             reservation,
         ) {
             return Some(LinuxBlockReason::SignalWait);
-        }
-        if signal_state.interrupt_signal_suspend(record.signum) {
-            return Some(LinuxBlockReason::SignalSuspend);
         }
         None
     }
@@ -2881,5 +2948,69 @@ impl<const N: usize> LinuxTaskTable<N> {
                 && task.tid == tid
                 && task.scheduler_thread == scheduler_thread
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxWakeOutcome {
+    NotBlocked,
+    Woken,
+    TokenPosted,
+    Deferred,
+}
+
+impl LinuxWakeOutcome {
+    pub(crate) const fn committed(self) -> bool {
+        !matches!(self, Self::NotBlocked)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxSchedWakeKind {
+    Woke,
+    TokenPosted,
+    Refused,
+}
+
+/// Map `commit_wake` plus one `wake_or_post_token` result.
+/// `wake_signal_waiter` still posts a token when `commit` is false.
+pub(crate) const fn signal_waiter_wake_outcome(
+    commit: bool,
+    sched: LinuxSchedWakeKind,
+) -> LinuxWakeOutcome {
+    match sched {
+        LinuxSchedWakeKind::Woke => LinuxWakeOutcome::Woken,
+        LinuxSchedWakeKind::TokenPosted => LinuxWakeOutcome::TokenPosted,
+        LinuxSchedWakeKind::Refused => {
+            if commit {
+                LinuxWakeOutcome::Deferred
+            } else {
+                LinuxWakeOutcome::NotBlocked
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SignalWaitPoll<T> {
+    Break(T),
+    ReturnEintr { decided: Option<T> },
+    Respin,
+}
+
+/// Decision after a signal-wait wake: take the outcome, EINTR on root timeout
+/// (caller must still rollback/commit `decided`), or reblock and spin.
+#[allow(dead_code)]
+pub(crate) fn poll_signal_wait_after_wake<T>(
+    outcome: Option<T>,
+    root_timeout_armed: bool,
+    abort_result: Option<T>,
+) -> SignalWaitPoll<T> {
+    match outcome {
+        Some(wait) => SignalWaitPoll::Break(wait),
+        None if root_timeout_armed => SignalWaitPoll::ReturnEintr {
+            decided: abort_result,
+        },
+        None => SignalWaitPoll::Respin,
     }
 }

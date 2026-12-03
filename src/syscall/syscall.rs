@@ -744,6 +744,8 @@ const LINUX_UTS_NAME_MAX: usize = 64;
 struct VmoRecord {
     handle: u32,
     vmo: Vmo,
+    accounted_pid: usize,
+    accounted_bytes: usize,
 }
 
 struct VmarRecord {
@@ -3043,6 +3045,12 @@ impl MemorySyscallState {
         {
             let mut record = self.vmos.swap_remove(index);
             record.vmo.release_pages();
+            if record.accounted_bytes != 0 && record.accounted_pid != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(
+                    record.accounted_pid,
+                    record.accounted_bytes,
+                );
+            }
             true
         } else {
             false
@@ -3972,6 +3980,12 @@ impl MemorySyscallState {
                 if let Some(index) = self.vmos.iter().position(|record| record.handle == object) {
                     let mut record = self.vmos.swap_remove(index);
                     record.vmo.release_pages();
+                    if record.accounted_bytes != 0 && record.accounted_pid != 0 {
+                        crate::kernel_lowlevel::kernel_budget::forget_process(
+                            record.accounted_pid,
+                            record.accounted_bytes,
+                        );
+                    }
                 }
             }
             ObjectType::Vmar if object != self.root_vmar_handle => {
@@ -4420,8 +4434,14 @@ pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32
         .insert_owned_process_handle(pid, ObjectType::Vmo, rights)
         .map_err(|_| ())?;
     let mut vmo = Vmo::new_paged_with_resizable(false, 1).ok_or(())?;
+    // Boot/kernel helper VMO: not charged to a guest process.
     vmo.handle = HandleValue(handle);
-    state.vmos.push(VmoRecord { handle, vmo });
+    state.vmos.push(VmoRecord {
+        handle,
+        vmo,
+        accounted_pid: 0,
+        accounted_bytes: 0,
+    });
     Ok(handle)
 }
 
@@ -6173,7 +6193,9 @@ fn queue_process_linux_signal_and_wake_at(
         // model: S0
         let route = linux_task::with_task_and_process_signals(tgid, |tasks, _actions, pending| {
             tasks
-                .route_process_signal(tgid, record, pending)
+                .route_process_signal(tgid, record, pending, |table, tgid, signum| {
+                    table.process_signal_target_for(tgid, signum)
+                })
                 .map_err(linux_signal_route_error)
         })??;
         match route {
@@ -6719,6 +6741,14 @@ pub extern "C" fn complete_linux_signal_syscall_return(saved_regs: usize) {
         }
         LinuxSignalDeliveryOutcome::Idle => {}
     }
+    // sigsuspend keeps the temporary mask until a handler is installed.
+    // If delivery did not take a handler, restore the original mask here
+    // so EINTR returns with POSIX's previous mask.
+    let _ = linux_task::with_current_signal_state(|signal_state| {
+        if let Some(previous) = signal_state.take_suspend_restore_mask() {
+            signal_state.mask = previous;
+        }
+    });
     if let Some(LinuxSignalFrameRestore::Restart(restart)) = restored {
         let restart_still_pending = linux_task::with_current_signal_state(|signal_state| {
             signal_state.restart_block == Some(restart)
@@ -11405,16 +11435,22 @@ pub fn sys_rt_sigtimedwait(
             }
         }
         match linux_task::take_current_signal_wait_outcome() {
-            Ok(Some(wait)) => break Some(wait),
-            Ok(None) => {
-                if linux_task::root_timeout_armed() {
+            Ok(outcome) => match linux_task::poll_signal_wait_after_wake(
+                outcome,
+                linux_task::root_timeout_armed(),
+                None,
+            ) {
+                linux_task::SignalWaitPoll::Break(wait) => break Some(wait),
+                linux_task::SignalWaitPoll::ReturnEintr { decided: _ } => {
                     let _ = linux_task::abort_current_signal_wait();
                     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                     return Err(SysError::EINTR);
                 }
-                linux_task::note_spurious_signal_wake();
-                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalWait);
-            }
+                linux_task::SignalWaitPoll::Respin => {
+                    linux_task::note_spurious_signal_wake();
+                    let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalWait);
+                }
+            },
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                 return Err(error);
@@ -11492,16 +11528,22 @@ pub fn sys_rt_sigsuspend(mask: usize, sigsetsize: usize) -> SysResult {
             }
         }
         match linux_task::take_current_signal_wait_outcome() {
-            Ok(Some(wait)) => break Some(wait),
-            Ok(None) => {
-                if linux_task::root_timeout_armed() {
+            Ok(outcome) => match linux_task::poll_signal_wait_after_wake(
+                outcome,
+                linux_task::root_timeout_armed(),
+                None,
+            ) {
+                linux_task::SignalWaitPoll::Break(wait) => break Some(wait),
+                linux_task::SignalWaitPoll::ReturnEintr { decided: _ } => {
                     let _ = linux_task::abort_current_signal_wait();
                     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                     return Err(SysError::EINTR);
                 }
-                linux_task::note_spurious_signal_wake();
-                let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalSuspend);
-            }
+                linux_task::SignalWaitPoll::Respin => {
+                    linux_task::note_spurious_signal_wake();
+                    let _ = linux_task::reblock_current_signal_wait(LinuxBlockReason::SignalSuspend);
+                }
+            },
             Err(error) => {
                 crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
                 return Err(error);
@@ -12245,7 +12287,14 @@ pub fn sys_linux_timer_settime(
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     if result.is_ok() {
         if let Some(deadline) = next_linux_posix_timer_deadline() {
-            crate::kernel_lowlevel::timer::arm_at_nanoseconds(deadline);
+            if crate::kernel_lowlevel::lowlevel_logic::timer_rearm_decision(
+                Some(deadline),
+                monotonic_nanos(),
+                LINUX_SIGNAL_TICK_NANOS,
+            ) == crate::kernel_lowlevel::lowlevel_logic::TimerRearmDecision::Arm
+            {
+                crate::kernel_lowlevel::timer::arm_at_nanoseconds(deadline);
+            }
         }
     }
     result
@@ -12373,8 +12422,12 @@ fn apply_linux_realtime_offset(offset: i64) {
     // A far CLOCK_REALTIME deadline must not replace a stale periodic compare:
     // that programs the timer for the far value and stops the 100 Hz tick.
     if let Some(deadline) = next_linux_posix_timer_deadline() {
-        let now_ns = monotonic_nanos();
-        if deadline <= now_ns.saturating_add(LINUX_SIGNAL_TICK_NANOS) {
+        if crate::kernel_lowlevel::lowlevel_logic::timer_rearm_decision(
+            Some(deadline),
+            monotonic_nanos(),
+            LINUX_SIGNAL_TICK_NANOS,
+        ) == crate::kernel_lowlevel::lowlevel_logic::TimerRearmDecision::Arm
+        {
             crate::kernel_lowlevel::timer::arm_at_nanoseconds(deadline);
         }
     }
@@ -12664,6 +12717,64 @@ fn zircon_iov_read_compat(handle: u32, vector: usize, vector_size: usize) -> ZxR
 // Zircon VMO Syscalls
 // ============================================================================
 
+fn vmo_create_size(size: u64) -> ZxResult<usize> {
+    let size = usize::try_from(size).map_err(|_| ZxError::ErrOutOfRange)?;
+    let page_count = pages(size);
+    page_count
+        .checked_mul(crate::kernel_lowlevel::memory::PAGE_SIZE)
+        .filter(|bytes| *bytes <= crate::kernel_objects::vmo::ZX_VMO_MAX_SIZE)
+        .ok_or(ZxError::ErrOutOfRange)
+}
+
+fn vmo_account_create(size: usize) -> ZxResult<(usize, usize)> {
+    if size == 0 {
+        return Ok((0, 0));
+    }
+    if !crate::kernel_lowlevel::kernel_budget::heap_room_for(size) {
+        return Err(ZxError::ErrNoMemory);
+    }
+    let pid = linux_process::current_pid().unwrap_or(0);
+    if pid == 0 {
+        if crate::syscall::uaccess::el0_syscall_active() {
+            return Err(ZxError::ErrNoMemory);
+        }
+        return Ok((0, 0));
+    }
+    if !crate::kernel_lowlevel::kernel_budget::try_account_process(pid, size) {
+        return Err(ZxError::ErrNoMemory);
+    }
+    Ok((pid, size))
+}
+
+fn vmo_publish(mut vmo: Vmo, accounted_pid: usize, accounted_bytes: usize) -> ZxResult<u32> {
+    let state = memory_state();
+    if state.vmos.try_reserve(1).is_err() {
+        if accounted_bytes != 0 && accounted_pid != 0 {
+            crate::kernel_lowlevel::kernel_budget::forget_process(accounted_pid, accounted_bytes);
+        }
+        return Err(ZxError::ErrNoMemory);
+    }
+    let handle = state.alloc_object_handle(ObjectType::Vmo);
+    if handle == 0 {
+        if accounted_bytes != 0 && accounted_pid != 0 {
+            crate::kernel_lowlevel::kernel_budget::forget_process(accounted_pid, accounted_bytes);
+        }
+        return Err(ZxError::ErrNoMemory);
+    }
+    let object = state
+        .handle_record(handle)
+        .map(|record| record.object_handle)
+        .unwrap_or(handle);
+    vmo.handle = HandleValue(object);
+    state.vmos.push(VmoRecord {
+        handle: object,
+        vmo,
+        accounted_pid,
+        accounted_bytes,
+    });
+    Ok(handle)
+}
+
 /// Zircon sys_vmo_create implementation
 pub fn sys_vmo_create(size: u64, options: u32, out_handle: &mut u32) -> ZxResult {
     info!("vmo.create: size={:#x?}, options={:#x?}", size, options);
@@ -12685,32 +12796,44 @@ pub fn sys_vmo_create(size: u64, options: u32, out_handle: &mut u32) -> ZxResult
         return Err(ZxError::ErrInvalidArgs);
     }
 
-    let page_count = pages(size as usize);
-    let mut vmo = if is_physical {
-        let mut vmo = Vmo::new_contiguous(size as usize).ok_or(ZxError::ErrNoMemory)?;
+    let size = vmo_create_size(size)?;
+    let page_count = pages(size);
+    let accounted = vmo_account_create(size)?;
+    let vmo = if is_physical {
+        let mut vmo = match Vmo::new_contiguous(size) {
+            Some(vmo) => vmo,
+            None => {
+                if accounted.1 != 0 {
+                    crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+                }
+                return Err(ZxError::ErrNoMemory);
+            }
+        };
         vmo.vmo_type = VmoType::Physical;
         vmo
     } else if is_contiguous {
-        Vmo::new_contiguous(size as usize).ok_or(ZxError::ErrNoMemory)?
+        match Vmo::new_contiguous(size) {
+            Some(vmo) => vmo,
+            None => {
+                if accounted.1 != 0 {
+                    crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+                }
+                return Err(ZxError::ErrNoMemory);
+            }
+        }
     } else {
-        Vmo::new_paged_with_resizable(resizable, page_count).ok_or(ZxError::ErrNoMemory)?
+        match Vmo::new_paged_with_resizable(resizable, page_count) {
+            Some(vmo) => vmo,
+            None => {
+                if accounted.1 != 0 {
+                    crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+                }
+                return Err(ZxError::ErrNoMemory);
+            }
+        }
     };
 
-    let state = memory_state();
-    let handle = state.alloc_object_handle(ObjectType::Vmo);
-    if handle == 0 {
-        return Err(ZxError::ErrNoMemory);
-    }
-    let object = state
-        .handle_record(handle)
-        .map(|record| record.object_handle)
-        .unwrap_or(handle);
-    vmo.handle = HandleValue(object);
-    state.vmos.push(VmoRecord {
-        handle: object,
-        vmo,
-    });
-    *out_handle = handle;
+    *out_handle = vmo_publish(vmo, accounted.0, accounted.1)?;
     Ok(())
 }
 
@@ -12718,22 +12841,18 @@ pub fn sys_vmo_create_sparse(size: usize, out_handle: &mut u32) -> ZxResult {
     if size == 0 {
         return Err(ZxError::ErrInvalidArgs);
     }
-    let mut vmo = Vmo::new_sparse(size).ok_or(ZxError::ErrNoMemory)?;
-    let state = memory_state();
-    let handle = state.alloc_object_handle(ObjectType::Vmo);
-    if handle == 0 {
-        return Err(ZxError::ErrNoMemory);
-    }
-    let object = state
-        .handle_record(handle)
-        .map(|record| record.object_handle)
-        .unwrap_or(handle);
-    vmo.handle = HandleValue(object);
-    state.vmos.push(VmoRecord {
-        handle: object,
-        vmo,
-    });
-    *out_handle = handle;
+    let size = vmo_create_size(size as u64)?;
+    let accounted = vmo_account_create(size)?;
+    let vmo = match Vmo::new_sparse(size) {
+        Some(vmo) => vmo,
+        None => {
+            if accounted.1 != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+            }
+            return Err(ZxError::ErrNoMemory);
+        }
+    };
+    *out_handle = vmo_publish(vmo, accounted.0, accounted.1)?;
     Ok(())
 }
 
@@ -12776,12 +12895,53 @@ pub fn sys_vmo_get_size(handle: u32, out_size: &mut usize) -> ZxResult {
 pub fn sys_vmo_set_size(handle: u32, size: usize) -> ZxResult {
     info!("vmo.set_size: handle={:#x}, size={:#x}", handle, size);
 
+    let size = vmo_create_size(size as u64)?;
     let state = memory_state();
     if !state.handle_has_rights(handle, Rights::Resize as u32) {
         return Err(ZxError::ErrAccessDenied);
     }
-    let vmo = state.get_vmo_mut(handle).ok_or(ZxError::ErrNotFound)?;
-    vmo.set_len(size)
+    let object = state
+        .resolve_handle(handle, ObjectType::Vmo)
+        .ok_or(ZxError::ErrNotFound)?;
+    let index = state
+        .vmos
+        .iter()
+        .position(|record| record.handle == object)
+        .ok_or(ZxError::ErrNotFound)?;
+    let current = state.vmos[index].vmo.len();
+    if size > current {
+        let extra = size - current;
+        let pid = state.vmos[index].accounted_pid;
+        if pid != 0
+            && extra != 0
+            && !crate::kernel_lowlevel::kernel_budget::try_account_process(pid, extra)
+        {
+            return Err(ZxError::ErrNoMemory);
+        }
+        if let Err(error) = state.vmos[index].vmo.set_len(size) {
+            if pid != 0 && extra != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(pid, extra);
+            }
+            return Err(error);
+        }
+        if pid != 0 {
+            state.vmos[index].accounted_bytes =
+                state.vmos[index].accounted_bytes.saturating_add(extra);
+        }
+        return Ok(());
+    }
+    if size < current {
+        let released = current - size;
+        state.vmos[index].vmo.set_len(size)?;
+        let pid = state.vmos[index].accounted_pid;
+        if pid != 0 && released != 0 {
+            crate::kernel_lowlevel::kernel_budget::forget_process(pid, released);
+            state.vmos[index].accounted_bytes =
+                state.vmos[index].accounted_bytes.saturating_sub(released);
+        }
+        return Ok(());
+    }
+    Ok(())
 }
 
 /// Zircon sys_vmo_op_range implementation
@@ -12861,42 +13021,51 @@ pub fn sys_vmo_create_child(
     let resizable = flags.contains(VmoCloneFlags::RESIZABLE);
     let is_slice = flags.contains(VmoCloneFlags::SLICE);
 
+    let size = vmo_create_size(size as u64)?;
+    let accounted = vmo_account_create(size)?;
     let child = {
         let state = memory_state();
         if !state.handle_has_rights(handle, Rights::Duplicate as u32 | Rights::Read as u32) {
+            if accounted.1 != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+            }
             return Err(ZxError::ErrAccessDenied);
         }
-        let parent = state.get_vmo(handle).ok_or(ZxError::ErrNotFound)?;
+        let parent = match state.get_vmo(handle) {
+            Some(parent) => parent,
+            None => {
+                if accounted.1 != 0 {
+                    crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+                }
+                return Err(ZxError::ErrNotFound);
+            }
+        };
         if checked_end(offset, size)
             .filter(|end| *end <= parent.len())
             .is_none()
         {
+            if accounted.1 != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+            }
             return Err(ZxError::ErrOutOfRange);
         }
 
-        if is_slice {
-            parent.create_slice(offset, size)?
+        let child = if is_slice {
+            parent.create_slice(offset, size)
         } else {
-            parent.create_child(resizable, offset, size)?
+            parent.create_child(resizable, offset, size)
+        };
+        match child {
+            Ok(child) => child,
+            Err(error) => {
+                if accounted.1 != 0 {
+                    crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+                }
+                return Err(error);
+            }
         }
     };
-
-    let state = memory_state();
-    let child_handle = state.alloc_object_handle(ObjectType::Vmo);
-    if child_handle == 0 {
-        return Err(ZxError::ErrNoMemory);
-    }
-    let object = state
-        .handle_record(child_handle)
-        .map(|record| record.object_handle)
-        .unwrap_or(child_handle);
-    let mut child = child;
-    child.handle = HandleValue(object);
-    state.vmos.push(VmoRecord {
-        handle: object,
-        vmo: child,
-    });
-    *out_handle = child_handle;
+    *out_handle = vmo_publish(child, accounted.0, accounted.1)?;
     Ok(())
 }
 
@@ -12924,22 +13093,18 @@ pub fn sys_vmo_create_physical(
             None => return Err(ZxError::ErrBadHandle),
         }
     }
-    let mut vmo = Vmo::new_physical(paddr, size).ok_or(ZxError::ErrNoMemory)?;
-    let state = memory_state();
-    let handle = state.alloc_object_handle(ObjectType::Vmo);
-    if handle == 0 {
-        return Err(ZxError::ErrNoMemory);
-    }
-    let object = state
-        .handle_record(handle)
-        .map(|record| record.object_handle)
-        .unwrap_or(handle);
-    vmo.handle = HandleValue(object);
-    state.vmos.push(VmoRecord {
-        handle: object,
-        vmo,
-    });
-    *out_handle = handle;
+    let size = vmo_create_size(size as u64)?;
+    let accounted = vmo_account_create(size)?;
+    let vmo = match Vmo::new_physical(paddr, size) {
+        Some(vmo) => vmo,
+        None => {
+            if accounted.1 != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+            }
+            return Err(ZxError::ErrNoMemory);
+        }
+    };
+    *out_handle = vmo_publish(vmo, accounted.0, accounted.1)?;
     Ok(())
 }
 
@@ -12956,22 +13121,18 @@ pub fn sys_vmo_create_contiguous(
         return Err(ZxError::ErrInvalidArgs);
     }
 
-    let mut vmo = Vmo::new_contiguous(size).ok_or(ZxError::ErrNoMemory)?;
-    let state = memory_state();
-    let handle = state.alloc_object_handle(ObjectType::Vmo);
-    if handle == 0 {
-        return Err(ZxError::ErrNoMemory);
-    }
-    let object = state
-        .handle_record(handle)
-        .map(|record| record.object_handle)
-        .unwrap_or(handle);
-    vmo.handle = HandleValue(object);
-    state.vmos.push(VmoRecord {
-        handle: object,
-        vmo,
-    });
-    *out_handle = handle;
+    let size = vmo_create_size(size as u64)?;
+    let accounted = vmo_account_create(size)?;
+    let vmo = match Vmo::new_contiguous(size) {
+        Some(vmo) => vmo,
+        None => {
+            if accounted.1 != 0 {
+                crate::kernel_lowlevel::kernel_budget::forget_process(accounted.0, accounted.1);
+            }
+            return Err(ZxError::ErrNoMemory);
+        }
+    };
+    *out_handle = vmo_publish(vmo, accounted.0, accounted.1)?;
     Ok(())
 }
 

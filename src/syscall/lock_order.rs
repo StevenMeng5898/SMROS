@@ -24,19 +24,20 @@ fn cpu_index() -> usize {
 pub fn note_acquire(rank: u8) {
     let cpu = cpu_index();
     let held = HELD[cpu].load(Ordering::Relaxed);
-    if !lock_order_allows(held, rank) {
+    let (next_held, violated) = lock_order_after_acquire(held, rank);
+    if violated {
         VIOLATIONS.fetch_add(1, Ordering::Relaxed);
         if LOCK_ORDER_PANIC {
             panic!("lock-order violation held={held:#x} next={rank:#x} cpu={cpu}");
         }
     }
-    HELD[cpu].store(held | rank, Ordering::Relaxed);
+    HELD[cpu].store(next_held, Ordering::Relaxed);
 }
 
 pub fn note_release(rank: u8) {
     let cpu = cpu_index();
     let held = HELD[cpu].load(Ordering::Relaxed);
-    HELD[cpu].store(held & !rank, Ordering::Relaxed);
+    HELD[cpu].store(lock_order_after_release(held, rank), Ordering::Relaxed);
 }
 
 pub fn violations() -> u64 {

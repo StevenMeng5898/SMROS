@@ -471,13 +471,48 @@ static LAST_TIMEOUT_TEST_LEN: AtomicUsize = AtomicUsize::new(0);
 static LAST_TIMEOUT_TEST: [AtomicU8; LAST_TIMEOUT_TEST_LIMIT] =
     [const { AtomicU8::new(0) }; LAST_TIMEOUT_TEST_LIMIT];
 
-fn publish_timeout_test(test_id: &str) {
+pub(crate) fn publish_timeout_test(test_id: &str) {
     let bytes = test_id.as_bytes();
     let len = core::cmp::min(bytes.len(), LAST_TIMEOUT_TEST_LIMIT);
     for (index, byte) in bytes.iter().copied().take(len).enumerate() {
         LAST_TIMEOUT_TEST[index].store(byte, Ordering::Relaxed);
     }
     LAST_TIMEOUT_TEST_LEN.store(len, Ordering::Release);
+}
+
+const LAST_FAIL_TEST_LIMIT: usize = 256;
+static LAST_FAIL_TEST_LEN: AtomicUsize = AtomicUsize::new(0);
+static LAST_FAIL_TEST: [AtomicU8; LAST_FAIL_TEST_LIMIT] =
+    [const { AtomicU8::new(0) }; LAST_FAIL_TEST_LIMIT];
+
+fn publish_fail_test(test_id: &str) {
+    let bytes = test_id.as_bytes();
+    let used = LAST_FAIL_TEST_LEN.load(Ordering::Acquire);
+    if used >= LAST_FAIL_TEST_LIMIT {
+        return;
+    }
+    let mut offset = used;
+    if offset > 0 {
+        if offset >= LAST_FAIL_TEST_LIMIT {
+            return;
+        }
+        LAST_FAIL_TEST[offset].store(b',', Ordering::Relaxed);
+        offset += 1;
+    }
+    let room = LAST_FAIL_TEST_LIMIT.saturating_sub(offset);
+    let take = core::cmp::min(bytes.len(), room);
+    for (index, byte) in bytes.iter().copied().take(take).enumerate() {
+        LAST_FAIL_TEST[offset + index].store(byte, Ordering::Relaxed);
+    }
+    LAST_FAIL_TEST_LEN.store(offset + take, Ordering::Release);
+}
+
+pub fn last_fail_test_ids(out: &mut [u8]) -> usize {
+    let len = core::cmp::min(LAST_FAIL_TEST_LEN.load(Ordering::Acquire), out.len());
+    for (index, slot) in out.iter_mut().enumerate().take(len) {
+        *slot = LAST_FAIL_TEST[index].load(Ordering::Relaxed);
+    }
+    len
 }
 
 pub fn last_timeout_test_id(out: &mut [u8]) -> usize {
@@ -493,6 +528,8 @@ pub fn last_timeout_test_id(out: &mut [u8]) -> usize {
 
 fn clear_last_completed() {
     LAST_VALID.store(false, Ordering::Release);
+    LAST_FAIL_TEST_LEN.store(0, Ordering::Release);
+    LAST_TIMEOUT_TEST_LEN.store(0, Ordering::Release);
 }
 
 fn publish_last_completed(snapshot: &PosixCoverageSnapshot) {
@@ -972,6 +1009,9 @@ fn record_run_outcome(outcome: &RunOutcome, harness_launcher_active: bool) -> bo
                 RunTermination::InfrastructureError(_) => return false,
             }
         };
+        if status == PosixRuntimeStatus::Fail {
+            publish_fail_test(test.test_id.as_str());
+        }
         emit_test_end(state, &test, &outcome, status, after);
         let update = match state.coverage.record(
             test.api.as_str(),
@@ -1126,6 +1166,16 @@ fn emit_progress(snapshot: PosixCoverageSnapshot) {
         let len = last_timeout_test_id(&mut test_id);
         if len > 0 {
             serial.write_str(" last-timeout=");
+            if let Ok(id) = core::str::from_utf8(&test_id[..len]) {
+                serial.write_str(id);
+            }
+        }
+    }
+    if snapshot.status_counts.failed > 0 {
+        let mut test_id = [0u8; LAST_FAIL_TEST_LIMIT];
+        let len = last_fail_test_ids(&mut test_id);
+        if len > 0 {
+            serial.write_str(" last-fail=");
             if let Ok(id) = core::str::from_utf8(&test_id[..len]) {
                 serial.write_str(id);
             }

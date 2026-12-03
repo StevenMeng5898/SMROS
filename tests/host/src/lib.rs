@@ -4140,6 +4140,8 @@ mod linux_task_logic {
     #[test]
     fn prepare_signal_wait_takes_process_pending_under_the_same_lock() {
         let (mut tasks, first, _second) = three_live_tasks();
+        let previous = linux_signal_bit(12);
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = previous;
         let mut process = LinuxPendingSignals::new();
         let expected = signal_record(10, 0x22);
         assert!(process.queue(expected).is_ok());
@@ -4149,7 +4151,7 @@ mod linux_task_logic {
                 first.tid,
                 8,
                 LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
-                None,
+                Some(linux_signal_bit(14)),
                 peeked,
                 Some(&mut process),
                 LinuxBlockReason::SignalWait,
@@ -4169,6 +4171,62 @@ mod linux_task_logic {
             }
         }
         assert!(process.peek_matching(linux_signal_bit(10)).is_none());
+        assert_eq!(process.standard_reserved, linux_signal_bit(10));
+        process
+            .commit_reservation(LinuxPendingSignalReservation::Standard(10))
+            .unwrap();
+        assert_eq!(process.standard_reserved, 0);
+        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
+        assert_eq!(
+            tasks.signal_state(first.tid, 8).unwrap().mask,
+            previous
+        );
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+    }
+
+    #[test]
+    fn process_signal_reservation_does_not_complete_sigsuspend() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let previous_mask = linux_signal_bit(10);
+        let temporary_mask = linux_signal_bit(12);
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = previous_mask;
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::suspend(!temporary_mask, previous_mask),
+                Some(temporary_mask),
+                None,
+                None,
+                LinuxBlockReason::SignalSuspend,
+            )
+            .is_some());
+        let mut process = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        let reservation = process
+            .reserve_direct(record)
+            .unwrap()
+            .expect("direct reservation");
+        assert!(
+            tasks
+                .complete_process_signal_wait(first.tid, 8, record, reservation)
+                .is_none(),
+            "sigsuspend must not consume a process reservation"
+        );
+        process
+            .rollback_reservation(reservation, record)
+            .expect("restore process pending");
+        assert_eq!(
+            process.peek_matching(linux_signal_bit(10)).map(|pending| pending.signum),
+            Some(10)
+        );
+        assert_eq!(
+            tasks.interrupt_process_signal_wait(first.tid, 8, 10),
+            Some(LinuxBlockReason::SignalSuspend)
+        );
     }
 
     #[test]
@@ -4193,12 +4251,16 @@ mod linux_task_logic {
             LinuxPendingSignalReservation::Standard(14),
         ));
         *tasks.signal_state_mut(first.tid, 8).unwrap() = state;
-        let decided = tasks.abort_signal_wait(first.tid, 8);
-        assert!(decided.is_some());
+        let decided = tasks.abort_signal_wait(first.tid, 8).expect("decided wait");
         assert_eq!(
-            tasks.by_tid(first.tid).map(|task| task.state),
-            Some(LinuxTaskState::Runnable)
+            decided.signal_reservation,
+            Some(LinuxPendingSignalReservation::Standard(14))
         );
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
+        );
+        assert!(tasks.abort_signal_wait(first.tid, 99).is_none());
 
         let (mut tasks, first, _second) = three_live_tasks();
         assert!(tasks
@@ -4265,6 +4327,99 @@ mod linux_task_logic {
     }
 
     #[test]
+    fn expire_signal_waits_reports_signal_wait_reason_for_each_due_waiter() {
+        let (mut tasks, first, second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), Some(40), 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        assert!(tasks
+            .prepare_signal_wait(
+                second.tid,
+                9,
+                LinuxSignalWait::timed(linux_signal_bit(15), Some(50), 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let expired = tasks.expire_signal_waits(40);
+        assert_eq!(
+            expired[0],
+            Some((first.tid, 8, LinuxBlockReason::SignalWait))
+        );
+        assert!(expired[1].is_none());
+        let expired = tasks.expire_signal_waits(50);
+        assert_eq!(
+            expired[0],
+            Some((second.tid, 9, LinuxBlockReason::SignalWait))
+        );
+    }
+
+    #[test]
+    fn signal_waiter_wake_outcome_covers_commit_and_sched_pairs() {
+        assert_eq!(
+            signal_waiter_wake_outcome(true, LinuxSchedWakeKind::Woke),
+            LinuxWakeOutcome::Woken
+        );
+        assert_eq!(
+            signal_waiter_wake_outcome(true, LinuxSchedWakeKind::TokenPosted),
+            LinuxWakeOutcome::TokenPosted
+        );
+        assert_eq!(
+            signal_waiter_wake_outcome(true, LinuxSchedWakeKind::Refused),
+            LinuxWakeOutcome::Deferred
+        );
+        assert_eq!(
+            signal_waiter_wake_outcome(false, LinuxSchedWakeKind::Woke),
+            LinuxWakeOutcome::Woken
+        );
+        assert_eq!(
+            signal_waiter_wake_outcome(false, LinuxSchedWakeKind::TokenPosted),
+            LinuxWakeOutcome::TokenPosted
+        );
+        assert_eq!(
+            signal_waiter_wake_outcome(false, LinuxSchedWakeKind::Refused),
+            LinuxWakeOutcome::NotBlocked
+        );
+    }
+
+    #[test]
+    fn poll_signal_wait_after_wake_eintr_keeps_the_abort_reservation() {
+        let wait = LinuxSignalWait::timed(linux_signal_bit(14), None, 0);
+        match poll_signal_wait_after_wake(Some(wait), false, None) {
+            SignalWaitPoll::Break(got) => assert_eq!(got.wait_mask, wait.wait_mask),
+            other => panic!("expected break, got {other:?}"),
+        }
+        match poll_signal_wait_after_wake(None::<LinuxSignalWait>, false, None) {
+            SignalWaitPoll::Respin => {}
+            other => panic!("expected respin, got {other:?}"),
+        }
+        let mut decided = LinuxSignalWait::timed(linux_signal_bit(14), None, 0);
+        decided.outcome = LinuxSignalWaitOutcome::Signal;
+        decided.signal_reservation = Some(LinuxPendingSignalReservation::Standard(14));
+        match poll_signal_wait_after_wake(None, true, Some(decided)) {
+            SignalWaitPoll::ReturnEintr {
+                decided: Some(got),
+            } => {
+                assert_eq!(
+                    got.signal_reservation,
+                    Some(LinuxPendingSignalReservation::Standard(14))
+                );
+            }
+            other => panic!("expected eintr with reservation, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn commit_wake_reports_not_blocked_without_touching_runtime() {
         let (mut tasks, first, _second) = three_live_tasks();
         assert!(tasks.block(first.tid, 8, LinuxBlockReason::Sleep));
@@ -4278,6 +4433,274 @@ mod linux_task_logic {
             tasks.by_tid(first.tid).map(|task| task.state),
             Some(LinuxTaskState::Runnable)
         );
+        assert!(!tasks.commit_wake(first.tid, 8, LinuxBlockReason::Sleep));
+        assert!(!tasks.commit_wake(first.tid, 99, LinuxBlockReason::Sleep));
+    }
+
+    #[test]
+    fn cancel_signal_wait_restores_the_suspend_mask_and_is_idempotent() {
+        let mut state = LinuxTaskSignalState::new();
+        let previous = linux_signal_bit(10);
+        let temporary = linux_signal_bit(12);
+        state.mask = temporary;
+        assert!(state.install_signal_wait(LinuxSignalWait::suspend(!temporary, previous)));
+        assert!(state.cancel_signal_wait());
+        assert_eq!(state.mask, previous);
+        assert!(state.signal_wait.is_none());
+        assert!(!state.cancel_signal_wait());
+        assert_eq!(state.mask, previous);
+    }
+
+    #[test]
+    fn reblock_signal_wait_only_reblocks_an_undecided_waiter() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(14), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        assert!(tasks.wake(first.tid, 8));
+        assert!(tasks.reblock_signal_wait(first.tid, 8, LinuxBlockReason::SignalWait));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Blocked)
+        );
+        assert!(tasks.reblock_signal_wait(first.tid, 8, LinuxBlockReason::SignalWait));
+        let mut state = *tasks.signal_state(first.tid, 8).unwrap();
+        assert!(state.complete_signal_wait(
+            signal_record(14, 0x11),
+            LinuxPendingSignalSource::Task,
+            LinuxPendingSignalReservation::Standard(14),
+        ));
+        *tasks.signal_state_mut(first.tid, 8).unwrap() = state;
+        assert!(tasks.wake(first.tid, 8));
+        assert!(!tasks.reblock_signal_wait(first.tid, 8, LinuxBlockReason::SignalWait));
+        assert_eq!(
+            tasks.by_tid(first.tid).map(|task| task.state),
+            Some(LinuxTaskState::Runnable)
+        );
+        assert!(!tasks.reblock_signal_wait(first.tid, 99, LinuxBlockReason::SignalWait));
+    }
+
+    #[cfg(test)]
+    fn route(
+        tasks: &mut LinuxTaskTable<3>,
+        pending: &mut LinuxPendingSignals,
+        record: LinuxPendingSignal,
+    ) -> LinuxProcessSignalRoute {
+        tasks
+            .route_process_signal(LINUX_ROOT_TID, record, pending, scoped_process_signal_target)
+            .expect("route")
+    }
+
+    #[test]
+    fn route_process_signal_without_a_waiter_queues_once_and_names_an_interrupt_target() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        tasks.signal_state_mut(LINUX_ROOT_TID, 7).unwrap().mask = linux_signal_bit(10);
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = 0;
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        match route(&mut tasks, &mut pending, record) {
+            LinuxProcessSignalRoute::Interrupt(target) => assert_eq!(target.tid, first.tid),
+            other => panic!("expected interrupt, got {other:?}"),
+        }
+        assert_eq!(pending.peek_matching(linux_signal_bit(10)), Some(record));
+        assert_eq!(pending.standard_reserved, 0);
+    }
+
+    #[test]
+    fn route_process_signal_completes_a_sigwait_waiter_with_a_reservation_not_a_queue_entry() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        match route(&mut tasks, &mut pending, record) {
+            LinuxProcessSignalRoute::CompletedWait { tid, reason, .. } => {
+                assert_eq!(tid, first.tid);
+                assert_eq!(reason, LinuxBlockReason::SignalWait);
+            }
+            other => panic!("expected completed wait, got {other:?}"),
+        }
+        assert!(pending.peek_matching(linux_signal_bit(10)).is_none());
+        assert_eq!(pending.standard_reserved, linux_signal_bit(10));
+        let wait = tasks
+            .signal_state_mut(first.tid, 8)
+            .unwrap()
+            .take_signal_wait_outcome()
+            .expect("wait");
+        assert_eq!(wait.signal, record);
+        assert_eq!(
+            wait.signal_reservation,
+            Some(LinuxPendingSignalReservation::Standard(10))
+        );
+    }
+
+    #[test]
+    fn route_process_signal_queues_for_sigsuspend_and_interrupts_the_waiter() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let previous = linux_signal_bit(10);
+        let temporary = linux_signal_bit(12);
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = previous;
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::suspend(!temporary, previous),
+                Some(temporary),
+                None,
+                None,
+                LinuxBlockReason::SignalSuspend,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        match route(&mut tasks, &mut pending, record) {
+            LinuxProcessSignalRoute::CompletedWait { reason, .. } => {
+                assert_eq!(reason, LinuxBlockReason::SignalSuspend);
+            }
+            other => panic!("expected suspend interrupt, got {other:?}"),
+        }
+        assert_eq!(pending.standard_reserved, 0);
+        assert!(pending.peek_matching(linux_signal_bit(10)).is_some());
+        let wait = tasks
+            .signal_state_mut(first.tid, 8)
+            .unwrap()
+            .take_signal_wait_outcome()
+            .expect("interrupted");
+        assert_eq!(wait.outcome, LinuxSignalWaitOutcome::Interrupted);
+        let state = tasks.signal_state_mut(first.tid, 8).unwrap();
+        assert_eq!(state.mask, temporary);
+        assert_eq!(state.suspend_restore_mask, Some(previous));
+        let taken = pending
+            .take_eligible_reserved(|signum| signum == 10)
+            .expect("queued process signal is takeable");
+        assert_eq!(taken.0.signum, 10);
+        let restored = state.take_suspend_restore_mask().expect("restore");
+        state.mask = restored;
+        assert_eq!(state.mask, previous);
+    }
+
+    #[test]
+    fn route_process_signal_rolls_back_the_reservation_when_the_waiter_cannot_complete() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(12), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        let _ = route(&mut tasks, &mut pending, record);
+        assert_eq!(pending.standard_reserved, 0);
+        assert!(pending.peek_matching(linux_signal_bit(10)).is_some());
+    }
+
+    #[test]
+    fn route_process_signal_to_an_already_decided_waiter_queues_instead_of_overwriting() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let first_record = signal_record(10, 0x11);
+        let _ = route(&mut tasks, &mut pending, first_record);
+        pending
+            .commit_reservation(LinuxPendingSignalReservation::Standard(10))
+            .unwrap();
+        let second = signal_record(10, 0x22);
+        match route(&mut tasks, &mut pending, second) {
+            LinuxProcessSignalRoute::Interrupt(_) | LinuxProcessSignalRoute::Done => {}
+            LinuxProcessSignalRoute::CompletedWait { .. } => {
+                panic!("must not overwrite a decided wait")
+            }
+        }
+        let wait = tasks
+            .signal_state_mut(first.tid, 8)
+            .unwrap()
+            .take_signal_wait_outcome()
+            .expect("original outcome");
+        assert_eq!(wait.signal, first_record);
+    }
+
+    #[test]
+    fn route_process_realtime_signal_outside_a_timed_wait_mask_is_queued_exactly_once() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::timed(linux_signal_bit(34), None, 0),
+                None,
+                None,
+                None,
+                LinuxBlockReason::SignalWait,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(35, 0xa5);
+        let _ = route(&mut tasks, &mut pending, record);
+        assert_eq!(pending.realtime_len, 1);
+        assert_eq!(pending.realtime_reserved, 0);
+    }
+
+    #[test]
+    fn handoff_for_tgid_rolls_back_when_the_target_cannot_complete() {
+        let (mut tasks, first, _second) = three_live_tasks();
+        let previous = linux_signal_bit(10);
+        tasks.signal_state_mut(first.tid, 8).unwrap().mask = previous;
+        assert!(tasks
+            .prepare_signal_wait(
+                first.tid,
+                8,
+                LinuxSignalWait::suspend(!linux_signal_bit(12), previous),
+                Some(linux_signal_bit(12)),
+                None,
+                None,
+                LinuxBlockReason::SignalSuspend,
+            )
+            .is_some());
+        let mut pending = LinuxPendingSignals::new();
+        let record = signal_record(10, 0x22);
+        let reservation = pending.reserve_direct(record).unwrap().expect("reserved");
+        assert_eq!(
+            tasks
+                .handoff_process_pending_signal_for(LINUX_ROOT_TID, &mut pending)
+                .unwrap(),
+            None
+        );
+        assert_eq!(pending.standard_reserved, linux_signal_bit(10));
+        pending.rollback_reservation(reservation, record).unwrap();
+        assert!(pending.peek_matching(linux_signal_bit(10)).is_some());
     }
 
     #[test]
@@ -9932,6 +10355,32 @@ mod lowlevel_logic {
             None
         );
     }
+
+    #[test]
+    fn timer_rearm_decision_skips_far_deadlines_and_arms_due_ones() {
+        const TICK: u64 = 10_000_000;
+        assert!(!smros_ll_timer_rearm_decision_body!(
+            Option::<u64>::None,
+            1_000u64,
+            TICK
+        ));
+        assert!(smros_ll_timer_rearm_decision_body!(
+            Some(1_000u64),
+            1_000u64,
+            TICK
+        ));
+        assert!(smros_ll_timer_rearm_decision_body!(
+            Some(1_000u64 + TICK),
+            1_000u64,
+            TICK
+        ));
+        assert!(!smros_ll_timer_rearm_decision_body!(
+            Some(1_000u64 + TICK + 1),
+            1_000u64,
+            TICK
+        ));
+        assert!(1_000_000_000u64 > 0);
+    }
 }
 
 #[cfg(test)]
@@ -12461,6 +12910,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
+    assert_eq!(HERMES_SECTEST_ALL_CASES, 92);
     assert_eq!(
         parse_campaign_options(&["seed=1", "iterations=100"]),
         Some(hermes_shell_logic::HermesCampaignOptions {
@@ -14545,6 +14995,26 @@ mod lock_order_logic {
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_CAP));
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_CAP));
     }
+
+    #[test]
+    fn tracker_transitions_count_violations_and_keep_acquire_release_balanced() {
+        let (held, violated) = lock_order_after_acquire(LOCK_RANK_NONE, LOCK_RANK_TASK);
+        assert!(!violated);
+        assert_eq!(held, LOCK_RANK_TASK);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_PROCESS);
+        assert!(!violated);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_SCHED);
+        assert!(!violated);
+        let held = lock_order_after_release(held, LOCK_RANK_SCHED);
+        let held = lock_order_after_release(held, LOCK_RANK_PROCESS);
+        let held = lock_order_after_release(held, LOCK_RANK_TASK);
+        assert_eq!(held, LOCK_RANK_NONE);
+
+        let (_, reverse) = lock_order_after_acquire(LOCK_RANK_PROCESS, LOCK_RANK_TASK);
+        assert!(reverse);
+        let (held, _) = lock_order_after_acquire(LOCK_RANK_PROCESS, LOCK_RANK_TASK);
+        assert_eq!(held, LOCK_RANK_PROCESS | LOCK_RANK_TASK);
+    }
 }
 
 mod signal_wake_protocol {
@@ -14743,5 +15213,458 @@ mod signal_wake_protocol {
         assert_eq!(code, 0);
         assert_eq!(state, HostState::Running);
         assert!(!token);
+    }
+}
+
+#[cfg(test)]
+mod posix_timeout_report {
+    use super::posix_test_guest::{last_timeout_test_id, publish_timeout_test};
+
+    #[test]
+    fn last_timeout_test_id_round_trips_and_truncates() {
+        publish_timeout_test("conformance/interfaces/sigsuspend/1-1.c");
+        let mut out = [0u8; 96];
+        let len = last_timeout_test_id(&mut out);
+        assert_eq!(&out[..len], b"conformance/interfaces/sigsuspend/1-1.c");
+        let mut short = [0u8; 8];
+        let len = last_timeout_test_id(&mut short);
+        assert_eq!(len, 8);
+        assert_eq!(&short, b"conforma");
+        publish_timeout_test(&"x".repeat(120));
+        let mut full = [0u8; 96];
+        assert_eq!(last_timeout_test_id(&mut full), 96);
+    }
+}
+
+#[cfg(test)]
+mod signal_wake_real_protocol {
+    use super::linux_task_logic::{
+        linux_signal_bit, scoped_process_signal_target, LinuxBlockReason, LinuxPrepareSignalWait,
+        LinuxProcessSignalRoute, LinuxSignalWait, LinuxSignalWaitOutcome, LinuxTaskState,
+        LinuxTaskTable, LINUX_ROOT_TID, LinuxPendingSignal, LinuxPendingSignals,
+        LINUX_SIGNAL_INFO_BYTES,
+    };
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/scheduler_logic_shared.rs"
+    ));
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Tcb {
+        Running,
+        Ready,
+        Blocked,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Protocol {
+        split_sender: bool,
+        no_token: bool,
+        precheck: bool,
+        commit_gates_token: bool,
+    }
+
+    const CORRECT: Protocol = Protocol {
+        split_sender: false,
+        no_token: false,
+        precheck: false,
+        commit_gates_token: false,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Fail {
+        LostWake,
+        DuplicateOrLostSignal,
+        TokenLeak,
+        ReservationLeak,
+    }
+
+    struct Sim {
+        tasks: LinuxTaskTable<3>,
+        tid: usize,
+        pending: LinuxPendingSignals,
+        tcb: Tcb,
+        token: bool,
+        waiter_pc: u8,
+        sender_pc: u8,
+        split_found: bool,
+        commit_ok: bool,
+        root_fired: bool,
+        got_signal: bool,
+        got_eintr: bool,
+        holds_reservation: bool,
+    }
+
+    fn record() -> LinuxPendingSignal {
+        LinuxPendingSignal {
+            signum: 10,
+            has_info: true,
+            info: [0x22; LINUX_SIGNAL_INFO_BYTES],
+            ..LinuxPendingSignal::EMPTY
+        }
+    }
+
+    fn boot() -> Sim {
+        let mut tasks = LinuxTaskTable::<3>::new();
+        tasks.register_root(7).unwrap();
+        let first = tasks.reserve_child(LINUX_ROOT_TID, 8).unwrap();
+        assert!(tasks.publish(first));
+        Sim {
+            tid: first.tid,
+            tasks,
+            pending: LinuxPendingSignals::new(),
+            tcb: Tcb::Running,
+            token: false,
+            waiter_pc: 0,
+            sender_pc: 0,
+            split_found: false,
+            commit_ok: false,
+            root_fired: false,
+            got_signal: false,
+            got_eintr: false,
+            holds_reservation: false,
+        }
+    }
+
+    fn linux_blocked(sim: &Sim) -> bool {
+        sim.tasks
+            .by_tid(sim.tid)
+            .is_some_and(|task| task.state == LinuxTaskState::Blocked)
+    }
+
+    fn wait_installed(sim: &Sim) -> bool {
+        sim.tasks
+            .signal_state(sim.tid, 8)
+            .is_some_and(|state| state.signal_wait.is_some())
+    }
+
+    fn wait_decided(sim: &Sim) -> bool {
+        sim.tasks.signal_state(sim.tid, 8).is_some_and(|state| {
+            state
+                .signal_wait
+                .is_some_and(|wait| wait.outcome != LinuxSignalWaitOutcome::Waiting)
+        })
+    }
+
+    fn sched_wake(sim: &mut Sim, post_token: bool, suspended: bool) {
+        if suspended {
+            return;
+        }
+        let blocked = sim.tcb == Tcb::Blocked;
+        let runnable = matches!(sim.tcb, Tcb::Running | Tcb::Ready);
+        let (state, token, code) = sched_wake_core(
+            sim.tcb,
+            sim.token,
+            Tcb::Ready,
+            blocked,
+            runnable,
+            post_token,
+        );
+        sim.tcb = state;
+        sim.token = token;
+        let _ = code;
+    }
+
+    fn step_waiter(sim: &mut Sim, root: bool) {
+        match sim.waiter_pc {
+            0 => {
+                let peeked = sim.pending.peek_matching(linux_signal_bit(10));
+                match sim.tasks.prepare_signal_wait(
+                    sim.tid,
+                    8,
+                    LinuxSignalWait::timed(linux_signal_bit(10), None, 0),
+                    None,
+                    peeked,
+                    Some(&mut sim.pending),
+                    LinuxBlockReason::SignalWait,
+                ) {
+                    Some(LinuxPrepareSignalWait::Taken { reservation, .. }) => {
+                        let _ = sim.pending.commit_reservation(reservation);
+                        sim.got_signal = true;
+                        sim.waiter_pc = 3;
+                    }
+                    Some(LinuxPrepareSignalWait::Installed) => sim.waiter_pc = 1,
+                    Some(LinuxPrepareSignalWait::Pending { .. }) => {
+                        sim.got_signal = true;
+                        sim.waiter_pc = 3;
+                    }
+                    None => sim.waiter_pc = 3,
+                }
+            }
+            1 => {
+                let runnable = matches!(sim.tcb, Tcb::Running | Tcb::Ready);
+                let (state, token, code) =
+                    sched_block_core(sim.tcb, sim.token, Tcb::Blocked, runnable);
+                sim.tcb = state;
+                sim.token = token;
+                match code {
+                    1 => sim.waiter_pc = 2,
+                    2 | 0 => sim.waiter_pc = 2,
+                    _ => sim.waiter_pc = 3,
+                }
+            }
+            2 => {
+                if sim.tcb == Tcb::Blocked {
+                    return;
+                }
+                if let Some(wait) = sim
+                    .tasks
+                    .signal_state_mut(sim.tid, 8)
+                    .and_then(|state| state.take_signal_wait_outcome())
+                {
+                    if wait.outcome == LinuxSignalWaitOutcome::Signal {
+                        if let Some(reservation) = wait.signal_reservation {
+                            let _ = sim.pending.commit_reservation(reservation);
+                            sim.got_signal = true;
+                        }
+                    }
+                    sim.waiter_pc = 3;
+                } else if root && sim.root_fired {
+                    let aborted = sim.tasks.abort_signal_wait(sim.tid, 8);
+                    if let Some(wait) = aborted {
+                        if let Some(reservation) = wait.signal_reservation {
+                            sim.holds_reservation = true;
+                            let _ = reservation;
+                        }
+                    }
+                    sim.got_eintr = true;
+                    sim.waiter_pc = 3;
+                } else {
+                    let _ = sim
+                        .tasks
+                        .reblock_signal_wait(sim.tid, 8, LinuxBlockReason::SignalWait);
+                    sim.waiter_pc = 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step_sender(sim: &mut Sim, proto: Protocol, suspended: bool) {
+        match sim.sender_pc {
+            0 => {
+                let installed = wait_installed(sim);
+                if proto.split_sender && installed && !sim.split_found {
+                    sim.split_found = true;
+                    return;
+                }
+                if proto.split_sender && sim.split_found {
+                    let _ = sim.pending.queue(record());
+                    sim.sender_pc = 3;
+                    return;
+                }
+                if proto.precheck && installed && sim.tcb != Tcb::Blocked {
+                    let _ = sim.pending.queue(record());
+                    sim.sender_pc = 3;
+                    return;
+                }
+                match sim
+                    .tasks
+                    .route_process_signal(
+                        LINUX_ROOT_TID,
+                        record(),
+                        &mut sim.pending,
+                        scoped_process_signal_target,
+                    )
+                    .unwrap_or(LinuxProcessSignalRoute::Done)
+                {
+                    LinuxProcessSignalRoute::CompletedWait { .. } => sim.sender_pc = 1,
+                    _ => sim.sender_pc = 3,
+                }
+            }
+            1 => {
+                sim.commit_ok = sim.tasks.commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
+                sim.sender_pc = 2;
+            }
+            2 => {
+                if !(proto.commit_gates_token && !sim.commit_ok) {
+                    sim.sched_wake_or_token(proto.no_token, suspended);
+                }
+                sim.sender_pc = 3;
+            }
+            _ => {}
+        }
+    }
+
+    impl Sim {
+        fn sched_wake_or_token(&mut self, no_token: bool, suspended: bool) {
+            sched_wake(self, !no_token, suspended);
+        }
+    }
+
+    fn step_root(sim: &mut Sim, suspended: bool) {
+        if sim.root_fired {
+            return;
+        }
+        sim.root_fired = true;
+        if linux_blocked(sim) {
+            let _ = sim.tasks.commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
+            sched_wake(sim, true, suspended);
+        } else if sim.tcb == Tcb::Blocked {
+            sched_wake(sim, false, suspended);
+        }
+    }
+
+    fn enabled(sim: &Sim, who: u8, root: bool) -> bool {
+        match who {
+            0 => match sim.waiter_pc {
+                0 | 1 => true,
+                2 => sim.tcb != Tcb::Blocked,
+                _ => false,
+            },
+            1 => sim.sender_pc < 3,
+            2 => root && !sim.root_fired,
+            _ => false,
+        }
+    }
+
+    fn apply(mut sim: Sim, who: u8, proto: Protocol, suspended: bool, root: bool) -> Sim {
+        match who {
+            0 => step_waiter(&mut sim, root),
+            1 => step_sender(&mut sim, proto, suspended),
+            2 => step_root(&mut sim, suspended),
+            _ => {}
+        }
+        sim
+    }
+
+    fn terminal(sim: &Sim, root: bool) -> bool {
+        sim.waiter_pc == 3 && sim.sender_pc == 3 && (!root || sim.root_fired || !enabled(sim, 2, root))
+    }
+
+    fn stuck(sim: &Sim, root: bool) -> bool {
+        !terminal(sim, root)
+            && !enabled(sim, 0, root)
+            && !enabled(sim, 1, root)
+            && !enabled(sim, 2, root)
+    }
+
+    fn wait_holds_reservation(sim: &Sim) -> bool {
+        sim.tasks.signal_state(sim.tid, 8).is_some_and(|state| {
+            state
+                .signal_wait
+                .is_some_and(|wait| wait.signal_reservation.is_some())
+        })
+    }
+
+    fn check(sim: &Sim, root: bool, suspended: bool) -> Option<Fail> {
+        let delivered = sim.got_signal || wait_decided(sim);
+        let tcb_asleep = sim.tcb == Tcb::Blocked && sim.sender_pc == 3 && !sim.token;
+        if tcb_asleep && !delivered {
+            return Some(Fail::LostWake);
+        }
+        if tcb_asleep && delivered && !suspended {
+            return Some(Fail::LostWake);
+        }
+        let finished = terminal(sim, root)
+            || (stuck(sim, root) && (delivered || sim.got_eintr));
+        if !finished {
+            return None;
+        }
+        let queued = sim.pending.peek_matching(linux_signal_bit(10)).is_some();
+        if delivered && queued {
+            return Some(Fail::DuplicateOrLostSignal);
+        }
+        if !delivered && !queued && !sim.got_eintr {
+            return Some(Fail::DuplicateOrLostSignal);
+        }
+        if sim.token {
+            return Some(Fail::TokenLeak);
+        }
+        if sim.pending.standard_reserved != 0
+            && !sim.holds_reservation
+            && !wait_holds_reservation(sim)
+        {
+            return Some(Fail::ReservationLeak);
+        }
+        None
+    }
+
+    fn explore(proto: Protocol, suspended: bool, root: bool, want: Option<Fail>) -> Option<Vec<u8>> {
+        let mut stack = vec![Vec::new()];
+        while let Some(sched) = stack.pop() {
+            let mut sim = boot();
+            for &who in &sched {
+                sim = apply(sim, who, proto, suspended, root);
+            }
+            let fail = check(&sim, root, suspended);
+            if want.map(|w| fail == Some(w)).unwrap_or_else(|| fail.is_some()) {
+                return Some(sched);
+            }
+            if terminal(&sim, root) || sched.len() >= 10 {
+                continue;
+            }
+            for who in 0..3u8 {
+                if enabled(&sim, who, root) {
+                    let mut next = sched.clone();
+                    next.push(who);
+                    stack.push(next);
+                }
+            }
+        }
+        None
+    }
+
+    fn any_fail(proto: Protocol) -> bool {
+        for suspended in [false, true] {
+            for root in [false, true] {
+                if explore(proto, suspended, root, None).is_some() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn every_interleaving_of_the_real_table_delivers_exactly_once() {
+        for suspended in [false, true] {
+            if let Some(path) = explore(CORRECT, suspended, false, None) {
+                panic!("correct protocol failed without root timeout suspended={suspended} path={path:?}");
+            }
+        }
+        for suspended in [false, true] {
+            assert!(
+                explore(CORRECT, suspended, true, Some(Fail::LostWake)).is_none(),
+                "correct protocol lost a wake with root timeout suspended={suspended}"
+            );
+            assert!(
+                explore(CORRECT, suspended, true, Some(Fail::DuplicateOrLostSignal)).is_none(),
+                "correct protocol lost/duplicated a signal with root timeout suspended={suspended}"
+            );
+            assert!(
+                explore(CORRECT, suspended, true, Some(Fail::ReservationLeak)).is_none(),
+                "correct protocol leaked a reservation with root timeout suspended={suspended}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_explorer_finds_each_known_protocol_mutation() {
+        assert!(any_fail(Protocol {
+            no_token: true,
+            ..CORRECT
+        }));
+        assert!(any_fail(Protocol {
+            precheck: true,
+            ..CORRECT
+        }));
+        assert!(any_fail(Protocol {
+            split_sender: true,
+            ..CORRECT
+        }));
+        assert!(any_fail(Protocol {
+            commit_gates_token: true,
+            ..CORRECT
+        }));
+    }
+
+    #[test]
+    fn f14_root_timeout_between_commit_and_wake_leaves_a_stale_token_today() {
+        let found = explore(CORRECT, false, true, Some(Fail::TokenLeak));
+        assert!(
+            found.is_some(),
+            "expected F14 stale token with a root timeout between S2 and S3"
+        );
     }
 }

@@ -119,6 +119,24 @@ pub(crate) fn timer_program_compare(periodic: u64, armed: u64, requested: u64) -
     smros_ll_timer_program_compare_body!(periodic, armed, requested)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimerRearmDecision {
+    Arm,
+    Skip,
+}
+
+pub(crate) fn timer_rearm_decision(
+    deadline: Option<u64>,
+    now: u64,
+    tick: u64,
+) -> TimerRearmDecision {
+    if smros_ll_timer_rearm_decision_body!(deadline, now, tick) {
+        TimerRearmDecision::Arm
+    } else {
+        TimerRearmDecision::Skip
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn timer_compare_needs_rearm(hardware: u64, now: u64) -> bool {
     smros_ll_timer_compare_needs_rearm_body!(hardware, now)

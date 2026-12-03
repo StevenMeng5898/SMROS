@@ -22,3 +22,11 @@ pub const fn lock_order_allows(held: u8, next: u8) -> bool {
     }
     held < next
 }
+
+pub const fn lock_order_after_acquire(held: u8, next: u8) -> (u8, bool) {
+    (held | next, !lock_order_allows(held, next))
+}
+
+pub const fn lock_order_after_release(held: u8, rank: u8) -> u8 {
+    held & !rank
+}

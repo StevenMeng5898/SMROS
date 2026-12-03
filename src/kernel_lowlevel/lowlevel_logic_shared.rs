@@ -737,6 +737,18 @@ macro_rules! smros_ll_dt_gic_irq_body {
     }};
 }
 
+/// Far CLOCK_REALTIME deadlines must not replace a periodic compare.
+/// True only when the deadline is already due or due within one tick.
+#[allow(unused_macros)]
+macro_rules! smros_ll_timer_rearm_decision_body {
+    ($deadline:expr, $now:expr, $tick:expr) => {{
+        match $deadline {
+            Some(deadline) if deadline <= $now.saturating_add($tick) => true,
+            _ => false,
+        }
+    }};
+}
+
 #[allow(unused_macros)]
 macro_rules! smros_ll_dt_timer_irq_index_body {
     ($entry_count:expr) => {{

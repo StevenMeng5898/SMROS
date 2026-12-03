@@ -289,7 +289,7 @@ struct Tally {
 }
 
 /// Probes in `cases()`. `sectest all` also runs heap-fork and elf-memsz.
-pub const LISTED_CASE_COUNT: usize = 89;
+pub const LISTED_CASE_COUNT: usize = 90;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 2;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -1062,6 +1062,23 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a2: 8,
             judge: Judge::Syscall(zircon_invalid_args()),
         },
+        // Oversized zx_vmo_create must return ErrOutOfRange (-21) instead of
+        // allocating until #[alloc_error_handler] -> halt_forever. Size is
+        // ZX_VMO_MAX_SIZE (192 MiB) + 4 MiB: above the per-VMO cap, still
+        // under the 256 MiB heap so an unfixed kernel fails this case with
+        // unexpected-return rather than halting. Not last: later cases and
+        // SECTEST SUMMARY only print if the machine is still running.
+        Case {
+            id: "zircon-vmo-oversize-rejected",
+            op: OP_SYSCALL,
+            target: 0,
+            value: 0,
+            sysno: 1068, // ZIRCON_SYSCALL_BASE (1000) + VmoCreate (68)
+            a0: 0x0C40_0000, // 196 MiB
+            a1: 0,           // options = 0 (paged)
+            a2: 0,
+            judge: Judge::Syscall(zircon_out_of_range()),
+        },
         Case {
             id: "el0-other-process",
             op: OP_READ,
@@ -1422,6 +1439,10 @@ fn errno_u64(errno: u64) -> u64 {
 
 fn zircon_invalid_args() -> u64 {
     zircon_status(-10)
+}
+
+fn zircon_out_of_range() -> u64 {
+    zircon_status(-21)
 }
 
 fn zircon_status(status: i32) -> u64 {

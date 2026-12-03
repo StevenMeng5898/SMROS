@@ -48,6 +48,27 @@ pub fn rights_contain(rights: u32, required: u32) -> bool {
     rights & required == required
 }
 
+pub(crate) mod syscall {
+    use super::ObjectType;
+
+    pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
+        Some(handle)
+    }
+
+    pub(crate) fn publish_created_handle(
+        _handle: u32,
+        _obj_type: ObjectType,
+    ) -> super::ZxResult<()> {
+        Ok(())
+    }
+
+    pub(crate) fn revoke_created_handle(_handle: u32) {}
+
+    pub(crate) fn with_raw_object_close<R>(operation: impl FnOnce() -> R) -> R {
+        operation()
+    }
+}
+
 pub mod kernel_objects {
     pub use crate::{default_rights_for_object, rights_contain, ObjectType, Rights};
 

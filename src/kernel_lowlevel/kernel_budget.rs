@@ -7,10 +7,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
+pub use super::kernel_budget_logic_shared::KERNEL_BUDGET_PROCESS_LIMIT_BYTES;
 use super::kernel_budget_logic_shared::{
     admit_heap, admit_process, mmap_metadata_bytes, uncharge, KERNEL_BUDGET_ADDRESS_SPACE_BYTES,
-    KERNEL_BUDGET_HEAP_BYTES, KERNEL_BUDGET_OBJECT_BYTES, KERNEL_BUDGET_PROCESS_LIMIT_BYTES,
-    KERNEL_BUDGET_RESERVE_BYTES,
+    KERNEL_BUDGET_HEAP_BYTES, KERNEL_BUDGET_OBJECT_BYTES, KERNEL_BUDGET_RESERVE_BYTES,
 };
 
 const THREAD_SLOTS: usize = 2048;

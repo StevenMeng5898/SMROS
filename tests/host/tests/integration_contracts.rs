@@ -392,6 +392,10 @@ fn linux_timer_settime_arms_hardware_deadline() {
         "timer_settime must program a hardware compare so RISC-V 30ms timers fire during nanosleep",
     );
     assert!(armed < hardware);
+    assert!(
+        settime.contains("timer_rearm_decision("),
+        "timer_settime must not replace a periodic compare with a far deadline"
+    );
 }
 
 #[test]
@@ -2488,7 +2492,7 @@ fn test_layer_commands_and_docs_are_wired() {
 
     assert!(makefile.contains("ut:\n\t@./scripts/run-host-unit-tests.sh --lib"));
     assert!(
-        makefile.contains("it:\n\t@./scripts/run-host-unit-tests.sh --test integration_contracts")
+        makefile.contains("it:\n\t@./scripts/run-host-unit-tests.sh --test '*'")
     );
     assert!(makefile
         .contains("linker-layout-test:\n\t@python3 scripts/test-check-aarch64-link-layout.py"));
@@ -5226,6 +5230,8 @@ fn linux_signal_state_is_owned_by_each_live_task() {
     assert!(task_logic.contains("pub(crate) fn inherit_signal_mask("));
     assert!(task_logic.contains("pub(crate) fn route_signal("));
     assert!(task_logic.contains("pub(crate) fn process_signal_target("));
+    assert!(task_logic.contains("pub(crate) fn route_process_signal("));
+    assert!(task_logic.contains("pub(crate) fn signal_wait_target_for("));
     assert!(task.contains("pub(crate) fn queue_task_signal("));
     assert!(task.contains("pub(crate) fn process_signal_target_for("));
     assert!(task.contains("pub(crate) fn with_current_signal_state<R>("));
@@ -5671,7 +5677,8 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(task.contains("pub(crate) fn with_task_and_process_signals<R>("));
     assert!(task.contains("pub(crate) fn block_signal_waiter("));
     assert!(task.contains("abort_signal_wait("));
-    assert!(scheduler.contains("smros_sched_block_step!"));
+    assert!(scheduler.contains("sched_block_core("));
+    assert!(scheduler.contains("sched_wake_core("));
     assert!(scheduler.contains(".wake_pending = next_token"));
     assert!(scheduler.contains("wake_or_post_token("));
     let wake_outcome = braced_body(
@@ -5694,6 +5701,14 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(task.contains("pub(crate) fn on_timer_tick("));
     assert!(task.contains("pub(crate) fn wake_signal_waiter("));
     assert!(task.contains("pub(crate) fn reblock_current_signal_wait("));
+    assert!(
+        syscall.contains("poll_signal_wait_after_wake("),
+        "sigtimedwait/sigsuspend must share the post-wake EINTR vs respin decision"
+    );
+    assert!(
+        task_logic.contains("fn signal_waiter_wake_outcome("),
+        "wake_signal_waiter must use the extracted commit×sched mapping"
+    );
     let expire = braced_body(
         &task_logic[task_logic
             .find("pub(crate) fn expire_one_signal_wait(")
@@ -5990,7 +6005,7 @@ fn linux_sigtimedwait_rollback_uses_bounded_source_local_reservations() {
     assert!(task_logic.contains("pub signal_reservation: Option<LinuxPendingSignalReservation>"));
     assert!(task_logic.contains("self.realtime_len + self.realtime_reserved"));
     assert!(task_logic.contains("pub(crate) fn rollback_reservation("));
-    assert!(task.contains("pub(crate) fn handoff_process_pending_signal_for("));
+    assert!(task_logic.contains("pub(crate) fn handoff_process_pending_signal_for("));
 
     let handoff_start = syscall
         .find("fn update_process_linux_signals_and_handoff(")
@@ -7426,6 +7441,19 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(shell.contains("test_all_overall_pass"));
     assert!(shell.contains("Hermes resume kept opening phases"));
     assert!(policy.contains("HERMES_POSIXTEST_ALL_EXPECTED: usize = 1600"));
+    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 92"));
+    let sectest = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/user_level/services/security_case.rs"
+    ));
+    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 90"));
+    assert!(sectest.contains("id: \"zircon-vmo-oversize-rejected\""));
+    assert!(
+        sectest.contains("a0: 0x0C40_0000"),
+        "oversize VMO probe must exceed ZX_VMO_MAX_SIZE (192 MiB)"
+    );
+    assert!(testing.contains("sectest=92/0/0/0"));
+    assert!(testing.contains("SECTEST SUMMARY pass=92 fail=0 xfail=0 xpass=0"));
     assert!(policy.contains("\"skip\" => false"));
     assert!(
         policy.contains("[\"test\", \"getpid/1-1.c\"] => HermesShellPolicy::Allowed"),
@@ -7673,6 +7701,25 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(physical_fn.contains("Err(ZxError::ErrInvalidArgs)"));
     assert!(physical_fn.contains("el0_syscall_active()"));
     assert!(fuzz.contains("107 => out = [0, 0, PAGE_SIZE, 0, 0, 0, 0, 0]"));
+
+    let vmo = std::fs::read_to_string(repository.join("src/kernel_objects/vmo.rs"))
+        .expect("read VMO implementation");
+    let create = braced_body(
+        &syscall[syscall
+            .find("pub fn sys_vmo_create(")
+            .expect("vmo create")..],
+    );
+    assert!(create.contains("vmo_create_size(size)"));
+    assert!(create.contains("vmo_account_create(size)"));
+    assert!(syscall.contains("try_account_process(pid, size)"));
+    assert!(syscall.contains("checked_mul(crate::kernel_lowlevel::memory::PAGE_SIZE)"));
+    assert!(vmo.contains("ZX_VMO_MAX_SIZE"));
+    assert!(vmo.contains("page_count.checked_mul(PAGE_SIZE)"));
+    assert!(vmo.contains("try_reserve(page_count)"));
+    assert!(vmo.contains("try_reserve(size)"));
+    assert!(!vmo.contains("Vec::with_capacity("));
+    assert!(!vmo.contains("vec![0; size]"));
+    assert!(!vmo.contains("vec![0; rounded_size]"));
 
     let ctl = syscall.find("pub fn sys_epoll_ctl(").expect("epoll_ctl");
     let ctl_end = syscall[ctl..]
@@ -12127,6 +12174,9 @@ fn linux_signal_termination_reports_wait_status_and_sigchld() {
         .expect("read syscall implementation");
     let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
         .expect("read Linux task runtime");
+    let task_logic =
+        std::fs::read_to_string(repository.join("src/syscall/linux_task_logic_shared.rs"))
+            .expect("read Linux task logic");
     let launcher = std::fs::read_to_string(repository.join("src/user_level/services/run_elf.rs"))
         .expect("read ELF launcher runtime");
 
@@ -12254,7 +12304,7 @@ fn linux_signal_termination_reports_wait_status_and_sigchld() {
     );
     assert!(process_queue.contains("route_process_signal("));
     let route = braced_body(
-        &task[task
+        &task_logic[task_logic
             .find("pub(crate) fn route_process_signal(")
             .expect("nested process-signal route")..],
     );

@@ -132,7 +132,7 @@ ut:
 
 # Host-side integration tests for cross-module test contracts
 it:
-	@./scripts/run-host-unit-tests.sh --test integration_contracts
+	@./scripts/run-host-unit-tests.sh --test '*'
 
 # Offline unit tests for the POSIX host tooling
 posix-tool-test:

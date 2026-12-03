@@ -1063,11 +1063,11 @@ impl Scheduler {
             ThreadState::Running | ThreadState::Ready
         );
         // model: W1
-        let (next_state, next_token, code) = smros_sched_block_step!(
+        let (next_state, next_token, code) = sched_block_core(
             self.threads[id.0].state,
             self.threads[id.0].wake_pending,
             ThreadState::Blocked,
-            runnable
+            runnable,
         );
         self.threads[id.0].state = next_state;
         self.threads[id.0].wake_pending = next_token;
@@ -1116,13 +1116,13 @@ impl Scheduler {
             ThreadState::Running | ThreadState::Ready
         );
         // model: S3
-        let (next_state, next_token, code) = smros_sched_wake_step!(
+        let (next_state, next_token, code) = sched_wake_core(
             self.threads[id.0].state,
             self.threads[id.0].wake_pending,
             ThreadState::Ready,
             blocked,
             runnable,
-            post_token
+            post_token,
         );
         self.threads[id.0].state = next_state;
         self.threads[id.0].wake_pending = next_token;

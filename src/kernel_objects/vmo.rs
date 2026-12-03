@@ -5,10 +5,14 @@
 #![allow(dead_code)]
 
 use super::{object_logic, types::*};
-use crate::kernel_lowlevel::memory::PageFrameAllocator;
-use alloc::vec;
+use crate::kernel_lowlevel::kernel_budget::KERNEL_BUDGET_PROCESS_LIMIT_BYTES;
+use crate::kernel_lowlevel::memory::{PageFrameAllocator, PAGE_SIZE};
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicU32;
+
+/// Hard cap on one VMO's committed byte size. Matches the per-process kernel
+/// budget so a 64-bit guest size cannot exhaust the shared heap.
+pub const ZX_VMO_MAX_SIZE: usize = KERNEL_BUDGET_PROCESS_LIMIT_BYTES;
 
 /// Virtual Memory Object
 pub struct Vmo {
@@ -33,8 +37,23 @@ pub struct Vmo {
 }
 
 impl Vmo {
+    fn checked_byte_size(page_count: usize) -> Option<usize> {
+        page_count.checked_mul(PAGE_SIZE).filter(|size| *size <= ZX_VMO_MAX_SIZE)
+    }
+
+    fn try_zeroed_bytes(size: usize) -> Option<Vec<u8>> {
+        if size > ZX_VMO_MAX_SIZE {
+            return None;
+        }
+        let mut data = Vec::new();
+        data.try_reserve(size).ok()?;
+        data.resize(size, 0);
+        Some(data)
+    }
+
     fn alloc_paged_pfns(page_count: usize) -> Option<Vec<Option<u64>>> {
-        let mut pfns = Vec::with_capacity(page_count);
+        let mut pfns = Vec::new();
+        pfns.try_reserve(page_count).ok()?;
 
         for _ in 0..page_count {
             if let Some(pfn) = PageFrameAllocator::alloc() {
@@ -50,14 +69,15 @@ impl Vmo {
         Some(pfns)
     }
 
-    fn alloc_physical_pfns(paddr: u64, page_count: usize) -> Vec<Option<u64>> {
-        let mut pfns = Vec::with_capacity(page_count);
+    fn alloc_physical_pfns(paddr: u64, page_count: usize) -> Option<Vec<Option<u64>>> {
+        let mut pfns = Vec::new();
+        pfns.try_reserve(page_count).ok()?;
 
         for i in 0..page_count {
             pfns.push(Some((paddr >> 12) + i as u64));
         }
 
-        pfns
+        Some(pfns)
     }
 
     fn checked_end(&self, offset: usize, len: usize) -> ZxResult<usize> {
@@ -72,7 +92,7 @@ impl Vmo {
         }
 
         let end = self.checked_end(offset, len)?;
-        let start_page = offset / crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let start_page = offset / PAGE_SIZE;
         let end_page = pages(end);
 
         if let Some(ref mut pfns) = self.pfns {
@@ -92,8 +112,17 @@ impl Vmo {
 
     /// Create a new paged VMO
     pub fn new_paged(page_count: usize) -> Option<Self> {
+        let size = Self::checked_byte_size(page_count)?;
         let pfns = Self::alloc_paged_pfns(page_count)?;
-        let size = page_count * crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let data = match Self::try_zeroed_bytes(size) {
+            Some(data) => data,
+            None => {
+                for pfn in pfns.into_iter().flatten() {
+                    PageFrameAllocator::free(pfn);
+                }
+                return None;
+            }
+        };
 
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
@@ -101,7 +130,7 @@ impl Vmo {
             size,
             page_count,
             pfns: Some(pfns),
-            data: vec![0; size],
+            data,
             cache_policy: CachePolicy::Cached,
             ref_count: AtomicU32::new(1),
             resizable: false,
@@ -111,13 +140,16 @@ impl Vmo {
     /// Create a sparse paged VMO whose pages are committed on demand.
     pub fn new_sparse(size: usize) -> Option<Self> {
         let page_count = pages(size);
-        let rounded_size = page_count * crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let rounded_size = Self::checked_byte_size(page_count)?;
+        let mut pfns = Vec::new();
+        pfns.try_reserve(page_count).ok()?;
+        pfns.resize(page_count, None);
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
             vmo_type: VmoType::Paged,
             size: rounded_size,
             page_count,
-            pfns: Some(vec![None; page_count]),
+            pfns: Some(pfns),
             data: Vec::new(),
             cache_policy: CachePolicy::Cached,
             ref_count: AtomicU32::new(1),
@@ -138,8 +170,12 @@ impl Vmo {
     /// Create a physical VMO (backed by specific physical memory)
     pub fn new_physical(paddr: u64, size: usize) -> Option<Self> {
         let page_count = pages(size);
-        let rounded_size = page_count * crate::kernel_lowlevel::memory::PAGE_SIZE;
-        let pfns = Self::alloc_physical_pfns(paddr, page_count);
+        let rounded_size = Self::checked_byte_size(page_count)?;
+        let pfns = Self::alloc_physical_pfns(paddr, page_count)?;
+        let data = match Self::try_zeroed_bytes(rounded_size) {
+            Some(data) => data,
+            None => return None,
+        };
 
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
@@ -147,7 +183,7 @@ impl Vmo {
             size: rounded_size,
             page_count,
             pfns: Some(pfns),
-            data: vec![0; rounded_size],
+            data,
             cache_policy: CachePolicy::Cached,
             ref_count: AtomicU32::new(1),
             resizable: false,
@@ -157,8 +193,17 @@ impl Vmo {
     /// Create a contiguous VMO (physically contiguous memory)
     pub fn new_contiguous(size: usize) -> Option<Self> {
         let page_count = pages(size);
-        let rounded_size = page_count * crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let rounded_size = Self::checked_byte_size(page_count)?;
         let pfns = Self::alloc_paged_pfns(page_count)?;
+        let data = match Self::try_zeroed_bytes(rounded_size) {
+            Some(data) => data,
+            None => {
+                for pfn in pfns.into_iter().flatten() {
+                    PageFrameAllocator::free(pfn);
+                }
+                return None;
+            }
+        };
 
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
@@ -166,7 +211,7 @@ impl Vmo {
             size: rounded_size,
             page_count,
             pfns: Some(pfns),
-            data: vec![0; rounded_size],
+            data,
             cache_policy: CachePolicy::Cached,
             ref_count: AtomicU32::new(1),
             resizable: false,
@@ -217,11 +262,12 @@ impl Vmo {
         }
 
         let new_page_count = pages(new_size);
-        let rounded_size = new_page_count * crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let rounded_size = Self::checked_byte_size(new_page_count).ok_or(ZxError::ErrOutOfRange)?;
 
         if new_page_count > self.page_count {
             let additional = new_page_count - self.page_count;
             if let Some(ref mut pfns) = self.pfns {
+                pfns.try_reserve(additional).map_err(|_| ZxError::ErrNoMemory)?;
                 for _ in 0..additional {
                     if let Some(pfn) = PageFrameAllocator::alloc() {
                         pfns.push(Some(pfn));
@@ -241,6 +287,10 @@ impl Vmo {
             }
         }
 
+        if rounded_size > self.data.len() {
+            let extra = rounded_size - self.data.len();
+            self.data.try_reserve(extra).map_err(|_| ZxError::ErrNoMemory)?;
+        }
         self.page_count = new_page_count;
         self.size = rounded_size;
         self.data.resize(rounded_size, 0);
@@ -265,6 +315,9 @@ impl Vmo {
         let end = self.checked_end(offset, buf.len())?;
         self.ensure_range_committed(offset, buf.len())?;
         if self.data.len() < end {
+            self.data
+                .try_reserve(end - self.data.len())
+                .map_err(|_| ZxError::ErrNoMemory)?;
             self.data.resize(end, 0);
         }
         self.data[offset..end].copy_from_slice(buf);
@@ -281,8 +334,11 @@ impl Vmo {
     /// Decommit pages for a range
     pub fn decommit(&mut self, offset: usize, len: usize) -> ZxResult {
         self.checked_end(offset, len)?;
-        let start_page = offset / crate::kernel_lowlevel::memory::PAGE_SIZE;
-        let end_page = (offset + len) / crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let start_page = offset / PAGE_SIZE;
+        let end_page = offset
+            .checked_add(len)
+            .ok_or(ZxError::ErrOutOfRange)?
+            / PAGE_SIZE;
 
         if let Some(ref mut pfns) = self.pfns {
             for i in start_page..end_page.min(pfns.len()) {
@@ -329,8 +385,8 @@ impl Vmo {
 
     /// Create a child VMO
     pub fn create_child(&self, resizable: bool, _offset: usize, size: usize) -> ZxResult<Self> {
-        let page_count = (size + crate::kernel_lowlevel::memory::PAGE_SIZE - 1)
-            / crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let page_count = pages(size);
+        let _ = Self::checked_byte_size(page_count).ok_or(ZxError::ErrOutOfRange)?;
         if let Some(mut child) = Self::new_paged(page_count) {
             child.resizable = resizable;
             if resizable {
@@ -344,8 +400,8 @@ impl Vmo {
 
     /// Create a slice of this VMO
     pub fn create_slice(&self, _offset: usize, size: usize) -> ZxResult<Self> {
-        let page_count = (size + crate::kernel_lowlevel::memory::PAGE_SIZE - 1)
-            / crate::kernel_lowlevel::memory::PAGE_SIZE;
+        let page_count = pages(size);
+        let _ = Self::checked_byte_size(page_count).ok_or(ZxError::ErrOutOfRange)?;
         if let Some(mut child) = Self::new_paged(page_count) {
             child.vmo_type = VmoType::Paged;
             Ok(child)

@@ -6005,6 +6005,16 @@ fn print_hermes_posix_counts(
             }
         }
     }
+    if phase.failed > 0 {
+        let mut test_id = [0u8; 256];
+        let len = crate::user_level::services::posix_test::last_fail_test_ids(&mut test_id);
+        if len > 0 {
+            if let Ok(id) = core::str::from_utf8(&test_id[..len]) {
+                ctx.serial.write_str(" last-fail=");
+                ctx.serial.write_str(id);
+            }
+        }
+    }
     ctx.serial.write_str("\n");
 }
 

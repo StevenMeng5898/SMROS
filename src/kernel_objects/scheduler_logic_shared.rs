@@ -265,6 +265,26 @@ macro_rules! smros_sched_wake_step {
     }};
 }
 
+pub fn sched_block_core<S: Copy>(
+    state: S,
+    token: bool,
+    blocked: S,
+    runnable: bool,
+) -> (S, bool, u8) {
+    smros_sched_block_step!(state, token, blocked, runnable)
+}
+
+pub fn sched_wake_core<S: Copy>(
+    state: S,
+    token: bool,
+    ready: S,
+    is_blocked: bool,
+    runnable: bool,
+    post_token: bool,
+) -> (S, bool, u8) {
+    smros_sched_wake_step!(state, token, ready, is_blocked, runnable, post_token)
+}
+
 #[allow(unused_macros)]
 macro_rules! smros_sched_publish_transition_body {
     ($state:expr, $suspended:expr, $blocked:expr, $ready:expr) => {{
