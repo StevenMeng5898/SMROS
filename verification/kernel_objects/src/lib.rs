@@ -1,5 +1,12 @@
 use vstd::prelude::*;
 
+#[allow(dead_code)]
+mod vmo_runtime_shared {
+    extern crate alloc;
+    use alloc::vec::Vec;
+    include!("../../../src/kernel_objects/vmo_logic_shared.rs");
+}
+
 #[allow(dead_code, unused_macros)]
 mod scheduler_runtime_macro_checks {
     include!("../../../src/kernel_objects/scheduler_logic_shared.rs");

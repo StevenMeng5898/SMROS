@@ -7750,6 +7750,29 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(vmo.contains("page_count.checked_mul(PAGE_SIZE)"));
     assert!(vmo.contains("try_reserve(page_count)"));
     assert!(vmo.contains("try_reserve(size)"));
+    let set_len = braced_body(
+        &vmo[vmo
+            .find("pub fn set_len(&mut self, new_size: usize)")
+            .expect("VMO set_len")..],
+    );
+    let reserve = set_len
+        .find("vmo_reserve_grow(")
+        .expect("set_len must reserve pfn and data capacity first");
+    let push = set_len
+        .find("vmo_push_grown_frames(")
+        .expect("set_len must push frames only after reserve");
+    assert!(
+        reserve < push,
+        "VMO grow must try_reserve pfn and data before allocating page frames"
+    );
+    assert!(
+        set_len.contains("PageFrameAllocator::free(pfn)"),
+        "failed grow must free frames already taken in this set_len"
+    );
+    let logic = std::fs::read_to_string(repository.join("src/kernel_objects/vmo_logic_shared.rs"))
+        .expect("read VMO grow helpers");
+    assert!(logic.contains("pub fn vmo_reserve_grow"));
+    assert!(logic.contains("pub fn vmo_push_grown_frames"));
     assert!(!vmo.contains("Vec::with_capacity("));
     assert!(!vmo.contains("vec![0; size]"));
     assert!(!vmo.contains("vec![0; rounded_size]"));

@@ -216,6 +216,9 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/kernel_objects/vmo.rs`
   - 待证明
+- `src/kernel_objects/vmo_logic_shared.rs`
+  - 待证明
+    Grow-reservation helpers. Included beside the kernel-object harness, not inside `verus!`.
 - `src/main.rs`
   - 待证明
 - `src/main_logic.rs`

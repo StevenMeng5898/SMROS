@@ -10,6 +10,8 @@ use crate::kernel_lowlevel::memory::{PageFrameAllocator, PAGE_SIZE};
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicU32;
 
+include!("vmo_logic_shared.rs");
+
 /// Hard cap on one VMO's committed byte size. Matches the per-process kernel
 /// budget so a 64-bit guest size cannot exhaust the shared heap.
 pub const ZX_VMO_MAX_SIZE: usize = KERNEL_BUDGET_PROCESS_LIMIT_BYTES;
@@ -266,15 +268,34 @@ impl Vmo {
 
         if new_page_count > self.page_count {
             let additional = new_page_count - self.page_count;
+            let extra_bytes = rounded_size.saturating_sub(self.data.len());
+            {
+                let pfns = &mut self.pfns;
+                let data = &mut self.data;
+                vmo_reserve_grow(
+                    additional,
+                    extra_bytes,
+                    |n| match pfns {
+                        Some(vec) => vec.try_reserve(n).map_err(|_| ZxError::ErrNoMemory),
+                        None => Ok(()),
+                    },
+                    |n| {
+                        if n == 0 {
+                            Ok(())
+                        } else {
+                            data.try_reserve(n).map_err(|_| ZxError::ErrNoMemory)
+                        }
+                    },
+                )?;
+            }
             if let Some(ref mut pfns) = self.pfns {
-                pfns.try_reserve(additional).map_err(|_| ZxError::ErrNoMemory)?;
-                for _ in 0..additional {
-                    if let Some(pfn) = PageFrameAllocator::alloc() {
-                        pfns.push(Some(pfn));
-                    } else {
-                        return Err(ZxError::ErrNoMemory);
-                    }
-                }
+                vmo_push_grown_frames(
+                    pfns,
+                    additional,
+                    || PageFrameAllocator::alloc(),
+                    |pfn| PageFrameAllocator::free(pfn),
+                    ZxError::ErrNoMemory,
+                )?;
             }
         } else if new_page_count < self.page_count {
             let remove = self.page_count - new_page_count;
@@ -287,10 +308,6 @@ impl Vmo {
             }
         }
 
-        if rounded_size > self.data.len() {
-            let extra = rounded_size - self.data.len();
-            self.data.try_reserve(extra).map_err(|_| ZxError::ErrNoMemory)?;
-        }
         self.page_count = new_page_count;
         self.size = rounded_size;
         self.data.resize(rounded_size, 0);

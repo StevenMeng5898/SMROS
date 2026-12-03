@@ -9390,6 +9390,72 @@ mod linux_futex_logic {
     }
 }
 
+mod vmo_logic {
+    use std::vec::Vec;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/vmo_logic_shared.rs"
+    ));
+
+    #[test]
+    fn grow_reserves_capacity_before_any_frame_is_pushed() {
+        use core::cell::Cell;
+        let pfn_n = Cell::new(0usize);
+        let data_n = Cell::new(0usize);
+        vmo_reserve_grow(
+            3,
+            12,
+            |n| {
+                pfn_n.set(n);
+                Ok::<(), &'static str>(())
+            },
+            |n| {
+                data_n.set(n);
+                Ok(())
+            },
+        )
+        .expect("reserve");
+        assert_eq!(pfn_n.get(), 3);
+        assert_eq!(data_n.get(), 12);
+
+        let pfn_n = Cell::new(0usize);
+        let data_n = Cell::new(0usize);
+        let err = vmo_reserve_grow(
+            2,
+            8,
+            |n| {
+                pfn_n.set(n);
+                Err("pfn-oom")
+            },
+            |n| {
+                data_n.set(n);
+                Ok(())
+            },
+        );
+        assert_eq!(err, Err("pfn-oom"));
+        assert_eq!(pfn_n.get(), 2);
+        assert_eq!(data_n.get(), 0);
+    }
+
+    #[test]
+    fn grow_rolls_back_pushed_frames_when_a_later_alloc_fails() {
+        let mut pfns = vec![Some(1u64)];
+        let mut live = vec![1u64];
+        let mut next = [2u64, 3, 4].into_iter();
+        let err = vmo_push_grown_frames(
+            &mut pfns,
+            3,
+            || next.next().filter(|pfn| *pfn != 4),
+            |pfn| live.retain(|live| *live != pfn),
+            "oom",
+        );
+        assert_eq!(err, Err("oom"));
+        assert_eq!(pfns, vec![Some(1)]);
+        assert_eq!(live, vec![1]);
+    }
+}
+
 mod kernel_object_logic {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
