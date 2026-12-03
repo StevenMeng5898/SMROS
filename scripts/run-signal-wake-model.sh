@@ -9,7 +9,7 @@ cd "$ROOT"
 export PATH="$ROOT/.tools/herd7/current:$ROOT/.tools/cbmc/current:$PATH"
 SRC="$ROOT/verification/signal/signal_wake.c"
 LITMUS="$ROOT/verification/signal/litmus"
-CBMC_FLAGS=(--function cbmc_signal_wake -DCBMC --unwind 7 --unwinding-assertions
+CBMC_FLAGS=(--function cbmc_signal_wake -DCBMC --unwind 8 --unwinding-assertions
     --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check)
 
 fail=0
@@ -79,6 +79,7 @@ expect MUT_ROLLBACK FAILED P1 -DMUT_ROLLBACK
 expect MUT_TIMER_DISCARD FAILED P1 -DMUT_TIMER_DISCARD
 expect MUT_FAILED_NO_WAKE FAILED P2 -DMUT_FAILED_NO_WAKE
 expect MUT_SPLIT_SENDER FAILED P1 -DMUT_SPLIT_SENDER
+expect MUT_REQUIRE_BLOCKED FAILED P1 -DMUT_REQUIRE_BLOCKED
 expect FIXED SUCCESSFUL -DFIXED
 
 run_herd() {

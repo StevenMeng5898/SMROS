@@ -5692,9 +5692,20 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
     assert!(!task.contains("scheduler_state != Some(thread::ThreadState::Blocked)"));
     assert!(!task.contains("runtime.tasks.block(tid, scheduler_thread, reason)"));
     assert!(task.contains("pub(crate) fn on_timer_tick("));
+    assert!(task.contains("pub(crate) fn wake_signal_waiter("));
+    assert!(task.contains("pub(crate) fn reblock_current_signal_wait("));
+    let expire = braced_body(
+        &task_logic[task_logic
+            .find("pub(crate) fn expire_one_signal_wait(")
+            .expect("signal wait expiry")..],
+    );
+    assert!(
+        !expire.contains("LinuxTaskState::Blocked"),
+        "T1 must expire a Waiting wait even if Linux is already Runnable"
+    );
     let readme = std::fs::read_to_string(repository.join("verification/signal/README.md"))
         .expect("signal-wake README");
-    for tag in ["W0", "W1", "W1F", "S0", "S2", "S3", "T1", "L"] {
+    for tag in ["W0", "W1", "W1F", "W1R", "S0", "S2", "S3", "T1", "L"] {
         let needle = format!("model: {tag}");
         assert!(
             task.contains(&needle) || scheduler.contains(&needle) || syscall.contains(&needle),

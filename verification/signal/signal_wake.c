@@ -4,8 +4,9 @@
  *   W0  linux_task.rs prepare_signal_wait / with_task_and_process_signals
  *   W1  scheduler.rs block_thread (smros_sched_block_step)
  *   W1F linux_task.rs abort_current_signal_wait
+ *   W1R linux_task.rs reblock_current_signal_wait
  *   S0  linux_task.rs route_process_signal  (FIXED: one CS; MUT_SPLIT_SENDER: split)
- *   S2  linux_task.rs wake_blocked_outcome / commit_wake
+ *   S2  linux_task.rs wake_blocked_outcome / wake_signal_waiter / commit_wake
  *   S3  scheduler.rs wake_or_post_token
  *   T1  linux_task.rs on_timer_tick
  *
@@ -17,7 +18,8 @@
  *   MUT_PRECHECK              unlocked Blocked pre-check (window A)
  *   MUT_FAILED_NO_WAKE        W1F cancels wait without restoring runnable
  *   MUT_SPLIT_SENDER          S0 find / queue / complete are separate CSs
- *   FIXED                     nested prepare; nested route; token; no rollback
+ *   MUT_REQUIRE_BLOCKED       S0/T1 ignore a waiter whose Linux task is Runnable
+ *   FIXED                     nested prepare; nested route; token; wake without Linux Blocked
  *
  * Properties: P1 no lost wakeup, P2 runtime/TCB agree, P3 no EAGAIN with
  * wait still installed, P4 no leftover token after the wait ends, P5
@@ -89,7 +91,7 @@ static int p1_lost_wakeup(void)
 
 static int p2_runtime_tcb(void)
 {
-    if (sched_blocked && !linux_blocked && !wake_pending && !complete) {
+    if (sched_blocked && !linux_blocked && !wake_pending && !complete && !wait_on) {
         return 1;
     }
     if (linux_blocked && !wait_on && !complete) {
@@ -157,6 +159,7 @@ static void waiter_block(void)
     sched_blocked = 1;
 }
 
+#if defined(MUT_FAILED_NO_WAKE) || defined(MUT_SPLIT_SENDER)
 /* W1F */
 static void waiter_failed(void)
 {
@@ -173,6 +176,7 @@ static void waiter_failed(void)
     returned_eagain = 1;
 #endif
 }
+#endif
 
 static void sender_complete_locked(void)
 {
@@ -183,6 +187,13 @@ static void sender_complete_locked(void)
     }
 #ifdef MUT_PRECHECK
     if (!sched_blocked) {
+        pending = 1;
+        sender_queued = 1;
+        return;
+    }
+#endif
+#ifdef MUT_REQUIRE_BLOCKED
+    if (!linux_blocked) {
         pending = 1;
         sender_queued = 1;
         return;
@@ -200,10 +211,8 @@ static void sender_complete_locked(void)
     wait_on = 0;
     return;
 #endif
-    if (linux_blocked) {
-        linux_blocked = 0;
-        complete = 1;
-    }
+    complete = 1;
+    linux_blocked = 0;
     if (sched_blocked) {
         sched_blocked = 0;
         wait_on = 0;
@@ -250,12 +259,37 @@ static void sender_wake(void)
 }
 #endif
 
+/* Spurious Linux commit_wake that does not complete the wait. */
+static void spurious_linux_wake(void)
+{
+    if (linux_blocked && wait_on && !complete) {
+        linux_blocked = 0;
+    }
+}
+
+/* W1R */
+static void waiter_reblock(void)
+{
+    if (!wait_on || complete || linux_blocked) {
+        return;
+    }
+#ifndef MUT_REQUIRE_BLOCKED
+    linux_blocked = 1;
+#endif
+}
+
 /* T1 */
 static void timer_expire(void)
 {
     if (!wait_on || complete) {
         return;
     }
+#ifdef MUT_REQUIRE_BLOCKED
+    if (!linux_blocked) {
+        discarded = 1;
+        return;
+    }
+#endif
     complete = 1;
 #ifdef MUT_TIMER_DISCARD
     if (!sched_blocked) {
@@ -264,9 +298,7 @@ static void timer_expire(void)
         return;
     }
 #endif
-    if (linux_blocked) {
-        linux_blocked = 0;
-    }
+    linux_blocked = 0;
 #ifndef MUT_NO_TOKEN
     if (sched_blocked) {
         sched_blocked = 0;
@@ -323,7 +355,7 @@ void cbmc_signal_wake(void)
             sender_wake();
         }
 #else
-        unsigned who = __VERIFIER_nondet_uint() % 5u;
+        unsigned who = __VERIFIER_nondet_uint() % 7u;
         if (who == 0) {
             waiter_prepare();
         } else if (who == 1) {
@@ -336,8 +368,12 @@ void cbmc_signal_wake(void)
             waiter_block();
         } else if (who == 3) {
             sender_wake();
-        } else {
+        } else if (who == 4) {
             timer_expire();
+        } else if (who == 5) {
+            spurious_linux_wake();
+        } else {
+            waiter_reblock();
         }
 #endif
         check_properties();

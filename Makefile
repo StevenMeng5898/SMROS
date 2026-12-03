@@ -424,7 +424,7 @@ cbmc-futex:
 	exit $$status
 
 # CBMC + herd7 gate for the SignalWait/SignalSuspend wakeup protocol.
-# Eight mutant variants must be VERIFICATION FAILED; FIXED SUCCESSFUL.
+# Mutant variants must be VERIFICATION FAILED; FIXED SUCCESSFUL.
 # Missing herd7 is a failure.
 signal-wake-model:
 	@mkdir -p verification/logs

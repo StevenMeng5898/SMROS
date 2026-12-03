@@ -441,6 +441,7 @@ pub(crate) fn take_current_signal_wait_outcome() -> Result<Option<LinuxSignalWai
 
 /// Restore Linux Blocked after a spurious commit_wake so timer/sender can
 /// still find this waiter. No-op if the wait is gone or already blocked.
+/// model: W1R
 pub(crate) fn reblock_current_signal_wait(reason: LinuxBlockReason) -> Result<bool, SysError> {
     let scheduler_thread = scheduler::scheduler().current();
     with_runtime(|runtime| {
@@ -1039,6 +1040,7 @@ pub(crate) fn wake_blocked(tid: usize, scheduler_thread: usize, reason: LinuxBlo
 
 /// Unstick a signal waiter after the wait is decided. Linux may already be
 /// Runnable from a previous token; still post/wake the TCB.
+/// model: S2
 pub(crate) fn wake_signal_waiter(
     tid: usize,
     scheduler_thread: usize,

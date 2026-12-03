@@ -19,8 +19,9 @@ Each `// model:` tag in `src/` must match a row here.
 | W0 | `src/syscall/linux_task.rs` `prepare_signal_wait` / `with_task_and_process_signals` |
 | W1 | `src/kernel_objects/scheduler.rs` `block_thread` (`smros_sched_block_step!`) |
 | W1F | `src/syscall/linux_task.rs` `abort_current_signal_wait` |
+| W1R | `src/syscall/linux_task.rs` `reblock_current_signal_wait` |
 | S0 | `src/syscall/linux_task.rs` `route_process_signal` |
-| S2 | `src/syscall/linux_task.rs` `wake_blocked_outcome` / `commit_wake` |
+| S2 | `src/syscall/linux_task.rs` `wake_blocked_outcome` / `wake_signal_waiter` / `commit_wake` |
 | S3 | `src/kernel_objects/scheduler.rs` `wake_or_post_token` |
 | T1 | `src/syscall/linux_task.rs` `on_timer_tick` |
 | L | `src/kernel_objects/scheduler.rs` `SchedLock::lock_global` |
@@ -29,7 +30,7 @@ Each `// model:` tag in `src/` must match a row here.
 
 CBMC (`verification/signal/signal_wake.c`):
 
-- `CURRENT`, `TIMER`, `MUTANT_A`, `MUTANT_C`, `MUT_NO_TOKEN`, `MUT_PRECHECK`, `MUT_ROLLBACK`, `MUT_TIMER_DISCARD`, `MUT_SPLIT_SENDER`: `VERIFICATION FAILED` (P1)
+- `CURRENT`, `TIMER`, `MUTANT_A`, `MUTANT_C`, `MUT_NO_TOKEN`, `MUT_PRECHECK`, `MUT_ROLLBACK`, `MUT_TIMER_DISCARD`, `MUT_SPLIT_SENDER`, `MUT_REQUIRE_BLOCKED`: `VERIFICATION FAILED` (P1)
 - `MUT_FAILED_NO_WAKE`: `VERIFICATION FAILED` (P2)
 - `FIXED`: `VERIFICATION SUCCESSFUL`
 

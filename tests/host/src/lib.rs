@@ -14565,6 +14565,7 @@ mod signal_wake_protocol {
         split_sender: bool,
         no_token: bool,
         precheck: bool,
+        require_blocked: bool,
     }
 
     fn lost(wait_on: bool, pending: bool, complete: bool, token: bool, sched_blocked: bool) -> bool {
@@ -14579,6 +14580,7 @@ mod signal_wake_protocol {
         complete: bool,
         token: bool,
         sched_blocked: bool,
+        linux_blocked: bool,
         found: bool,
         queued: bool,
         state: HostState,
@@ -14591,12 +14593,14 @@ mod signal_wake_protocol {
                     s.complete = true;
                 } else {
                     s.wait_on = true;
+                    s.linux_blocked = true;
                 }
             }
             1 if s.wait_on && !s.sched_blocked => {
                 if s.token {
                     s.token = false;
                     s.wait_on = false;
+                    s.linux_blocked = false;
                 } else {
                     let (state, token, code) =
                         smros_sched_block_step!(s.state, s.token, HostState::Blocked, true);
@@ -14621,8 +14625,13 @@ mod signal_wake_protocol {
                     s.pending = true;
                     return s;
                 }
+                if p.require_blocked && s.wait_on && !s.linux_blocked {
+                    s.pending = true;
+                    return s;
+                }
                 if s.wait_on {
                     s.complete = true;
+                    s.linux_blocked = false;
                     if s.sched_blocked {
                         s.sched_blocked = false;
                         s.wait_on = false;
@@ -14632,6 +14641,12 @@ mod signal_wake_protocol {
                 } else {
                     s.pending = true;
                 }
+            }
+            3 if s.linux_blocked && s.wait_on && !s.complete => {
+                s.linux_blocked = false;
+            }
+            4 if s.wait_on && !s.complete && !s.linux_blocked && !p.require_blocked => {
+                s.linux_blocked = true;
             }
             _ => {}
         }
@@ -14645,7 +14660,7 @@ mod signal_wake_protocol {
         if depth == 0 {
             return false;
         }
-        for who in 0..3u8 {
+        for who in 0..5u8 {
             if dfs(apply(s, p, who), p, depth - 1) {
                 return true;
             }
@@ -14661,6 +14676,7 @@ mod signal_wake_protocol {
                 complete: false,
                 token: false,
                 sched_blocked: false,
+                linux_blocked: false,
                 found: false,
                 queued: false,
                 state: HostState::Running,
@@ -14676,6 +14692,7 @@ mod signal_wake_protocol {
             split_sender: false,
             no_token: false,
             precheck: false,
+            require_blocked: false,
         }));
     }
 
@@ -14685,6 +14702,7 @@ mod signal_wake_protocol {
             split_sender: false,
             no_token: true,
             precheck: false,
+            require_blocked: false,
         }));
     }
 
@@ -14694,6 +14712,7 @@ mod signal_wake_protocol {
             split_sender: false,
             no_token: false,
             precheck: true,
+            require_blocked: false,
         }));
     }
 
@@ -14703,6 +14722,17 @@ mod signal_wake_protocol {
             split_sender: true,
             no_token: false,
             precheck: false,
+            require_blocked: false,
+        }));
+    }
+
+    #[test]
+    fn harness_detects_require_linux_blocked() {
+        assert!(step_protocol(Protocol {
+            split_sender: false,
+            no_token: false,
+            precheck: false,
+            require_blocked: true,
         }));
     }
 
