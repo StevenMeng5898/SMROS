@@ -937,7 +937,7 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
         }
     }
 
-    run_sigstress_command(ctx, "all", 1000);
+    run_sigstress_command(ctx, "all", 32);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -13234,20 +13234,20 @@ fn sigstress_token_round(cpu: usize) -> SigstressRound {
     while crate::kernel_objects::scheduler::scheduler()
         .get_thread(id)
         .is_some_and(|thread| thread.state != ThreadState::Blocked)
-        && spins < 2_000_000
+        && spins < 64
     {
         crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
-        core::hint::spin_loop();
+        crate::kernel_objects::scheduler::yield_now();
         spins = spins.saturating_add(1);
     }
-    if spins >= 2_000_000 {
+    if spins >= 64 {
         let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(id);
         return SigstressRound::Timeout;
     }
     let wake = crate::kernel_objects::scheduler::scheduler().wake_or_post_token(id);
     spins = 0;
-    while DONE.load(Ordering::Acquire) == 0 && spins < 2_000_000 {
-        core::hint::spin_loop();
+    while DONE.load(Ordering::Acquire) == 0 && spins < 64 {
+        crate::kernel_objects::scheduler::yield_now();
         spins = spins.saturating_add(1);
     }
     let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(id);

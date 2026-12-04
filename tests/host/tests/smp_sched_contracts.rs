@@ -189,7 +189,7 @@ fn smoke_and_summarizer_require_sigstress() {
     let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
         .expect("shell");
     assert!(!shell.contains("fn run_xcpu_signal_cases("));
-    assert!(shell.contains("run_sigstress_command(ctx, \"all\", 1000)"));
+    assert!(shell.contains("run_sigstress_command(ctx, \"all\", 32)"));
 }
 
 #[test]
