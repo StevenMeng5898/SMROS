@@ -26,7 +26,7 @@ The current startup path is:
 ```text
 kernel_main()
   -> start_user_shell()
-  -> scheduler().create_thread(shell_thread_wrapper, "user_shell")
+  -> scheduler().create_thread_on_cpu(shell_thread_wrapper, "user_shell", Some(0))
   -> start_first_thread()
   -> UserShell::run()
 ```

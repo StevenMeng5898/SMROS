@@ -1040,10 +1040,10 @@ fn scheduler_irq_work_is_owned_by_cpu0() {
             .expect("shared timer work")..],
     );
     let cpu0 = timer
-        .find("if current_cpu_id() == 0")
+        .find("let elapsed = claim_timer_tick(now)")
         .expect("CPU0 scheduler owner guard");
-    let cpu0_body = braced_body(&timer[cpu0..]);
-    assert!(cpu0_body.contains("scheduler().on_timer_tick()"));
+    let cpu0_body = braced_body(&timer[timer[..cpu0].rfind("if current_cpu_id() == 0").expect("cpu0")..]);
+    assert!(cpu0_body.contains("on_timer_tick()"));
     assert!(cpu0_body.contains("record_trace_sample("));
     assert!(!timer[..cpu0].contains("scheduler().on_timer_tick()"));
     assert!(!timer[..cpu0].contains("scheduler().record_trace_sample"));
@@ -8765,8 +8765,9 @@ fn linux_scheduler_policy_and_priority_are_process_state_inherited_by_fork() {
             .expect("sched_setaffinity implementation")..],
     );
     assert!(setaffinity.contains("linux_sched_target_task(pid)"));
-    assert!(setaffinity.contains("linux_sched_affinity_mask_intersects_at("));
+    assert!(setaffinity.contains("linux_sched_affinity_keeps_cpu0("));
     assert!(setaffinity.contains("set_thread_cpu_affinity("));
+    assert!(setaffinity.contains("Some(0)"));
 
     let dispatch = braced_body(
         &syscall[syscall

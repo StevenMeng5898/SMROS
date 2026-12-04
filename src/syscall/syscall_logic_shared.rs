@@ -457,6 +457,31 @@ where
 
 pub(crate) const LINUX_SCHED_ONLINE_CPU_COUNT: usize = 1;
 
+/// Linux tasks stay on CPU0 this round. A mask is usable only if CPU0 is set.
+pub(crate) const fn linux_sched_affinity_keeps_cpu0(mask_has_cpu0: bool, mask_empty: bool) -> bool {
+    mask_has_cpu0 && !mask_empty
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinuxPosixTimerDeliveryStep {
+    Consume,
+    Overrun,
+    Retry,
+}
+
+pub(crate) const fn posix_timer_delivery_step(
+    queued: bool,
+    eagain: bool,
+) -> LinuxPosixTimerDeliveryStep {
+    if queued {
+        LinuxPosixTimerDeliveryStep::Consume
+    } else if eagain {
+        LinuxPosixTimerDeliveryStep::Overrun
+    } else {
+        LinuxPosixTimerDeliveryStep::Retry
+    }
+}
+
 pub(crate) const fn linux_sched_online_cpu_count() -> usize {
     LINUX_SCHED_ONLINE_CPU_COUNT
 }

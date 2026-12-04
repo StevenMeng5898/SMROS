@@ -326,7 +326,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/syscall/syscall_logic_shared.rs`
   - 待证明
-    Dozens of plain helpers (`linux_exit_status`, clock-id predicates, epoll reject, and others) are absent from func-details. Macro wrappers in the harness do not cover the file.
+    Dozens of plain helpers (`linux_exit_status`, clock-id predicates, epoll reject, and others) are absent from func-details. Macro wrappers in the harness do not cover the file. `posix_timer_delivery_step` is proven by `verified_posix_timer_delivery_step` (`queued && !eagain ==> Consume`, failure without EAGAIN is Retry).
 - `src/syscall/uaccess.rs`
   - 待证明
     Per-thread SPSR slot and EL0 detection. The range predicate is proven in uaccess_logic_shared.rs.

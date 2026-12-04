@@ -1189,6 +1189,24 @@ mod syscall_logic {
         assert!(!linux_sched_affinity_mask_intersects(&[0b0001_0000]));
         assert!(!linux_sched_affinity_mask_intersects(&[0]));
         assert!(!linux_sched_affinity_mask_intersects(&[]));
+
+        assert!(linux_sched_affinity_keeps_cpu0(true, false));
+        assert!(!linux_sched_affinity_keeps_cpu0(false, false));
+        assert!(!linux_sched_affinity_keeps_cpu0(true, true));
+        assert!(!linux_sched_affinity_keeps_cpu0(false, true));
+
+        assert_eq!(
+            posix_timer_delivery_step(true, false),
+            LinuxPosixTimerDeliveryStep::Consume
+        );
+        assert_eq!(
+            posix_timer_delivery_step(false, true),
+            LinuxPosixTimerDeliveryStep::Overrun
+        );
+        assert_eq!(
+            posix_timer_delivery_step(false, false),
+            LinuxPosixTimerDeliveryStep::Retry
+        );
     }
 
     #[test]

@@ -701,15 +701,21 @@ fn process_timer_work() -> bool {
         .is_some_and(|deadline| deadline <= now_nanoseconds);
     // Deliver an overdue POSIX timer before waking sleepers. A catch-up
     // interrupt can make a 0.5s SIGEV_THREAD timer and a later sleep due
-    // together; the helper must run before that sleep returns.
-    if posix_timer_deadline_due {
+    // together; the helper must run before that sleep returns. Expiry is
+    // CPU0-only: MEMORY_SYSCALL_STATE is unlocked, and non-boot CPUs return
+    // EINVAL from Linux signal state.
+    if posix_timer_deadline_due && current_cpu_id() == 0 {
         crate::syscall::deliver_linux_posix_timer_signals_from_irq();
     }
     // SBI timers are per-hart, so a precision sleeper may be woken by any
     // CPU's compare interrupt. The shared task table makes this idempotent.
     let precision_woke_task = crate::syscall::linux_task::on_precision_timer(now_nanoseconds);
     let next_sleep_deadline = crate::syscall::linux_task::next_precision_sleep_deadline();
-    let next_posix_timer_deadline = crate::syscall::next_linux_posix_timer_deadline();
+    let next_posix_timer_deadline = if current_cpu_id() == 0 {
+        crate::syscall::next_linux_posix_timer_deadline()
+    } else {
+        None
+    };
     if let Some(deadline) = next_sleep_deadline
         .into_iter()
         .chain(next_posix_timer_deadline)

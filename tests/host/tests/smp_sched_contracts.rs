@@ -88,6 +88,44 @@ fn yield_paths_do_not_requeue_outside_sched_lock() {
 }
 
 #[test]
+fn posix_timers_stay_on_cpu0() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let main = std::fs::read_to_string(repository.join("src/main.rs")).expect("main");
+    let work = braced_body(
+        &main[main
+            .find("fn process_timer_work(")
+            .expect("process_timer_work")..],
+    );
+    let deliver = work
+        .find("deliver_linux_posix_timer_signals_from_irq()")
+        .expect("posix timer deliver");
+    let cpu0 = work[..deliver]
+        .rfind("current_cpu_id() == 0")
+        .expect("cpu0 guard");
+    assert!(cpu0 < deliver);
+
+    let syscall = std::fs::read_to_string(repository.join("src/syscall/syscall.rs"))
+        .expect("syscall");
+    let irq = braced_body(
+        &syscall[syscall
+            .find("pub fn deliver_linux_posix_timer_signals_from_irq(")
+            .expect("deliver")..],
+    );
+    let boot = irq
+        .find("LINUX_SIGNAL_STATE_CPU0_ONLY")
+        .expect("cpu0-only const");
+    let memory = irq
+        .find("with_initialized_memory_state")
+        .expect("memory state");
+    assert!(boot < memory);
+    assert!(!irq.contains("let _ = queue_process_linux_signal_and_wake_at"));
+
+    let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
+        .expect("shell");
+    assert!(shell.contains("create_thread_on_cpu(shell_thread_wrapper, \"user_shell\", Some(0))"));
+}
+
+#[test]
 fn signal_wake_model_lists_oncpu_handoff_litmus() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = std::fs::read_to_string(repository.join("scripts/run-signal-wake-model.sh"))

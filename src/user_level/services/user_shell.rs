@@ -13039,6 +13039,11 @@ fn cmd_sched_stat(ctx: &mut ShellContext) {
     }
     ctx.serial.write_str(" total=");
     print_u64(&mut ctx.serial, sched_total);
+    ctx.serial.write_str("\nposix_timer_delivery_errors=");
+    print_u64(
+        &mut ctx.serial,
+        crate::syscall::posix_timer_delivery_errors(),
+    );
     ctx.serial.write_str("\nlock_order_violations=");
     print_u64(
         &mut ctx.serial,
@@ -14400,8 +14405,8 @@ pub fn start_user_shell() {
     // In the future, this would create a user process and switch to EL0
     use crate::kernel_objects::scheduler::scheduler;
 
-    // Create thread bound to current CPU
-    let thread_id = scheduler().create_thread(shell_thread_wrapper, "user_shell");
+    // Linux signal/timer state is CPU0-only this round.
+    let thread_id = scheduler().create_thread_on_cpu(shell_thread_wrapper, "user_shell", Some(0));
 
     match thread_id {
         Some(id) => {

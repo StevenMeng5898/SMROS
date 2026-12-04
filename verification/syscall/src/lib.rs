@@ -2765,6 +2765,19 @@ fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
     smros_lock_order_allows_body!(held, next)
 }
 
+fn verified_posix_timer_delivery_step(queued: bool, eagain: bool) -> (out: u8)
+    ensures
+        queued ==> out == 0,
+        !queued && eagain ==> out == 1,
+        !queued && !eagain ==> out == 2,
+{
+    match posix_timer_delivery_step(queued, eagain) {
+        LinuxPosixTimerDeliveryStep::Consume => 0u8,
+        LinuxPosixTimerDeliveryStep::Overrun => 1u8,
+        LinuxPosixTimerDeliveryStep::Retry => 2u8,
+    }
+}
+
 fn verified_lock_order_after_acquire(held: u8, next: u8) -> (out: (u8, bool))
     ensures
         out.0 == (held | next),

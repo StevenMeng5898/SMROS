@@ -128,7 +128,8 @@ fn with_runtime<R>(operation: impl FnOnce(&mut LinuxTaskRuntime) -> R) -> R {
 }
 
 /// Unique entry that may hold task_rt and process_rt together.
-/// Lock order is task_rt → process_rt. Process signal state is CPU0-only until A7.
+/// Lock order is task_rt → process_rt. Linux signal state is CPU0-only
+/// (`LINUX_SIGNAL_STATE_CPU0_ONLY`) until a later multi-core signal PR.
 /// model: W0 / S0
 pub(crate) fn with_task_and_process_signals<R>(
     pid: usize,
@@ -138,7 +139,9 @@ pub(crate) fn with_task_and_process_signals<R>(
         &mut LinuxPendingSignals,
     ) -> R,
 ) -> Result<R, SysError> {
-    if !crate::kernel_lowlevel::smp::is_boot_cpu() {
+    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
+        && !crate::kernel_lowlevel::smp::is_boot_cpu()
+    {
         return Err(SysError::EINVAL);
     }
     with_runtime(|runtime| {

@@ -4356,6 +4356,11 @@ fn with_initialized_memory_state<R>(
 }
 
 static EL0_RAW_OBJECT_CLOSE: AtomicBool = AtomicBool::new(false);
+static POSIX_TIMER_DELIVERY_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+pub fn posix_timer_delivery_errors() -> u64 {
+    POSIX_TIMER_DELIVERY_ERRORS.load(Ordering::Relaxed)
+}
 
 struct RawObjectCloseGuard;
 
@@ -5827,7 +5832,9 @@ fn with_linux_process_signal_state<R>(
         &mut LinuxPendingSignals,
     ) -> R,
 ) -> Result<R, SysError> {
-    if !crate::kernel_lowlevel::smp::is_boot_cpu() {
+    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
+        && !crate::kernel_lowlevel::smp::is_boot_cpu()
+    {
         return Err(SysError::EINVAL);
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
@@ -5846,7 +5853,9 @@ fn with_linux_process_signal_state_for<R>(
         &mut LinuxPendingSignals,
     ) -> R,
 ) -> Result<R, SysError> {
-    if !crate::kernel_lowlevel::smp::is_boot_cpu() {
+    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
+        && !crate::kernel_lowlevel::smp::is_boot_cpu()
+    {
         return Err(SysError::EINVAL);
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
@@ -6794,6 +6803,11 @@ pub extern "C" fn complete_linux_signal_syscall_return(saved_regs: usize) {
 }
 
 pub fn expire_linux_real_timers_from_irq() {
+    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
+        && !crate::kernel_lowlevel::smp::is_boot_cpu()
+    {
+        return;
+    }
     if linux_task::kernel_dispatch_active() {
         return;
     }
@@ -6919,6 +6933,11 @@ fn release_current_posix_timer_running_deferrals() {
 }
 
 pub fn deliver_linux_posix_timer_signals_from_irq() {
+    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
+        && !crate::kernel_lowlevel::smp::is_boot_cpu()
+    {
+        return;
+    }
     if linux_task::kernel_dispatch_active() {
         return;
     }
@@ -6935,7 +6954,7 @@ pub fn deliver_linux_posix_timer_signals_from_irq() {
             break;
         }
         deliveries = deliveries.saturating_add(1);
-        let expired = with_initialized_memory_state(|state| {
+        let due = with_initialized_memory_state(|state| {
             for resources in &mut state.linux_process_resources {
                 for timer in &mut resources.posix_timers {
                     if timer.running_delivery_deferred(now_monotonic) {
@@ -6944,7 +6963,10 @@ pub fn deliver_linux_posix_timer_signals_from_irq() {
                     timer.clear_running_deferral();
                     let timer_deadline = timer
                         .due_monotonic_nanos(LINUX_REALTIME_OFFSET_NANOS.load(Ordering::SeqCst));
-                    if !timer.expire(now_monotonic, now_realtime) || timer.signal == 0 {
+                    let Some(deadline) = timer_deadline else {
+                        continue;
+                    };
+                    if deadline > now_monotonic || timer.signal == 0 {
                         continue;
                     }
                     let signal = timer.signal;
@@ -6966,10 +6988,40 @@ pub fn deliver_linux_posix_timer_signals_from_irq() {
             }
             None
         });
-        let Some(Some((pid, timer_deadline, record))) = expired else {
+        let Some(Some((pid, timer_deadline, record))) = due else {
             break;
         };
-        let _ = queue_process_linux_signal_and_wake_at(pid, record, timer_deadline);
+        let queued = queue_process_linux_signal_and_wake_at(pid, record, timer_deadline);
+        match syscall_logic::posix_timer_delivery_step(
+            queued.is_ok(),
+            matches!(queued, Err(SysError::EAGAIN)),
+        ) {
+            syscall_logic::LinuxPosixTimerDeliveryStep::Consume => {
+                let _ = with_initialized_memory_state(|state| {
+                    if let Some(resources) = state.process_resources_mut_if_exists(pid) {
+                        for timer in &mut resources.posix_timers {
+                            if timer.timer_id == record.timer_id {
+                                let _ = timer.expire(now_monotonic, now_realtime);
+                                break;
+                            }
+                        }
+                    }
+                });
+            }
+            syscall_logic::LinuxPosixTimerDeliveryStep::Overrun => {
+                let _ = with_initialized_memory_state(|state| {
+                    if let Some(resources) = state.process_resources_mut_if_exists(pid) {
+                        for timer in &mut resources.posix_timers {
+                            timer.catch_up_overrun(now_monotonic, now_realtime);
+                        }
+                    }
+                });
+            }
+            syscall_logic::LinuxPosixTimerDeliveryStep::Retry => {
+                POSIX_TIMER_DELIVERY_ERRORS.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+        }
     }
 }
 
@@ -11718,42 +11770,30 @@ pub fn sys_sched_setaffinity(pid: usize, len: usize, mask: usize) -> SysResult {
     }
     let mut offset = 0usize;
     let mut bytes = [0u8; 64];
-    let online_cpus = linux_sched_online_cpu_count();
-    let mut selected_cpu = None;
+    let mut has_cpu0 = false;
+    let mut any_cpu = false;
     while offset < len {
         let chunk = core::cmp::min(bytes.len(), len - offset);
         linux_copy_from_user(
             mask.checked_add(offset).ok_or(SysError::EFAULT)?,
             &mut bytes[..chunk],
         )?;
-        let _ = syscall_logic::linux_sched_affinity_mask_intersects_at(&bytes[..chunk], offset);
-        let mut byte_index = 0usize;
-        while byte_index < chunk {
-            let mut bit = 0usize;
-            while bit < 8 {
-                if bytes[byte_index] & (1u8 << bit) != 0 {
-                    let cpu = offset
-                        .checked_add(byte_index)
-                        .and_then(|index| index.checked_mul(8))
-                        .and_then(|index| index.checked_add(bit))
-                        .ok_or(SysError::EINVAL)?;
-                    if cpu >= online_cpus {
-                        return Err(SysError::EINVAL);
-                    }
-                    if selected_cpu.is_none() {
-                        selected_cpu = Some(cpu);
-                    }
-                }
-                bit += 1;
-            }
-            byte_index += 1;
+        if syscall_logic::linux_sched_affinity_mask_intersects_at(&bytes[..chunk], offset) {
+            has_cpu0 = true;
+        }
+        if bytes[..chunk].iter().any(|byte| *byte != 0)
+            || syscall_logic::linux_sched_affinity_mask_intersects(&bytes[..chunk])
+        {
+            any_cpu = true;
         }
         offset += chunk;
     }
-    let cpu = selected_cpu.ok_or(SysError::EINVAL)?;
+    if !syscall_logic::linux_sched_affinity_keeps_cpu0(has_cpu0, !any_cpu) {
+        return Err(SysError::EINVAL);
+    }
     if !scheduler::scheduler().set_thread_cpu_affinity(
         crate::kernel_lowlevel::thread::ThreadId(target.scheduler_thread),
-        Some(cpu),
+        Some(0),
     ) {
         return Err(SysError::ESRCH);
     }

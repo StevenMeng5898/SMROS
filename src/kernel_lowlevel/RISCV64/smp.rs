@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use super::lowlevel_logic;
 
 pub const MAX_CPUS: usize = include!(concat!(env!("OUT_DIR"), "/build_config.rs"));
+pub const LINUX_SIGNAL_STATE_CPU0_ONLY: bool = true;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuState {

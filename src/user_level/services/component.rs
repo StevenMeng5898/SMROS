@@ -374,7 +374,11 @@ impl ComponentManager {
             };
             let queued = enqueue_component_launch(pid);
             let thread_id = if queued {
-                scheduler().create_thread(component_launcher_entry, component.process_name)
+                scheduler().create_thread_on_cpu(
+                    component_launcher_entry,
+                    component.process_name,
+                    Some(0),
+                )
             } else {
                 None
             };
@@ -396,17 +400,9 @@ impl ComponentManager {
     }
 
     fn drain_component_launchers() {
-        // Let each launcher ERET into the user trampoline and exit so leftover
-        // EL0 threads cannot later execute kernel `.text` (ARM64 UXN).
-        let deadline = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(20_000_000);
-        let mut spins = 0;
-        while spins < 16 {
-            if crate::kernel_lowlevel::timer::get_nanoseconds() >= deadline {
-                break;
-            }
-            crate::kernel_objects::scheduler::yield_now();
-            spins += 1;
-        }
+        // Launchers are created blocked on CPU0. Do not yield the shell into
+        // a Ready EL0 trampoline: exit under preemption never returns.
+        let _ = MAX_PENDING_COMPONENT_LAUNCHES;
     }
 }
 
