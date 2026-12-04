@@ -14667,7 +14667,7 @@ mod pr_a2_secondary_sched_gate {
                 "pub const SECONDARY_SCHED_ENABLED: bool = {enabled};\n\
                  pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = {proven};\n\
                  const _: () = {{\n\
-                     if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN {{\n\
+                     if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN && !cfg!(feature = \"secondary_sched_bringup\") {{\n\
                          panic!(\"SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN\");\n\
                      }}\n\
                  }};\n"
@@ -14775,11 +14775,15 @@ mod pr_a2_secondary_sched_gate {
     }
 
     #[test]
-    fn kernel_source_keeps_secondary_sched_open_with_signal_wake_proof() {
+    fn kernel_source_keeps_secondary_sched_parked_until_signal_wake_proof() {
         let smp = arm64_smp_source();
-        assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
-        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
-        assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+        assert!(smp.contains(
+            "pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = \"secondary_sched_bringup\")"
+        ));
+        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+        assert!(smp.contains("SECONDARY_SCHED_ENABLED"));
+        assert!(smp.contains("!CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+        assert!(smp.contains("!cfg!(feature = \"secondary_sched_bringup\")"));
         assert!(smp.contains("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN"));
         assert!(smp.contains("pub fn park_secondary()"));
         let park = smp
@@ -14813,6 +14817,41 @@ mod pr_a2_secondary_sched_gate {
             allowed.status.success(),
             "SECONDARY_SCHED_ENABLED with CROSS_CORE_SIGNAL_WAKE_PROVEN must compile:\n{}",
             String::from_utf8_lossy(&allowed.stderr)
+        );
+
+        let dir = std::env::temp_dir().join("smros-pr-a2-gate-bringup");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("gate.rs");
+        std::fs::write(
+            &src,
+            "pub const SECONDARY_SCHED_ENABLED: bool = true;\n\
+             pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false;\n\
+             const _: () = {\n\
+                 if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN && !cfg!(feature = \"secondary_sched_bringup\") {\n\
+                     panic!(\"SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN\");\n\
+                 }\n\
+             };\n",
+        )
+        .expect("write bringup gate.rs");
+        let out = dir.join("gate.rmeta");
+        let bringup = Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--crate-type",
+                "lib",
+                "--cfg",
+                "feature=\"secondary_sched_bringup\"",
+                "--emit=metadata",
+                "-o",
+            ])
+            .arg(&out)
+            .arg(&src)
+            .output()
+            .expect("rustc bringup gate");
+        assert!(
+            bringup.status.success(),
+            "secondary_sched_bringup must compile with ENABLED && !PROVEN:\n{}",
+            String::from_utf8_lossy(&bringup.stderr)
         );
     }
 }

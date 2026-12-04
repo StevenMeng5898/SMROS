@@ -1389,9 +1389,13 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
             && secondary_entry.contains("elr_el2"),
         "PSCI secondary_entry must drop EL2 to EL1h before taking GICv3 IRQs"
     );
-    assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
-    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
-    assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+    assert!(smp.contains(
+        "pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = \"secondary_sched_bringup\")"
+    ));
+    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+    assert!(smp.contains("SECONDARY_SCHED_ENABLED"));
+    assert!(smp.contains("!CROSS_CORE_SIGNAL_WAKE_PROVEN"));
+    assert!(smp.contains("!cfg!(feature = \"secondary_sched_bringup\")"));
     assert!(secondary_body.contains("park_secondary()"));
     assert!(!secondary_body.contains("wait_for_event()"));
     assert!(!secondary_body.contains("wait_for_interrupt()"));
@@ -1400,8 +1404,9 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
         .split("cpu_local::install(cpu_id, read_mpidr())")
         .nth(1)
         .expect("cpu_local install in secondary_cpu_entry");
+    assert!(after_install.contains("if SECONDARY_SCHED_ENABLED"));
     assert!(after_install.contains("start_first_thread_for_cpu("));
-    assert!(!after_install.contains("park_secondary()"));
+    assert!(after_install.contains("park_secondary()"));
     assert!(!after_install.contains("wait_for_event()"));
     assert!(smp.contains("cpu_local::install(0,"));
     assert!(secondary_body.contains("cpu_local::install(cpu_id, read_mpidr())"));

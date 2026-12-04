@@ -52,6 +52,9 @@ SMROS_LOGICAL_CPUS ?= $(QEMU_SMP)
 # Host tests receive only -j; their Cargo profile stays untouched.
 SMROS_BUILD_JOBS ?= 4
 export SMROS_BUILD_JOBS
+# Optional kernel crate features, e.g. `make build SMROS_FEATURES=secondary_sched_bringup`.
+SMROS_FEATURES ?=
+CARGO_FEATURES := $(if $(strip $(SMROS_FEATURES)),--features '$(SMROS_FEATURES)',)
 QEMU_MEMORY ?= 2G
 SMOKE_QEMU_SMP ?= 4
 SMOKE_QEMU_MEMORY ?= 2G
@@ -87,9 +90,9 @@ build: guest-cases
 	@echo "SMROS build jobs: $(SMROS_BUILD_JOBS) (cargo -j $(SMROS_BUILD_JOBS), codegen-units $(SMROS_BUILD_JOBS))"
 	@echo "Building SMROS kernel for $(TARGET)..."
 	@if [ "$(TARGET)" = "aarch64-unknown-none" ]; then \
-		RUSTFLAGS='$(AARCH64_RUSTFLAGS)' SMROS_LOGICAL_CPUS='$(SMROS_LOGICAL_CPUS)' CARGO_PROFILE_RELEASE_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' CARGO_PROFILE_DEV_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' cargo build --release --target $(TARGET) -j $(SMROS_BUILD_JOBS); \
+		RUSTFLAGS='$(AARCH64_RUSTFLAGS)' SMROS_LOGICAL_CPUS='$(SMROS_LOGICAL_CPUS)' CARGO_PROFILE_RELEASE_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' CARGO_PROFILE_DEV_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' cargo build --release --target $(TARGET) -j $(SMROS_BUILD_JOBS) $(CARGO_FEATURES); \
 	else \
-		SMROS_LOGICAL_CPUS='$(SMROS_LOGICAL_CPUS)' CARGO_PROFILE_RELEASE_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' CARGO_PROFILE_DEV_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' cargo build --release --target $(TARGET) -j $(SMROS_BUILD_JOBS); \
+		SMROS_LOGICAL_CPUS='$(SMROS_LOGICAL_CPUS)' CARGO_PROFILE_RELEASE_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' CARGO_PROFILE_DEV_CODEGEN_UNITS='$(SMROS_BUILD_JOBS)' cargo build --release --target $(TARGET) -j $(SMROS_BUILD_JOBS) $(CARGO_FEATURES); \
 	fi
 	@if [ "$(TARGET)" = "riscv64gc-unknown-none-elf" ]; then \
 		echo "Using RISC-V ELF payload directly for QEMU: $(KERNEL)"; \
@@ -479,7 +482,7 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  all       - Build the kernel (default)"
-	@echo "  build     - Build the kernel"
+	@echo "  build     - Build the kernel (SMROS_FEATURES=... optional kernel crate features)"
 	@echo "  build-test - Build the production kernel image as a test"
 	@echo "  aarch64-warning-check - Build and link-check AArch64 with Rust warnings denied"
 	@echo "  host-fmt-check - Check formatting for the host unit-test crate"

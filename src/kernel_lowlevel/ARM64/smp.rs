@@ -14,12 +14,18 @@ pub const MAX_CPUS: usize = include!(concat!(env!("OUT_DIR"), "/build_config.rs"
 
 /// PR-A2: secondary CPUs stay parked. Do not set this without a cross-core
 /// signal-wake proof; the const assert below fails the build.
-pub const SECONDARY_SCHED_ENABLED: bool = true;
-/// PR-A8 SGI resched plus the wait/wake token is the cross-core signal-wake proof.
-pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true;
+///
+/// `secondary_sched_bringup` is a development-only Cargo feature so I3/A9
+/// work can run on secondaries while production stays gated (A2).
+pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = "secondary_sched_bringup");
+/// Cross-core signal-wake is not proven yet. Step 5 reopens this after evidence.
+pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false;
 
 const _: () = {
-    if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN {
+    if SECONDARY_SCHED_ENABLED
+        && !CROSS_CORE_SIGNAL_WAKE_PROVEN
+        && !cfg!(feature = "secondary_sched_bringup")
+    {
         panic!("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN");
     }
 };
@@ -644,10 +650,18 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     print_number(&mut serial, cpu_id);
     serial.write_str("] Interrupts unmasked\n");
 
-    serial.write_str("[CPU");
-    print_number(&mut serial, cpu_id);
-    serial.write_str("] starting scheduler on this CPU\n");
-    crate::kernel_objects::scheduler::start_first_thread_for_cpu(cpu_id as usize);
+    if SECONDARY_SCHED_ENABLED {
+        serial.write_str("[CPU");
+        print_number(&mut serial, cpu_id);
+        serial.write_str("] starting scheduler on this CPU\n");
+        crate::kernel_objects::scheduler::start_first_thread_for_cpu(cpu_id as usize);
+    } else {
+        mark_cpu_online();
+        serial.write_str("[CPU");
+        print_number(&mut serial, cpu_id);
+        serial.write_str("] parked in idle; scheduler stays on CPU0 until bound work exists\n");
+        park_secondary();
+    }
 }
 
 /// Park this secondary CPU. Masks CNTP and WFI-loops.
