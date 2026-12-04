@@ -7501,9 +7501,16 @@ pub(crate) fn linux_fd_write_bytes(fd: usize, buf: &[u8]) -> SysResult {
                 let _ = memory_state().set_description_offset(record.description_id, offset);
                 return Ok(written);
             }
-            compat::table()
+            let written = compat::table()
                 .write_bytes(HandleValue(handle), buf)
-                .map_err(|_| SysError::EIO)
+                .map_err(|_| SysError::EIO)?;
+            if record.object_type == ObjectType::LinuxPipe {
+                if let Some(waiter) = compat::table().take_queued_waiter(HandleValue(handle)) {
+                    let _ = scheduler::scheduler()
+                        .wake_or_post_token(crate::kernel_lowlevel::thread::ThreadId(waiter));
+                }
+            }
+            Ok(written)
         }
     }
 }
@@ -7538,6 +7545,16 @@ pub(crate) fn linux_fd_read_bytes(fd: usize, out: &mut [u8]) -> SysResult {
                     || linux_task::kernel_dispatch_active()
                 {
                     return Err(SysError::EAGAIN);
+                }
+                let waiter = scheduler::scheduler().current();
+                if compat::table().park_read_waiter(HandleValue(handle), waiter.0) {
+                    match scheduler::scheduler().block_thread(waiter) {
+                        scheduler::BlockThreadResult::Blocked
+                        | scheduler::BlockThreadResult::Raced => {}
+                        scheduler::BlockThreadResult::Failed => {
+                            let _ = compat::table().take_read_waiter(HandleValue(handle));
+                        }
+                    }
                 }
                 scheduler::schedule();
             }

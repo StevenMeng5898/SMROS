@@ -8062,6 +8062,19 @@ fn fuzzsc_second_invocation_does_not_block_on_leftover_linux_state() {
         read.contains("linux_task::kernel_dispatch_active()"),
         "blocking pipe reads must not schedule() forever during fuzzsc"
     );
+    assert!(
+        read.contains("park_read_waiter(") && read.contains("block_thread("),
+        "empty pipe reads must park and block so a CPU0-pinned child can run"
+    );
+
+    let write_start = syscall
+        .find("pub(crate) fn linux_fd_write_bytes(")
+        .expect("linux_fd_write_bytes");
+    let write = braced_body(&syscall[write_start..]);
+    assert!(
+        write.contains("take_queued_waiter(") && write.contains("wake_or_post_token("),
+        "pipe writes must wake the reader parked on the queued peer, not the write end"
+    );
 }
 
 #[test]

@@ -180,3 +180,29 @@ fn encoded_user_handle_close_only_closes_the_original_object() {
         CHANNEL_SIGNAL_PEER_CLOSED
     );
 }
+
+#[test]
+fn write_wakes_the_reader_parked_on_the_queued_peer() {
+    let mut table = CompatObjectTable::new();
+    let (read, write) = table.create_pair(ObjectType::EventPair).expect("pair");
+    assert!(table.park_read_waiter(read, 42));
+    assert_eq!(
+        table.take_read_waiter(write),
+        None,
+        "the write end must not own the blocked reader"
+    );
+    table.write_bytes(write, b"a").expect("write");
+    assert_eq!(table.take_queued_waiter(write), Some(42));
+    assert_eq!(table.take_read_waiter(read), None);
+}
+
+#[test]
+fn close_write_end_releases_the_blocked_reader() {
+    let mut table = CompatObjectTable::new();
+    let (read, write) = table.create_pair(ObjectType::EventPair).expect("pair");
+    assert!(table.park_read_waiter(read, 7));
+    let (closed, waiter, peer_waiter) = table.close_and_take_waiters(write);
+    assert!(closed);
+    assert_eq!(waiter, None);
+    assert_eq!(peer_waiter, Some(7));
+}

@@ -34,6 +34,7 @@ pub struct CompatObject {
     pub rights: u32,
     pub queue: VecDeque<u8>,
     pub closed: bool,
+    pub waiter: Option<usize>,
 }
 
 impl CompatObject {
@@ -54,6 +55,7 @@ impl CompatObject {
             rights,
             queue: VecDeque::new(),
             closed: false,
+            waiter: None,
         }
     }
 }
@@ -226,18 +228,32 @@ impl CompatObjectTable {
     }
 
     pub fn close(&mut self, handle: HandleValue) -> bool {
-        let Some(index) = self
-            .objects
-            .iter()
-            .position(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
-        else {
-            return false;
+        let (closed, waiter, peer_waiter) = self.close_and_take_waiters(handle);
+        if let Some(thread) = waiter {
+            wake_compat_waiter(thread);
+        }
+        if let Some(thread) = peer_waiter {
+            wake_compat_waiter(thread);
+        }
+        closed
+    }
+
+    pub fn close_and_take_waiters(
+        &mut self,
+        handle: HandleValue,
+    ) -> (bool, Option<usize>, Option<usize>) {
+        let Some(index) = self.objects.iter().position(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) else {
+            return (false, None, None);
         };
 
         let peer = self.objects[index].peer;
+        let waiter = self.objects[index].waiter.take();
         self.objects[index].closed = true;
         self.objects[index].queue.clear();
 
+        let mut peer_waiter = None;
         if let Some(peer) = peer {
             if let Some(peer_object) = self
                 .objects
@@ -246,11 +262,12 @@ impl CompatObjectTable {
             {
                 peer_object.signals |= crate::kernel_objects::channel::CHANNEL_SIGNAL_PEER_CLOSED;
                 peer_object.peer = None;
+                peer_waiter = peer_object.waiter.take();
             }
         }
 
         self.objects.swap_remove(index);
-        true
+        (true, waiter, peer_waiter)
     }
 
     pub fn signals(&self, handle: HandleValue) -> Option<u32> {
@@ -376,6 +393,44 @@ impl CompatObjectTable {
         Ok(bytes.len())
     }
 
+    pub fn park_read_waiter(&mut self, handle: HandleValue, thread: usize) -> bool {
+        let Some(object) = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) else {
+            return false;
+        };
+        if object.queue.is_empty() {
+            object.waiter = Some(thread);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn take_read_waiter(&mut self, handle: HandleValue) -> Option<usize> {
+        let object = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        })?;
+        object.waiter.take()
+    }
+
+    /// Bytes written on `handle` land on the peer queue. The blocked reader
+    /// is parked on that queued object, not on the write end.
+    pub fn take_queued_waiter(&mut self, handle: HandleValue) -> Option<usize> {
+        let target = {
+            let object = self.objects.iter().find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })?;
+            object.peer.unwrap_or(handle)
+        };
+        self.objects
+            .iter_mut()
+            .find(|object| object.handle == target && !object.closed)?
+            .waiter
+            .take()
+    }
+
     pub fn read_bytes(&mut self, handle: HandleValue, out: &mut [u8]) -> ZxResult<usize> {
         if !self.has_rights(handle, super::Rights::Read as u32) {
             return Err(ZxError::ErrAccessDenied);
@@ -479,4 +534,14 @@ pub fn handle_known(handle: HandleValue) -> bool {
 
 pub fn close_handle(handle: HandleValue) -> bool {
     table().close(handle)
+}
+
+fn wake_compat_waiter(thread: usize) {
+    #[cfg(not(test))]
+    {
+        let _ = crate::kernel_objects::scheduler::scheduler()
+            .wake_or_post_token(crate::kernel_lowlevel::thread::ThreadId(thread));
+    }
+    #[cfg(test)]
+    let _ = thread;
 }
