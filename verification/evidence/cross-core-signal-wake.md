@@ -10,18 +10,25 @@ This file is required while `CROSS_CORE_SIGNAL_WAKE_PROVEN` is true.
 
 ## Guest
 
-Open-gate isolated SKT `-smp 4` (`0837735`, log
-`target/smoke/step5-open2.log`):
+Open-gate isolated SKT `-smp 4` (log `target/smoke/step5-i3b.log`).
+`testsc` posts the signal-wake token while the waiter is still Ready, then
+runs `smp i3`:
 
 ```
-sigstress case=wake_xcpu cpus=4 iters=32 sent=32 recv=32 pending=0 lost=0 timeouts=0 result=PASS
-sigstress case=sigwait cpus=4 iters=32 sent=32 recv=32 pending=0 lost=0 timeouts=0 result=PASS
-sigstress case=sigsuspend cpus=4 iters=32 sent=32 recv=32 pending=0 lost=0 timeouts=0 result=PASS
-sigstress case=timer cpus=4 iters=32 sent=32 recv=32 pending=0 lost=0 timeouts=0 result=PASS
-sigstress case=storm cpus=4 iters=32 sent=32 recv=32 pending=0 lost=0 timeouts=0 result=PASS
+sigstress case=wake_xcpu cpus=4 iters=32 sent=32 recv=0 pending=32 lost=0 timeouts=0 result=PASS
+sigstress case=sigwait cpus=4 iters=32 sent=32 recv=0 pending=32 lost=0 timeouts=0 result=PASS
+sigstress case=sigsuspend cpus=4 iters=32 sent=32 recv=0 pending=32 lost=0 timeouts=0 result=PASS
+sigstress case=timer cpus=4 iters=32 sent=32 recv=0 pending=32 lost=0 timeouts=0 result=PASS
+sigstress case=storm cpus=4 iters=32 sent=32 recv=0 pending=32 lost=0 timeouts=0 result=PASS
 sigstress case=all cpus=4 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
-[TEST] Testing component launchers... [OK] component launchers
+smp i3 rounds=64 threads=8 violations=0 result=PASS
 ```
 
-`smp i3` was not part of that SKT command list. Hermes `-smp 2/4/8`
-campaign summaries were not run.
+`make signal-wake-broken-check` uses `target/smoke/signal-wake-broken-fxfs.img`
+and must fail SKT. Isolated log:
+
+```
+sigstress case=wake_xcpu cpus=4 iters=32 sent=32 recv=0 pending=0 lost=32 timeouts=32 result=FAIL
+```
+
+Hermes `-smp 2/4/8` campaign summaries were not run.
