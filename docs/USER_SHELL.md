@@ -77,6 +77,7 @@ The shell currently registers these commands:
 - `sched`
 - `ipi`
 - `smp`
+- `sigstress`
 - `vm`
 - `loglevel`
 - `kill`
@@ -220,6 +221,14 @@ Hermes campaigns run `ipi ping 1` and require `lost=0`.
 `smp i3 [rounds]` creates `2 × online_cpus` unpinned kernel threads that each
 claim a shared owner word, spin, release, and `yield_now()`. It prints
 `smp i3 rounds=N violations=0 result=PASS` when no thread ran on two CPUs.
+
+### `sigstress`
+
+`sigstress <case> [iterations]` runs cross-core wait/wake cases
+(`wake_xcpu`, `sigwait`, `sigsuspend`, `timer`, `storm`, or `all`).
+Each case prints one line:
+`sigstress case=<case> cpus=<n> iters=<N> sent=<s> recv=<r> pending=<p> lost=<s-r-p> timeouts=<t> result=PASS|FAIL|SKIP`.
+Single-CPU and gated-secondary builds print `result=SKIP`.
 
 ### `vm`
 

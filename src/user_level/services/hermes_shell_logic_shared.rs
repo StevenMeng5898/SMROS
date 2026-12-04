@@ -76,6 +76,7 @@ pub const SHELL_COMMAND_NAMES: &[&str] = &[
     "sched",
     "ipi",
     "smp",
+    "sigstress",
     "vm",
     "loglevel",
     "kill",
@@ -407,6 +408,7 @@ pub fn classify(command: &str, args: &[&str]) -> HermesShellPolicy {
         "sched" => sched_policy(args),
         "ipi" => ipi_policy(args),
         "smp" => smp_policy(args),
+        "sigstress" => sigstress_policy(args),
         "loglevel" => loglevel_policy(args),
         "echo" => HermesShellPolicy::Allowed,
         "fuzzsc" => fuzz_policy(args),
@@ -448,6 +450,26 @@ fn sched_policy(args: &[&str]) -> HermesShellPolicy {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden
+    }
+}
+
+fn sigstress_policy(args: &[&str]) -> HermesShellPolicy {
+    match args {
+        ["all"]
+        | ["wake_xcpu"]
+        | ["sigwait"]
+        | ["sigsuspend"]
+        | ["timer"]
+        | ["storm"] => HermesShellPolicy::Allowed,
+        [case, iters]
+            if matches!(
+                *case,
+                "all" | "wake_xcpu" | "sigwait" | "sigsuspend" | "timer" | "storm"
+            ) && parse_decimal(iters).is_some_and(|n| n > 0 && n <= 1_000_000) =>
+        {
+            HermesShellPolicy::Allowed
+        }
+        _ => HermesShellPolicy::Forbidden,
     }
 }
 

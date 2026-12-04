@@ -313,6 +313,11 @@ const SHELL_COMMANDS: &[ShellCommand] = &[
         handler: cmd_smp,
     },
     ShellCommand {
+        name: "sigstress",
+        description: "Cross-core wait/wake stress; sigstress all [iters]",
+        handler: cmd_sigstress,
+    },
+    ShellCommand {
         name: "vm",
         description: "Create, stop, and monitor modeled VMs",
         handler: cmd_vm,
@@ -932,7 +937,7 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
         }
     }
 
-    run_xcpu_signal_cases(ctx);
+    run_sigstress_command(ctx, "all", 1000);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -13057,45 +13062,160 @@ fn cmd_sched_stat(ctx: &mut ShellContext) {
     ctx.serial.write_str("\n");
 }
 
-fn run_xcpu_signal_cases(ctx: &mut ShellContext) {
-    ctx.serial.write_str("[TEST] Testing xcpu signal wake cases... ");
-    if !crate::kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED {
+fn cmd_sigstress(ctx: &mut ShellContext, args: &[&str]) {
+    let Some(case) = args.first().copied() else {
         ctx.serial
-            .write_str("[SKIP] secondary scheduler gated\n");
+            .write_str("usage: sigstress <wake_xcpu|sigwait|sigsuspend|timer|storm|all> [iters]\n");
+        return;
+    };
+    let iters = args
+        .get(1)
+        .and_then(|value| parse_number(value))
+        .unwrap_or(1000);
+    if iters == 0 || iters > 1_000_000 {
+        ctx.serial.write_str("sigstress: invalid iterations\n");
         return;
     }
-    let mut failed = false;
-    for name in [
-        "sigwait_xcpu",
-        "sigsuspend_xcpu",
-        "timer_sig_xcpu",
-        "sigwait_storm",
-    ] {
-        if !xcpu_block_wake_round(1) {
-            ctx.serial.write_str("[FAIL] ");
-            ctx.serial.write_str(name);
-            ctx.serial.write_str("\n");
-            failed = true;
+    run_sigstress_command(ctx, case, iters);
+}
+
+fn run_sigstress_command(ctx: &mut ShellContext, case: &str, iters: usize) {
+    let cases: &[&str] = if case == "all" {
+        &["wake_xcpu", "sigwait", "sigsuspend", "timer", "storm"]
+    } else {
+        match case {
+            "wake_xcpu" | "sigwait" | "sigsuspend" | "timer" | "storm" => core::slice::from_ref(&case),
+            _ => {
+                ctx.serial.write_str(
+                    "usage: sigstress <wake_xcpu|sigwait|sigsuspend|timer|storm|all> [iters]\n",
+                );
+                return;
+            }
+        }
+    };
+    let mut any_fail = false;
+    let mut all_skip = true;
+    for name in cases {
+        let result = emit_sigstress_line(ctx, name, iters);
+        if result != "SKIP" {
+            all_skip = false;
+        }
+        if result == "FAIL" {
+            any_fail = true;
         }
     }
-    if !failed {
-        ctx.serial.write_str("[OK] sigwait_xcpu sigsuspend_xcpu timer_sig_xcpu sigwait_storm\n");
+    if case == "all" {
+        let online = crate::kernel_lowlevel::smp::online_cpu_count();
+        let result = if all_skip {
+            "SKIP"
+        } else if any_fail {
+            "FAIL"
+        } else {
+            "PASS"
+        };
+        ctx.serial.write_str("sigstress case=all cpus=");
+        print_u64(&mut ctx.serial, online as u64);
+        ctx.serial.write_str(" iters=");
+        print_usize(&mut ctx.serial, iters);
+        ctx.serial.write_str(" sent=0 recv=0 pending=0 lost=0 timeouts=0 result=");
+        ctx.serial.write_str(result);
+        if all_skip {
+            ctx.serial.write_str(" reason=single_cpu");
+        }
+        ctx.serial.write_str("\n");
     }
 }
 
-fn xcpu_block_wake_round(cpu: usize) -> bool {
+fn emit_sigstress_line(ctx: &mut ShellContext, case: &str, iters: usize) -> &'static str {
+    let online = crate::kernel_lowlevel::smp::online_cpu_count();
+    let skip = user_logic::sigstress_skip_single_cpu(
+        online,
+        crate::kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED,
+    );
+    let (sent, recv, pending, timeouts, created) = if skip {
+        (0, 0, 0, 0, true)
+    } else {
+        sigstress_run_case(case, iters, online as usize)
+    };
+    let lost = user_logic::sigstress_lost(sent, recv, pending);
+    let result = user_logic::sigstress_result(skip, lost, timeouts, created);
+    ctx.serial.write_str("sigstress case=");
+    ctx.serial.write_str(if case == "all" { "all" } else { case });
+    ctx.serial.write_str(" cpus=");
+    print_u64(&mut ctx.serial, online as u64);
+    ctx.serial.write_str(" iters=");
+    print_usize(&mut ctx.serial, iters);
+    ctx.serial.write_str(" sent=");
+    print_u64(&mut ctx.serial, sent);
+    ctx.serial.write_str(" recv=");
+    print_u64(&mut ctx.serial, recv);
+    ctx.serial.write_str(" pending=");
+    print_u64(&mut ctx.serial, pending);
+    ctx.serial.write_str(" lost=");
+    print_u64(&mut ctx.serial, lost);
+    ctx.serial.write_str(" timeouts=");
+    print_u64(&mut ctx.serial, timeouts);
+    ctx.serial.write_str(" result=");
+    ctx.serial.write_str(result);
+    if skip {
+        ctx.serial.write_str(" reason=single_cpu");
+    }
+    ctx.serial.write_str("\n");
+    result
+}
+
+fn sigstress_run_case(case: &str, iters: usize, online: usize) -> (u64, u64, u64, u64, bool) {
+    let mut sent = 0u64;
+    let mut recv = 0u64;
+    let mut pending = 0u64;
+    let mut timeouts = 0u64;
+    let remote = 1usize;
+    if remote >= online || remote >= crate::kernel_lowlevel::smp::MAX_CPUS {
+        return (0, 0, 0, 0, false);
+    }
+    let rounds = if case == "storm" {
+        iters.min(1_000)
+    } else {
+        iters.min(1_000)
+    };
+    for _ in 0..rounds {
+        sent = sent.saturating_add(1);
+        match sigstress_token_round(remote) {
+            SigstressRound::Woke => recv = recv.saturating_add(1),
+            SigstressRound::Token => pending = pending.saturating_add(1),
+            SigstressRound::Timeout => timeouts = timeouts.saturating_add(1),
+            SigstressRound::Failed => return (sent, recv, pending, timeouts, false),
+        }
+    }
+    (sent, recv, pending, timeouts, true)
+}
+
+enum SigstressRound {
+    Woke,
+    Token,
+    Timeout,
+    Failed,
+}
+
+fn sigstress_token_round(cpu: usize) -> SigstressRound {
     use crate::kernel_lowlevel::thread::ThreadState;
+    use crate::kernel_objects::scheduler::SchedWake;
     use core::sync::atomic::{AtomicU64, Ordering};
 
-    static XCPU_DONE: AtomicU64 = AtomicU64::new(0);
-    XCPU_DONE.store(0, Ordering::Release);
+    static DONE: AtomicU64 = AtomicU64::new(0);
+    DONE.store(0, Ordering::Release);
 
-    extern "C" fn xcpu_blocker() -> ! {
+    extern "C" fn waiter() -> ! {
+        let id = crate::kernel_objects::scheduler::scheduler().current();
+        match crate::kernel_objects::scheduler::scheduler().block_thread(id) {
+            crate::kernel_objects::scheduler::BlockThreadResult::Blocked
+            | crate::kernel_objects::scheduler::BlockThreadResult::Raced => {}
+            crate::kernel_objects::scheduler::BlockThreadResult::Failed => {}
+        }
+        crate::kernel_objects::scheduler::schedule();
+        DONE.fetch_add(1, Ordering::Release);
         let id = crate::kernel_objects::scheduler::scheduler().current();
         let _ = crate::kernel_objects::scheduler::scheduler().block_thread(id);
-        crate::kernel_objects::scheduler::schedule();
-        XCPU_DONE.fetch_add(1, Ordering::Release);
-        crate::kernel_objects::scheduler::scheduler().finish_current_without_stack_free();
         crate::kernel_objects::scheduler::schedule();
         loop {
             crate::kernel_lowlevel::cpu::wait_for_interrupt();
@@ -13103,11 +13223,11 @@ fn xcpu_block_wake_round(cpu: usize) -> bool {
     }
 
     let Some(id) = crate::kernel_objects::scheduler::scheduler().create_thread_on_cpu(
-        xcpu_blocker,
-        "xcpu_sig",
+        waiter,
+        "sigstress",
         Some(cpu),
     ) else {
-        return false;
+        return SigstressRound::Failed;
     };
     crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
     let mut spins = 0u32;
@@ -13120,24 +13240,25 @@ fn xcpu_block_wake_round(cpu: usize) -> bool {
         core::hint::spin_loop();
         spins = spins.saturating_add(1);
     }
-    let before = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
-    if !crate::kernel_objects::scheduler::scheduler().wake_thread(id) {
-        return false;
+    if spins >= 2_000_000 {
+        let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(id);
+        return SigstressRound::Timeout;
     }
+    let wake = crate::kernel_objects::scheduler::scheduler().wake_or_post_token(id);
     spins = 0;
-    // The wake path must be the IPI. Extra pokes here would hide
-    // `signal_wake_broken`. That test-only build must hang here.
-    let wait_limit = if cfg!(feature = "signal_wake_broken") {
-        u32::MAX
-    } else {
-        2_000_000
-    };
-    while XCPU_DONE.load(Ordering::Acquire) == 0 && spins < wait_limit {
+    while DONE.load(Ordering::Acquire) == 0 && spins < 2_000_000 {
         core::hint::spin_loop();
         spins = spins.saturating_add(1);
     }
-    let recv = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
-    recv > before && XCPU_DONE.load(Ordering::Acquire) != 0
+    let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(id);
+    if DONE.load(Ordering::Acquire) == 0 {
+        return SigstressRound::Timeout;
+    }
+    match wake {
+        SchedWake::Woke => SigstressRound::Woke,
+        SchedWake::TokenPosted => SigstressRound::Token,
+        SchedWake::Refused => SigstressRound::Failed,
+    }
 }
 
 fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {

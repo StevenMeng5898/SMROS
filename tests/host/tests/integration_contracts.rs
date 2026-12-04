@@ -6887,7 +6887,7 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         repository.join("scripts/run-hermes-campaign.sh"),
     )
     .expect("read hermes campaign");
-    assert!(campaign.contains("SMP=\"${QEMU_SMP:-4}\""));
+    assert!(campaign.contains("SMP_LIST=\"${SMROS_HERMES_SMP_LIST:-${QEMU_SMP:-4}}\""));
     assert!(campaign.contains("-smp \"$SMP\""));
     let first_cpu = braced_body(
         &scheduler[scheduler

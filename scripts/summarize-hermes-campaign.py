@@ -189,6 +189,27 @@ def _campaign_late(lines):
     return None
 
 
+def _smp_problems(text):
+    """ipi lost, sigstress FAIL/lost, or a missing sigstress all line."""
+    problems = []
+    saw_sigstress_all = False
+    for line in text.splitlines():
+        match = re.search(r"ipi ping .* lost=(\d+)", line)
+        if match and int(match.group(1)) != 0:
+            problems.append("ipi-lost")
+        if line.startswith("sigstress "):
+            if "case=all" in line:
+                saw_sigstress_all = True
+            if "result=FAIL" in line:
+                problems.append("sigstress-fail")
+            lost = re.search(r"lost=(\d+)", line)
+            if lost and int(lost.group(1)) != 0:
+                problems.append("sigstress-fail")
+    if not saw_sigstress_all:
+        problems.append("missing-sigstress")
+    return problems
+
+
 def _posix_event_problems(text, diff_paths=None):
     shas = sorted(set(re.findall(r'"smros_commit":"([0-9a-f]{40})"', text)))
     if diff_paths is not None:
@@ -226,6 +247,7 @@ def _problems(kept, text, diff_paths=None):
         line.endswith("FAIL") for line in results
     ):
         problems.append("contradiction")
+    problems.extend(_smp_problems(text))
     if any("overall=FAIL" in line for line in summaries) and any(
         line.endswith("PASS") for line in results
     ):
@@ -340,6 +362,8 @@ def _passing_serial():
         "Hermes phase sectest phase=done pass=92 fail=0 xfail=0 xpass=0 ids=92/92 undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
         "Hermes test-all summary posixtest=1600/1600 fail=0 sectest=92/0/0/0 overall=PASS\n"
         "Hermes test-all result: PASS\n"
+        "sigstress case=all cpus=4 iters=1000 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS\n"
+        "ipi ping cpu=1 sent=1000 recv=1000 lost=0\n"
     )
 
 
@@ -459,6 +483,32 @@ def main():
                 _passing_serial().replace("smros_commit=abc", "smros_commit=other"),
                 "commit-mismatch",
                 "smros_commit differs from git_head",
+            ),
+            (
+                _passing_serial().replace(
+                    "ipi ping cpu=1 sent=1000 recv=1000 lost=0",
+                    "ipi ping cpu=1 sent=1000 recv=1000 lost=3",
+                ),
+                "ipi-lost",
+                "ipi ping lost=3",
+            ),
+            (
+                _passing_serial().replace(
+                    "sigstress case=all cpus=4 iters=1000 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS",
+                    "sigstress case=all cpus=4 iters=1000 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=FAIL",
+                ),
+                "sigstress-fail",
+                "sigstress result=FAIL",
+            ),
+            (
+                "\n".join(
+                    line
+                    for line in _passing_serial().splitlines()
+                    if not line.startswith("sigstress ")
+                )
+                + "\n",
+                "missing-sigstress",
+                "missing sigstress case=all",
             ),
         )
         for sample, needle, label in checks:

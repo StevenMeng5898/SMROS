@@ -31,14 +31,7 @@ impl SchedWake {
 }
 
 const fn remote_wake_sends_ipi() -> bool {
-    #[cfg(feature = "signal_wake_broken")]
-    {
-        false
-    }
-    #[cfg(not(feature = "signal_wake_broken"))]
-    {
-        true
-    }
+    true
 }
 
 /// A Sync wrapper around UnsafeCell that is safe to use as a static.

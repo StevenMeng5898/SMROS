@@ -1170,3 +1170,26 @@ pub(crate) fn run_elf_library_search_stage(index: usize) -> Option<RunElfLibrary
         _ => None,
     }
 }
+
+pub(crate) const fn sigstress_lost(sent: u64, recv: u64, pending: u64) -> u64 {
+    sent.saturating_sub(recv.saturating_add(pending))
+}
+
+pub(crate) const fn sigstress_skip_single_cpu(online: u32, secondary_sched: bool) -> bool {
+    online < 2 || !secondary_sched
+}
+
+pub(crate) fn sigstress_result(
+    skip: bool,
+    lost: u64,
+    timeouts: u64,
+    created: bool,
+) -> &'static str {
+    if skip {
+        "SKIP"
+    } else if !created || lost != 0 || timeouts != 0 {
+        "FAIL"
+    } else {
+        "PASS"
+    }
+}

@@ -9769,14 +9769,23 @@ mod scheduler_logic {
     }
 
     #[test]
-    fn signal_wake_broken_feature_skips_remote_ipi() {
+    fn signal_wake_broken_feature_is_a_blocked_precheck() {
+        let task = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/syscall/linux_task.rs"
+        ));
+        assert!(task.contains("smros_signal_wake_precheck_allows_body!"));
         let scheduler = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../src/kernel_objects/scheduler.rs"
         ));
         assert!(scheduler.contains("fn remote_wake_sends_ipi()"));
-        assert!(scheduler.contains("feature = \"signal_wake_broken\""));
         assert!(scheduler.contains("send_resched_ipi("));
+        let remote = scheduler
+            .split("const fn remote_wake_sends_ipi()")
+            .nth(1)
+            .expect("remote_wake_sends_ipi");
+        assert!(!remote[..80].contains("signal_wake_broken"));
     }
 
     #[test]
@@ -11858,6 +11867,25 @@ mod user_logic {
     fn system_directories_keep_mode_040755() {
         assert_eq!(FXFS_SYSTEM_DIRECTORY_MODE, 0o040755);
         assert!(fxfs_system_directory_mode_locked("/"));
+    }
+
+    #[test]
+    fn sigstress_lost_and_skip_rules() {
+        assert_eq!(sigstress_lost(10, 7, 3), 0);
+        assert_eq!(sigstress_lost(10, 6, 3), 1);
+        assert_eq!(sigstress_lost(2, 5, 0), 0);
+        assert!(sigstress_skip_single_cpu(1, true));
+        assert!(sigstress_skip_single_cpu(4, false));
+        assert!(!sigstress_skip_single_cpu(4, true));
+        assert_eq!(sigstress_result(true, 0, 0, true), "SKIP");
+        assert_eq!(sigstress_result(false, 0, 0, true), "PASS");
+        assert_eq!(sigstress_result(false, 1, 0, true), "FAIL");
+        assert_eq!(sigstress_result(false, 0, 1, true), "FAIL");
+        assert_eq!(sigstress_result(false, 0, 0, false), "FAIL");
+    }
+
+    #[test]
+    fn system_directory_children_keep_mode_040755() {
         assert!(fxfs_system_directory_mode_locked("/dev"));
         assert!(fxfs_system_directory_mode_locked("/dev/shm"));
         assert!(!fxfs_system_directory_mode_locked("/dev/shm/fz"));
@@ -14708,88 +14736,30 @@ mod pr_a2_secondary_sched_gate {
     }
 
     #[test]
-    fn signal_wake_broken_cfg_must_compile_and_drop_the_remote_ipi() {
-        let dir = std::env::temp_dir().join("smros-signal-wake-broken");
-        let _ = std::fs::create_dir_all(&dir);
-        let src = dir.join("gate.rs");
-        std::fs::write(
-            &src,
-            "#![cfg_attr(not(feature = \"signal_wake_broken\"), allow(dead_code))]\n\
-             const fn remote_wake_sends_ipi() -> bool {\n\
-                 #[cfg(feature = \"signal_wake_broken\")] { false }\n\
-                 #[cfg(not(feature = \"signal_wake_broken\"))] { true }\n\
-             }\n\
-             pub fn send(broken: bool) -> bool {\n\
-                 if broken { false } else { remote_wake_sends_ipi() }\n\
-             }\n",
-        )
-        .expect("write gate.rs");
-        let out = dir.join("gate.rmeta");
-        let denied = std::process::Command::new("rustc")
-            .args([
-                "--edition=2021",
-                "--crate-type",
-                "lib",
-                "--cfg",
-                "feature=\"signal_wake_broken\"",
-                "--emit=metadata",
-                "-o",
-            ])
-            .arg(&out)
-            .arg(&src)
-            .output()
-            .expect("rustc broken cfg");
-        assert!(
-            denied.status.success(),
-            "signal_wake_broken must compile:\n{}",
-            String::from_utf8_lossy(&denied.stderr)
-        );
-        let src_text = std::fs::read_to_string(concat!(
+    fn signal_wake_broken_uses_blocked_precheck_not_ipi_skip() {
+        let task = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../src/kernel_objects/scheduler.rs"
-        ))
-        .expect("scheduler");
-        assert!(src_text.contains("#[cfg(feature = \"signal_wake_broken\")]"));
-        assert!(src_text.contains("false"));
-    }
-
-    #[test]
-    fn signal_wake_broken_reproduces_a_remote_waiter_hang() {
-        fn remote_waiter_observed(send_ipi: bool, target_in_wfi: bool) -> bool {
-            if send_ipi {
-                true
-            } else {
-                !target_in_wfi
-            }
-        }
-        assert!(
-            remote_waiter_observed(true, true),
-            "a resched SGI must unstick a WFI target"
-        );
-        assert!(
-            !remote_waiter_observed(false, true),
-            "cfg(signal_wake_broken) must hang a remote waiter by skipping the IPI"
-        );
+            "/../../src/syscall/linux_task.rs"
+        ));
+        let wake = task
+            .split("pub(crate) fn wake_signal_waiter(")
+            .nth(1)
+            .and_then(|rest| rest.split("pub(crate) fn wake_stopped_group(").next())
+            .expect("wake_signal_waiter");
+        assert!(wake.contains("#[cfg(feature = \"signal_wake_broken\")]"));
+        assert!(wake.contains("smros_signal_wake_precheck_allows_body!"));
+        assert!(wake.contains("LinuxWakeOutcome::NotBlocked"));
         let scheduler = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../src/kernel_objects/scheduler.rs"
         ));
-        let wake = scheduler
-            .split("fn wake_step(")
+        let remote = scheduler
+            .split("const fn remote_wake_sends_ipi()")
             .nth(1)
-            .and_then(|rest| rest.split("pub fn clear_wake_pending(").next())
-            .expect("wake_step");
-        assert!(wake.contains("remote_wake_sends_ipi()"));
-        assert!(wake.contains("send_resched_ipi("));
-        let shell = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../src/user_level/services/user_shell.rs"
-        ));
-        assert!(shell.contains("sigwait_xcpu"));
-        assert!(shell.contains("sigsuspend_xcpu"));
-        assert!(shell.contains("timer_sig_xcpu"));
-        assert!(shell.contains("sigwait_storm"));
-        assert!(shell.contains("signal_wake_broken"));
+            .and_then(|rest| rest.split("struct SyncUnsafeCell").next())
+            .expect("remote_wake_sends_ipi");
+        assert!(remote.contains("true"));
+        assert!(!remote.contains("signal_wake_broken"));
     }
 
     #[test]

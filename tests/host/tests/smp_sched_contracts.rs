@@ -126,6 +126,23 @@ fn posix_timers_stay_on_cpu0() {
 }
 
 #[test]
+fn smoke_and_summarizer_require_sigstress() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh"))
+        .expect("smoke");
+    assert!(smoke.contains("sigstress case=wake_xcpu"));
+    assert!(smoke.contains("result=FAIL"));
+    let summary =
+        std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
+            .expect("summarizer");
+    assert!(summary.contains("def _smp_problems("));
+    let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
+        .expect("shell");
+    assert!(!shell.contains("fn run_xcpu_signal_cases("));
+    assert!(shell.contains("run_sigstress_command(ctx, \"all\", 1000)"));
+}
+
+#[test]
 fn signal_wake_model_lists_oncpu_handoff_litmus() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let script = std::fs::read_to_string(repository.join("scripts/run-signal-wake-model.sh"))

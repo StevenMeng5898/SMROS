@@ -6,6 +6,7 @@ publish = false
 
 [features]
 default = []
+# Mirrors the kernel crate: drop a wake if the waiter is not yet Blocked.
 signal_wake_broken = []
 
 [dependencies]

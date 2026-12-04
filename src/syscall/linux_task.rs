@@ -924,6 +924,15 @@ pub(crate) fn wake_signal_waiter(
     scheduler_thread: usize,
     reason: LinuxBlockReason,
 ) -> LinuxWakeOutcome {
+    #[cfg(feature = "signal_wake_broken")]
+    {
+        let blocked = scheduler::scheduler()
+            .get_thread(ThreadId(scheduler_thread))
+            .is_some_and(|thread| thread.state == crate::kernel_lowlevel::thread::ThreadState::Blocked);
+        if !smros_signal_wake_precheck_allows_body!(blocked) {
+            return LinuxWakeOutcome::NotBlocked;
+        }
+    }
     let outcome = wake_blocked_outcome(tid, scheduler_thread, reason);
     if outcome.committed() {
         return outcome;

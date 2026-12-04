@@ -7,8 +7,8 @@ build = "build.rs"
 
 [features]
 default = []
-# Test-only negative: skip the wait/wake token so a completed wait can hang.
-# Production builds must not set this.
+# Test-only negative: restore the A3 MUT_PRECHECK (drop a wake if the waiter
+# is not yet Blocked). Production builds must not set this.
 signal_wake_broken = []
 # Development-only: run the secondary scheduler while CROSS_CORE_SIGNAL_WAKE_PROVEN
 # is still false. Production builds must not set this (PR-A2).

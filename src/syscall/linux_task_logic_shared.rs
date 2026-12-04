@@ -3024,6 +3024,14 @@ pub(crate) enum LinuxSchedWakeKind {
     Refused,
 }
 
+/// MUT_PRECHECK: a wake that arrives before the waiter is Blocked is dropped.
+#[allow(unused_macros)]
+macro_rules! smros_signal_wake_precheck_allows_body {
+    ($blocked:expr) => {{
+        $blocked
+    }};
+}
+
 /// Map `commit_wake` plus one `wake_or_post_token` result.
 /// `wake_signal_waiter` still posts a token when `commit` is false.
 pub(crate) const fn signal_waiter_wake_outcome(

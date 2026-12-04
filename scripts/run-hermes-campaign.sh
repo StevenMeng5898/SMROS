@@ -11,6 +11,19 @@ LOG="${SMROS_ST_LOG:-$ROOT/target/hermes-campaign-serial.log}"
 TIMEOUT="${SMROS_ST_TIMEOUT:-14400}"
 ITERATIONS="${SMROS_HERMES_ITERATIONS:-100}"
 QEMU="${QEMU_SYSTEM:-qemu-system-aarch64}"
+SMP_LIST="${SMROS_HERMES_SMP_LIST:-${QEMU_SMP:-4}}"
+if [ -z "${SMROS_HERMES_SMP_ONCE:-}" ]; then
+    set -- $SMP_LIST
+    if [ "$#" -gt 1 ]; then
+        rc=0
+        for n in "$@"; do
+            SMROS_HERMES_SMP_ONCE=1 QEMU_SMP="$n" \
+                SMROS_ST_LOG="$ROOT/target/hermes-campaign-serial-smp${n}.log" \
+                "$0" || rc=1
+        done
+        exit "$rc"
+    fi
+fi
 SMP="${QEMU_SMP:-4}"
 
 mkdir -p "$(dirname "$DISK")" "$(dirname "$LOG")"
