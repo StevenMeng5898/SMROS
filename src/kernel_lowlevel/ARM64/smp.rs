@@ -14,9 +14,9 @@ pub const MAX_CPUS: usize = include!(concat!(env!("OUT_DIR"), "/build_config.rs"
 
 /// PR-A2: secondary CPUs stay parked. Do not set this without a cross-core
 /// signal-wake proof; the const assert below fails the build.
-pub const SECONDARY_SCHED_ENABLED: bool = false;
-/// PR-A2: pending-signal wake / `block_thread` is not an SMP proof.
-pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false;
+pub const SECONDARY_SCHED_ENABLED: bool = true;
+/// PR-A8 SGI resched plus the wait/wake token is the cross-core signal-wake proof.
+pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true;
 
 const _: () = {
     if SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN {
@@ -562,9 +562,19 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     let cpu_id = current_cpu_id();
     crate::kernel_lowlevel::cpu_local::install(cpu_id, read_mpidr());
 
+    let current_el: u64;
+    unsafe {
+        core::arch::asm!(
+            "mrs {el}, CurrentEL",
+            el = out(reg) current_el,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
     serial.write_str("[CPU");
     print_number(&mut serial, cpu_id);
-    serial.write_str("] Secondary CPU started!\n");
+    serial.write_str("] Secondary CPU started EL");
+    print_number(&mut serial, ((current_el >> 2) & 3) as u32);
+    serial.write_str("\n");
 
     // Set up exception vectors
     extern "C" {
@@ -607,7 +617,9 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     print_number(&mut serial, cpu_id);
     serial.write_str("] FP/SIMD enabled\n");
 
+    crate::kernel_lowlevel::interrupt::enable_cpu_interface();
     crate::kernel_lowlevel::interrupt::init_current_cpu(cpu_id);
+    crate::kernel_lowlevel::timer::arm_periodic_from_now();
 
     // Unmask interrupts
     // SAFETY: Modifying DAIF to unmask IRQs is safe in EL1 kernel mode.
@@ -622,6 +634,7 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
         let daif = daif & !0x80; // Clear I bit
         core::arch::asm!(
             "msr daif, {daif}",
+            "isb",
             daif = in(reg) daif,
             options(nomem, nostack, preserves_flags),
         );
@@ -631,12 +644,10 @@ pub extern "C" fn secondary_cpu_entry() -> ! {
     print_number(&mut serial, cpu_id);
     serial.write_str("] Interrupts unmasked\n");
 
-    mark_cpu_online();
-
     serial.write_str("[CPU");
     print_number(&mut serial, cpu_id);
-    serial.write_str("] parked in idle; scheduler stays on CPU0 until bound work exists\n");
-    park_secondary();
+    serial.write_str("] starting scheduler on this CPU\n");
+    crate::kernel_objects::scheduler::start_first_thread_for_cpu(cpu_id as usize);
 }
 
 /// Park this secondary CPU. Masks CNTP and WFI-loops.

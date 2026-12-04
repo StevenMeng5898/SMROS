@@ -75,6 +75,7 @@ The shell currently registers these commands:
 - `uptime`
 - `dhrystone`
 - `sched`
+- `ipi`
 - `vm`
 - `loglevel`
 - `kill`
@@ -206,6 +207,12 @@ capped by available thread slots. The sample workers are mapped across available
 logical CPUs, so `sched perfetto [samples]` exports CPU tracks with distinct
 worker thread slices to `/shared/trace.pftrace`, a native Perfetto protobuf
 trace file.
+
+### `ipi`
+
+`ipi ping <cpu> [count]` sends resched SGIs to one CPU. The default count is
+1000 and the maximum is 10000. The command prints `sent`, `recv`, and `lost`.
+Hermes campaigns run `ipi ping 1` and require `lost=0`.
 
 ### `vm`
 
@@ -539,7 +546,7 @@ never executed directly.
 bounded safe test and status operations deterministically. The default ops
 catalog used by `hermes test-all` includes product APIs across layers: `lvgl`
 info/render/sched/test, `qml` info/render/test, `hermes` info/test/skills/web,
-`testsc`, POSIX canaries, DDK hello, Docker status, scheduler trace, and the
+`testsc`, POSIX canaries, DDK hello, Docker status, scheduler trace, `ipi ping`, and the
 existing ops/status commands. `mode=syscall` keeps a focused syscall/POSIX
 catalog (`testsc`, `fuzzsc` with the campaign seed, `iterations=50`, and `time=5`,
 `hermes test`, and the POSIX canary).

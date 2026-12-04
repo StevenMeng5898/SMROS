@@ -6,8 +6,10 @@
 //! kept for the existing Raspberry Pi fallback descriptor.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::{drivers, lowlevel_logic};
+use crate::kernel_lowlevel::smp::MAX_CPUS;
 
 const GICD_CTLR: usize = 0x000;
 const GICD_IGROUPR: usize = 0x080;
@@ -20,6 +22,13 @@ const GICC_PMR: usize = 0x004;
 const GICC_BPR: usize = 0x008;
 const GICC_IAR: usize = 0x00c;
 const GICC_EOIR: usize = 0x010;
+const GICD_SGIR: usize = 0xF00;
+
+/// Software-generated interrupt used to poke a remote CPU's scheduler.
+pub const SGI_RESCHED: u32 = 0;
+
+static IPI_SEND: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static IPI_RECV: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 const GICR_TYPER: usize = 0x008;
 const GICR_WAKER: usize = 0x014;
@@ -128,6 +137,7 @@ fn init_gicv2() {
     write_reg(gicd_base, gicd_size, target_offset, targets);
 
     enable_irq(gicd_base, gicd_size, GICD_ISENABLER, timer_irq);
+    enable_irq(gicd_base, gicd_size, GICD_ISENABLER, SGI_RESCHED);
     configure_gicd_ppi_level(gicd_base, gicd_size, timer_irq);
 
     write_reg(gicc_base, gicc_size, GICC_CTLR, GICC_CTLR_ENABLE);
@@ -143,7 +153,37 @@ fn gicr_frame_stride(typer_low: u32) -> usize {
     }
 }
 
+fn gicr_cpu_window_by_index(cpu_id: u32) -> Option<(usize, usize)> {
+    let region_base = drivers::gicr_base();
+    let region_size = drivers::gicr_size();
+    let mut offset = 0usize;
+    let mut index = 0u32;
+    loop {
+        let frame = region_base.checked_add(offset)?;
+        if !lowlevel_logic::dt_reg_contains(region_base, region_size, frame) {
+            return None;
+        }
+        let typer_low = read_reg(region_base, region_size, offset + GICR_TYPER);
+        let stride = gicr_frame_stride(typer_low);
+        if index == cpu_id {
+            return Some((frame, stride));
+        }
+        if typer_low & GICR_TYPER_LAST != 0 {
+            return None;
+        }
+        offset = offset.checked_add(stride)?;
+        index = index.saturating_add(1);
+        if offset >= region_size {
+            return None;
+        }
+    }
+}
+
 fn gicr_cpu_window(cpu_id: u32) -> Option<(usize, usize)> {
+    gicr_cpu_window_by_index(cpu_id).or_else(|| gicr_cpu_window_by_affinity(cpu_id))
+}
+
+fn gicr_cpu_window_by_affinity(cpu_id: u32) -> Option<(usize, usize)> {
     let region_base = drivers::gicr_base();
     let region_size = drivers::gicr_size();
     let mut offset = 0usize;
@@ -171,8 +211,10 @@ fn gicr_cpu_window(cpu_id: u32) -> Option<(usize, usize)> {
 fn init_gicv3_cpu_interface(gicr_base: usize, gicr_size: usize) {
     let timer_irq = drivers::timer_irq();
     wake_redistributor(gicr_base, gicr_size);
+    write_reg(gicr_base, gicr_size, GICR_IGROUPR0, 0xffff_ffff);
+    write_reg(gicr_base, gicr_size, GICR_ISENABLER0, 0x0000_ffff);
+    set_priority(gicr_base, gicr_size, GICR_IPRIORITYR, SGI_RESCHED);
     if timer_irq < 32 {
-        write_reg(gicr_base, gicr_size, GICR_IGROUPR0, 0xffff_ffff);
         set_priority(gicr_base, gicr_size, GICR_IPRIORITYR, timer_irq);
         configure_ppi_level(gicr_base, gicr_size, timer_irq);
         enable_irq(gicr_base, gicr_size, GICR_ISENABLER0, timer_irq);
@@ -206,6 +248,39 @@ fn init_gicv3_v4() {
     }
 }
 
+fn enable_icc_sre_el1() {
+    let mut sre: u64;
+    // SAFETY: ICC_SRE_EL1.SRE must be set before the EL1 CPU interface
+    // system registers (PMR/IGRPEN1/SGI1R/IAR1) are usable.
+    unsafe {
+        core::arch::asm!(
+            "mrs {value}, s3_0_c12_c12_5",
+            "orr {value}, {value}, #0x7",
+            "msr s3_0_c12_c12_5, {value}",
+            "isb",
+            value = inout(reg) 0u64 => sre,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    let _ = sre;
+}
+
+/// Enable this CPU's architectural GICv3 CPU interface even if the
+/// redistributor window is still unknown.
+pub fn enable_cpu_interface() {
+    match drivers::gic_version() {
+        drivers::GicVersion::GicV3V4 => {
+            enable_icc_sre_el1();
+            write_icc_pmr_el1(ICC_PMR_ALLOW_ALL);
+            write_icc_bpr1_el1(0);
+            write_icc_ctlr_el1(ICC_CTLR_EL1_EOIMODE_DROP_DEACTIVATE);
+            write_icc_igrpen1_el1(ICC_IGRPEN1_EL1_ENABLE);
+            isb();
+        }
+        drivers::GicVersion::GicV2 => {}
+    }
+}
+
 /// Wake this CPU's redistributor and enable its GICv3/v4 CPU interface.
 pub fn init_current_cpu(cpu_id: u32) {
     match drivers::gic_version() {
@@ -222,6 +297,7 @@ fn wake_redistributor(gicr_base: usize, gicr_size: usize) {
     let mut waker = read_reg(gicr_base, gicr_size, GICR_WAKER);
     waker &= !GICR_WAKER_PROCESSOR_SLEEP;
     write_reg(gicr_base, gicr_size, GICR_WAKER, waker);
+    crate::kernel_lowlevel::cpu::mmio_barrier();
 
     for _ in 0..100_000 {
         if read_reg(gicr_base, gicr_size, GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP == 0 {
@@ -345,6 +421,58 @@ fn write_icc_ctlr_el1(value: u64) {
             options(nomem, nostack, preserves_flags),
         );
     }
+}
+
+/// Send SGI `sgi` to `cpu_id`. `dsb ishst` before the write, `isb` after.
+pub fn send_sgi(cpu_id: u32, sgi: u32) {
+    if !lowlevel_logic::valid_cpu_id(cpu_id, crate::kernel_lowlevel::smp::MAX_CPUS) {
+        return;
+    }
+    match drivers::gic_version() {
+        drivers::GicVersion::GicV3V4 => {
+            let value = lowlevel_logic::gic_sgi1r(cpu_id, sgi);
+            unsafe {
+                core::arch::asm!(
+                    "dsb ishst",
+                    "msr s3_0_c12_c11_5, {value}",
+                    "isb",
+                    value = in(reg) value,
+                    options(nomem, nostack, preserves_flags),
+                );
+            }
+        }
+        drivers::GicVersion::GicV2 => {
+            let value = lowlevel_logic::gic_sgir(cpu_id, sgi);
+            unsafe {
+                core::arch::asm!("dsb ishst", options(nomem, nostack, preserves_flags));
+            }
+            write_reg(drivers::gicd_base(), drivers::gicd_size(), GICD_SGIR, value);
+            isb();
+        }
+    }
+}
+
+pub fn send_resched_ipi(cpu_id: u32) {
+    let idx = cpu_id as usize;
+    if idx < MAX_CPUS {
+        IPI_SEND[idx].fetch_add(1, Ordering::Relaxed);
+    }
+    send_sgi(cpu_id, SGI_RESCHED);
+}
+
+pub fn handle_resched_sgi() {
+    let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    if cpu < MAX_CPUS {
+        IPI_RECV[cpu].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn ipi_send_count(cpu_id: usize) -> u64 {
+    IPI_SEND.get(cpu_id).map(|c| c.load(Ordering::Relaxed)).unwrap_or(0)
+}
+
+pub fn ipi_recv_count(cpu_id: usize) -> u64 {
+    IPI_RECV.get(cpu_id).map(|c| c.load(Ordering::Relaxed)).unwrap_or(0)
 }
 
 fn write_icc_igrpen1_el1(value: u64) {

@@ -1058,8 +1058,7 @@ fn scheduler_irq_work_is_owned_by_cpu0() {
             .find("extern \"C\" fn check_preemption()")
             .expect("preemption hook")..],
     );
-    assert!(preemption.contains("if cpu_id != 0"));
-    assert!(preemption.contains("return;"));
+    assert!(!preemption.contains("if cpu_id != 0"));
 }
 
 #[test]
@@ -1377,18 +1376,33 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
     assert!(smp.contains("present_cpu_count()"));
     assert!(!smp.contains("single-core security release is not complete"));
     assert!(smp.contains("interrupt::init_current_cpu(cpu_id)"));
-    assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = false"));
-    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+    let boot_entry = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/boot.rs"))
+        .expect("read AArch64 boot");
+    let secondary_entry = boot_entry
+        .split(".globl secondary_entry")
+        .nth(1)
+        .and_then(|rest| rest.split(".align 11").next())
+        .expect("secondary_entry");
+    assert!(
+        secondary_entry.contains("CurrentEL")
+            && secondary_entry.contains("ICC_SRE_EL2")
+            && secondary_entry.contains("elr_el2"),
+        "PSCI secondary_entry must drop EL2 to EL1h before taking GICv3 IRQs"
+    );
+    assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
+    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
     assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
     assert!(secondary_body.contains("park_secondary()"));
     assert!(!secondary_body.contains("wait_for_event()"));
     assert!(!secondary_body.contains("wait_for_interrupt()"));
-    let after_online = secondary_body
-        .split("mark_cpu_online()")
+    assert!(secondary_body.contains("start_first_thread_for_cpu("));
+    let after_install = secondary_body
+        .split("cpu_local::install(cpu_id, read_mpidr())")
         .nth(1)
-        .expect("mark_cpu_online in secondary_cpu_entry");
-    assert!(after_online.contains("park_secondary()"));
-    assert!(!after_online.contains("wait_for_event()"));
+        .expect("cpu_local install in secondary_cpu_entry");
+    assert!(after_install.contains("start_first_thread_for_cpu("));
+    assert!(!after_install.contains("park_secondary()"));
+    assert!(!after_install.contains("wait_for_event()"));
     assert!(smp.contains("cpu_local::install(0,"));
     assert!(secondary_body.contains("cpu_local::install(cpu_id, read_mpidr())"));
     let cpu = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/cpu.rs"))
@@ -4205,24 +4219,30 @@ fn scheduler_reclaims_thread_stacks_only_after_a_confirmed_context_switch() {
     assert!(shared.contains("DeallocateAndReuse"));
     assert!(shared.contains("has_stack_pointer != has_stack_size"));
 
-    for function in ["pub fn schedule()", "pub fn schedule_on_cpu(cpu_id: usize)"] {
-        let start = scheduler.find(function).expect("context switch function");
-        let body = braced_body(&scheduler[start..]);
-        assert!(body.contains(
-            "let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;"
-        ));
-        assert!(body.contains("reap_deferred_thread_for_cpu(executing_cpu)"));
-        let masked = body
-            .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
-            .expect("local interrupts are masked before retirement publication");
-        let deferred = body
-            .find("defer_terminated_thread_before_switch(executing_cpu, current_id)")
-            .expect("outgoing terminated thread is deferred");
-        let switched = body
-            .find("thread::switch_context")
-            .expect("context switch occurs");
-        assert!(masked < deferred && deferred < switched);
-    }
+    let schedule = braced_body(
+        &scheduler[scheduler
+            .find("pub fn schedule()")
+            .expect("schedule entry")..],
+    );
+    assert!(schedule.contains("schedule_on_cpu(current_logical_cpu())"));
+    let start = scheduler
+        .find("pub fn schedule_on_cpu(cpu_id: usize)")
+        .expect("context switch function");
+    let body = braced_body(&scheduler[start..]);
+    assert!(body.contains(
+        "let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;"
+    ));
+    assert!(body.contains("reap_deferred_thread_for_cpu(executing_cpu)"));
+    let masked = body
+        .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
+        .expect("local interrupts are masked before retirement publication");
+    let deferred = body
+        .find("defer_terminated_thread_before_switch(executing_cpu, current_id)")
+        .expect("outgoing terminated thread is deferred");
+    let switched = body
+        .find("thread::switch_context")
+        .expect("context switch occurs");
+    assert!(masked < deferred && deferred < switched);
 
     assert!(scheduler.contains("self.reap_deferred_thread_for_cpu(current_cpu);"));
     let terminate_start = scheduler
@@ -4450,7 +4470,7 @@ fn scheduler_exposes_atomic_linux_task_transitions() {
         .expect("end of lower-EL timer handler");
     let lower = &boot[lower_start..lower_start + lower_end];
     let timer = lower
-        .find("bl      timer_interrupt_handler")
+        .find("bl      irq_interrupt_handler")
         .expect("timer accounting");
     let signal = lower
         .find("bl      deliver_linux_timer_signal_from_irq")
@@ -4481,7 +4501,7 @@ fn scheduler_exposes_atomic_linux_task_transitions() {
             .expect("current-EL handler end");
         let handler = &boot[body_start..handler_end];
         let timer = handler
-            .find("bl      timer_interrupt_handler")
+            .find("bl      irq_interrupt_handler")
             .expect("current-EL timer accounting");
         let preempt = handler
             .find("bl      check_preemption")
@@ -6840,14 +6860,36 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(scheduler.contains("pub mpidr: u64"));
     assert!(scheduler.contains("cpu_local::mpidr()"));
     assert!(scheduler.contains("smp::cpu_mpidr(cpu_id)"));
+    let boot = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/boot.rs"))
+        .expect("read AArch64 exception entry");
+    assert!(boot.contains("bl      irq_interrupt_handler"));
+    assert!(!boot.contains("bl      timer_interrupt_handler"));
+    let interrupt = std::fs::read_to_string(
+        repository.join("src/kernel_lowlevel/ARM64/interrupt.rs"),
+    )
+    .expect("read ARM64 interrupt");
+    assert!(
+        interrupt.contains("ICC_SGI1R_EL1") || interrupt.contains("s3_0_c12_c11_5"),
+        "GICv3 SGI send must write ICC_SGI1R_EL1"
+    );
+    assert!(interrupt.contains("dsb ishst"));
+    assert!(interrupt.contains("GICD_SGIR"));
+    assert!(scheduler.contains("send_resched_ipi("));
+    let campaign = std::fs::read_to_string(
+        repository.join("scripts/run-hermes-campaign.sh"),
+    )
+    .expect("read hermes campaign");
+    assert!(campaign.contains("SMP=\"${QEMU_SMP:-4}\""));
+    assert!(campaign.contains("-smp \"$SMP\""));
     let first_cpu = braced_body(
         &scheduler[scheduler
             .find("pub fn start_first_thread_for_cpu(")
             .expect("per-CPU first thread")..],
     );
     assert!(first_cpu.contains("s.current_on(cpu_id)"));
-    assert!(first_cpu.contains("s.set_current_on(cpu_id, next_id)"));
+    assert!(first_cpu.contains("s.set_current_on(cpu_id, ThreadId::IDLE)"));
     assert!(!first_cpu.contains("s.set_current(next_id)"));
+    assert!(first_cpu.contains("schedule_on_cpu(cpu_id)"));
     let riscv_smp = std::fs::read_to_string(
         repository.join("src/kernel_lowlevel/RISCV64/smp.rs"),
     )
@@ -8130,8 +8172,8 @@ fn fuzzsc_kernel_dispatch_must_not_die_on_linux_timers() {
     );
 
     let timer_start = main
-        .find("extern \"C\" fn timer_interrupt_handler(")
-        .expect("ARM64 timer_interrupt_handler");
+        .find("fn service_timer_irq_acked(")
+        .expect("ARM64 timer IRQ service");
     let timer = braced_body(&main[timer_start..]);
     assert!(
         timer.contains("linux_task::kernel_dispatch_active()")

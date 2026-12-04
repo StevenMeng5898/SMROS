@@ -118,6 +118,22 @@ pub fn acknowledge_interrupt() -> u32 {
     crate::kernel_lowlevel::timer::interrupt_id()
 }
 
+pub fn enable_cpu_interface() {}
+
+pub fn send_sgi(_cpu_id: u32, _sgi: u32) {}
+
+pub fn send_resched_ipi(_cpu_id: u32) {}
+
+pub fn handle_resched_sgi() {}
+
+pub fn ipi_send_count(_cpu_id: usize) -> u64 {
+    0
+}
+
+pub fn ipi_recv_count(_cpu_id: usize) -> u64 {
+    0
+}
+
 pub fn end_of_interrupt(_interrupt_id: u32) {
     let lapic_base = crate::kernel_lowlevel::drivers::lapic_base();
     if lapic_base != 0 {

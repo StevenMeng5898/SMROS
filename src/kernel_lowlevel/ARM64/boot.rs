@@ -151,11 +151,34 @@ _start:
 .globl secondary_entry
 .type secondary_entry, %function
 secondary_entry:
-    // PSCI CPU_ON starts the target CPU at this address with context_id in x0.
-    mov     sp, x0
+    // PSCI CPU_ON starts the target CPU here with context_id (stack) in x0.
+    // QEMU virt,virtualization=on powers the CPU on at EL2; VBAR_EL1 and the
+    // GICv3 EL1 CPU interface only take IRQs after we drop to EL1h.
     and     x0, x0, #~0xF
     mov     sp, x0
-    
+    mov     x3, x0
+
+    mrs     x1, CurrentEL
+    cmp     x1, #(2 << 2)
+    b.ne    9f
+    mov     x1, #(1 << 31)
+    msr     hcr_el2, x1
+    mov     x1, #3
+    msr     cnthctl_el2, x1
+    msr     cntvoff_el2, xzr
+    msr     cptr_el2, xzr
+    mrs     x1, ICC_SRE_EL2
+    orr     x1, x1, #0xf
+    msr     ICC_SRE_EL2, x1
+    isb
+    msr     sp_el1, x3
+    ldr     x1, =9f
+    msr     elr_el2, x1
+    mov     x1, #0x3c5
+    msr     spsr_el2, x1
+    eret
+9:
+
     // Enable FP/SIMD
     mrs     x1, cpacr_el1
     orr     x1, x1, #(0x3 << 20)
@@ -296,8 +319,8 @@ irq_handler_sp:
     mrs     x16, fpsr
     str     x16, [sp, #0x308]
 
-    // Call timer interrupt handler
-    bl      timer_interrupt_handler
+    // ACK, then SGI 0-15 -> resched_ipi_handler; other INTIDs stay on the timer path.
+    bl      irq_interrupt_handler
     bl      check_preemption
 
     // Restore registers
@@ -382,8 +405,8 @@ irq_handler:
     mrs     x16, fpsr
     str     x16, [sp, #0x308]
 
-    // Call timer interrupt handler
-    bl      timer_interrupt_handler
+    // ACK, then SGI 0-15 -> resched_ipi_handler; other INTIDs stay on the timer path.
+    bl      irq_interrupt_handler
     bl      check_preemption
 
     // Restore registers
@@ -469,12 +492,14 @@ irq_handler_lower:
     mrs     x16, fpsr
     str     x16, [sp, #0x308]
 
-    // Call timer interrupt handler
-    bl      timer_interrupt_handler
+    // ACK, then SGI 0-15 -> resched_ipi_handler; other INTIDs stay on the timer path.
+    bl      irq_interrupt_handler
+    cbz     x0, irq_lower_skip_timer_signal
 
     // Give the Linux compatibility layer a chance to deliver SIGALRM.
     mov     x0, sp
     bl      deliver_linux_timer_signal_from_irq
+irq_lower_skip_timer_signal:
     bl      check_preemption
 
     // A timed-out POSIX test is still at EL0. Exit its process group and

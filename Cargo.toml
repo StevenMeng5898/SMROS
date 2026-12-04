@@ -5,6 +5,12 @@ edition = "2021"
 authors = ["SMROS Developers"]
 build = "build.rs"
 
+[features]
+default = []
+# Test-only negative: skip the wait/wake token so a completed wait can hang.
+# Production builds must not set this.
+signal_wake_broken = []
+
 [dependencies]
 bitflags = "1.3"
 

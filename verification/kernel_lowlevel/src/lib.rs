@@ -925,6 +925,27 @@ fn ll_gic_interrupt_id(iar: u32) -> (out: u32)
     smros_ll_gic_interrupt_id_body!(iar)
 }
 
+fn verified_gic_is_sgi(intid: u32) -> (out: bool)
+    ensures
+        out == (intid < 16u32),
+{
+    smros_ll_gic_is_sgi_body!(intid)
+}
+
+fn verified_gic_sgi1r(cpu_id: u32, sgi: u32) -> (out: u64)
+    ensures
+        sgi < 16u32 && cpu_id < 16u32 ==> out == ((1u64 << (cpu_id as u64)) | ((sgi as u64) << 24)),
+{
+    smros_ll_gic_sgi1r_body!(cpu_id, sgi)
+}
+
+fn verified_gic_sgir(cpu_id: u32, sgi: u32) -> (out: u32)
+    ensures
+        sgi < 16u32 && cpu_id < 8u32 ==> out == ((1u32 << cpu_id) << 16) | sgi,
+{
+    smros_ll_gic_sgir_body!(cpu_id, sgi)
+}
+
 fn ll_dt_reg_valid(base: usize, size: usize) -> (out: bool)
     ensures
         out == dt_reg_valid_spec(base as int, size as int),

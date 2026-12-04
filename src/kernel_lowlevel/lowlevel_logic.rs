@@ -185,6 +185,21 @@ pub(crate) fn gic_interrupt_id(iar: u32) -> u32 {
     smros_ll_gic_interrupt_id_body!(iar)
 }
 
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) fn gic_is_sgi(intid: u32) -> bool {
+    smros_ll_gic_is_sgi_body!(intid)
+}
+
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) fn gic_sgi1r(cpu_id: u32, sgi: u32) -> u64 {
+    smros_ll_gic_sgi1r_body!(cpu_id, sgi)
+}
+
+#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+pub(crate) fn gic_sgir(cpu_id: u32, sgi: u32) -> u32 {
+    smros_ll_gic_sgir_body!(cpu_id, sgi)
+}
+
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 pub(crate) fn dt_reg_valid(base: usize, size: usize) -> bool {
     smros_ll_dt_reg_valid_body!(base, size)

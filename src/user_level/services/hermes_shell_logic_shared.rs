@@ -1,6 +1,6 @@
 pub const HERMES_MAX_ARGS: usize = 8;
 pub const HERMES_MAX_ARG_LEN: usize = 96;
-pub const HERMES_CAMPAIGN_CASES: usize = 34;
+pub const HERMES_CAMPAIGN_CASES: usize = 35;
 pub const HERMES_SYSCALL_CAMPAIGN_CASES: usize = 14;
 pub const HERMES_REPORT_DETAIL_LIMIT: usize = 64;
 pub const HERMES_CAMPAIGN_FUZZSC_ITERATIONS: u64 = 50;
@@ -74,6 +74,7 @@ pub const SHELL_COMMAND_NAMES: &[&str] = &[
     "uptime",
     "dhrystone",
     "sched",
+    "ipi",
     "vm",
     "loglevel",
     "kill",
@@ -323,6 +324,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("ifconfig", "", "", 0),
     campaign_case_const("svc", "", "", 0),
     campaign_case_const("sched", "status", "", 1),
+    campaign_case_const("ipi", "ping", "1", 2),
     campaign_case_const("vm", "-s", "", 1),
     campaign_case_const("vm", "-c", "/shared/vm-demo.xml", 2),
     campaign_case_const("uptime", "", "", 0),
@@ -402,6 +404,7 @@ pub fn classify(command: &str, args: &[&str]) -> HermesShellPolicy {
         "ps" => optional_exact_arg(args, "-a"),
         "top" => no_args(args),
         "sched" => sched_policy(args),
+        "ipi" => ipi_policy(args),
         "loglevel" => loglevel_policy(args),
         "echo" => HermesShellPolicy::Allowed,
         "fuzzsc" => fuzz_policy(args),
@@ -443,6 +446,19 @@ fn sched_policy(args: &[&str]) -> HermesShellPolicy {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden
+    }
+}
+
+fn ipi_policy(args: &[&str]) -> HermesShellPolicy {
+    match args {
+        ["ping", cpu] if parse_decimal(cpu).is_some_and(|n| n < 16) => HermesShellPolicy::Allowed,
+        ["ping", cpu, count]
+            if parse_decimal(cpu).is_some_and(|n| n < 16)
+                && parse_decimal(count).is_some_and(|n| n > 0 && n <= 10_000) =>
+        {
+            HermesShellPolicy::Allowed
+        }
+        _ => HermesShellPolicy::Forbidden,
     }
 }
 

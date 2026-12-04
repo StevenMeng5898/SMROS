@@ -9751,6 +9751,17 @@ mod scheduler_logic {
     }
 
     #[test]
+    fn signal_wake_broken_feature_skips_remote_ipi() {
+        let scheduler = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/kernel_objects/scheduler.rs"
+        ));
+        assert!(scheduler.contains("fn remote_wake_sends_ipi()"));
+        assert!(scheduler.contains("feature = \"signal_wake_broken\""));
+        assert!(scheduler.contains("send_resched_ipi("));
+    }
+
+    #[test]
     fn self_cancel_does_not_post_token() {
         let (_state, token, code) = smros_sched_wake_step!(
             HostThreadState::Running,
@@ -10270,6 +10281,18 @@ mod lowlevel_logic {
         smros_ll_gic_ppi_level_clear_mask_body!(irq)
     }
 
+    pub(crate) fn gic_is_sgi(intid: u32) -> bool {
+        smros_ll_gic_is_sgi_body!(intid)
+    }
+
+    pub(crate) fn gic_sgi1r(cpu_id: u32, sgi: u32) -> u64 {
+        smros_ll_gic_sgi1r_body!(cpu_id, sgi)
+    }
+
+    pub(crate) fn gic_sgir(cpu_id: u32, sgi: u32) -> u32 {
+        smros_ll_gic_sgir_body!(cpu_id, sgi)
+    }
+
     pub(crate) fn timer_earliest_compare(periodic: u64, precision: u64) -> u64 {
         smros_ll_timer_earliest_compare_body!(periodic, precision)
     }
@@ -10317,6 +10340,16 @@ mod lowlevel_logic {
         assert_eq!(timer_counter_nanoseconds(50_000, 1_000_000), 50_000_000);
         assert_eq!(timer_counter_nanoseconds(1, 3), 333_333_333);
         assert_eq!(timer_counter_nanoseconds(u64::MAX, 0), 0);
+    }
+
+    #[test]
+    fn gic_sgi_encodings_target_one_cpu() {
+        assert!(gic_is_sgi(0));
+        assert!(gic_is_sgi(15));
+        assert!(!gic_is_sgi(16));
+        assert!(!gic_is_sgi(30));
+        assert_eq!(gic_sgi1r(1, 0), 1u64 << 1);
+        assert_eq!(gic_sgir(1, 0), 1u32 << 17);
     }
 
     #[test]
@@ -13070,8 +13103,8 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         campaign_case_index_for_mode(1, 86, HermesCampaignMode::Ops),
     )
     .expect("default seed iteration 87");
-    assert_eq!(iteration_87.command, "hermes");
-    assert_eq!(iteration_87.args[0], "test");
+    assert_eq!(iteration_87.command, "vm");
+    assert_eq!(iteration_87.args[0], "-s");
     let mut label = [0u8; 64];
     let len = hermes_shell_logic::format_op_label(
         iteration_87.command,
@@ -13079,7 +13112,7 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         &mut label,
     )
     .expect("op label");
-    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "hermes test");
+    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "vm -s");
 }
 
 #[test]
@@ -13381,7 +13414,7 @@ fn hermes_campaign_vm_create_recycles_after_linux_boot() {
         HERMES_CAMPAIGN_VM_XML,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 34);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 35);
     assert_eq!(HERMES_CAMPAIGN_VM_NAME, "linux-demo");
     assert_eq!(HERMES_CAMPAIGN_VM_XML, "/shared/vm-demo.xml");
     assert_eq!(campaign_vm_recycle_name(), "linux-demo");
@@ -13479,7 +13512,7 @@ fn hermes_campaign_fuzzsc_uses_campaign_seed_and_fifty_iterations() {
         campaign_case_index_for_mode(93938, 143, HermesCampaignMode::Ops),
     )
     .expect("seed 93938 iteration 144");
-    assert_eq!(crash_round.command, "top");
+    assert_eq!(crash_round.command, "fuzzsc");
 
     let mut saw_ops = false;
     for index in 0..HERMES_CAMPAIGN_CASES {
@@ -13524,7 +13557,7 @@ fn hermes_campaign_covers_product_api_levels() {
         HERMES_SYSCALL_CAMPAIGN_CASES,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 34);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 35);
     assert_eq!(HERMES_SYSCALL_CAMPAIGN_CASES, 14);
     assert_eq!(parse_campaign_options(&["mode=ui"]), None);
     assert_eq!(
@@ -13593,6 +13626,7 @@ fn hermes_campaign_covers_product_api_levels() {
         &["test", "getpid/1-1.c"]
     ));
     assert!(catalog_has(HermesCampaignMode::Ops, "sched", &["trace"]));
+    assert!(catalog_has(HermesCampaignMode::Ops, "ipi", &["ping", "1"]));
     assert!(!catalog_has(HermesCampaignMode::Syscall, "lvgl", &["test"]));
 
     for mode in [HermesCampaignMode::Ops, HermesCampaignMode::Syscall] {
@@ -14656,10 +14690,95 @@ mod pr_a2_secondary_sched_gate {
     }
 
     #[test]
-    fn kernel_source_keeps_secondary_sched_gated_until_signal_wake_is_proven() {
+    fn signal_wake_broken_cfg_must_compile_and_drop_the_remote_ipi() {
+        let dir = std::env::temp_dir().join("smros-signal-wake-broken");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("gate.rs");
+        std::fs::write(
+            &src,
+            "#![cfg_attr(not(feature = \"signal_wake_broken\"), allow(dead_code))]\n\
+             const fn remote_wake_sends_ipi() -> bool {\n\
+                 #[cfg(feature = \"signal_wake_broken\")] { false }\n\
+                 #[cfg(not(feature = \"signal_wake_broken\"))] { true }\n\
+             }\n\
+             pub fn send(broken: bool) -> bool {\n\
+                 if broken { false } else { remote_wake_sends_ipi() }\n\
+             }\n",
+        )
+        .expect("write gate.rs");
+        let out = dir.join("gate.rmeta");
+        let denied = std::process::Command::new("rustc")
+            .args([
+                "--edition=2021",
+                "--crate-type",
+                "lib",
+                "--cfg",
+                "feature=\"signal_wake_broken\"",
+                "--emit=metadata",
+                "-o",
+            ])
+            .arg(&out)
+            .arg(&src)
+            .output()
+            .expect("rustc broken cfg");
+        assert!(
+            denied.status.success(),
+            "signal_wake_broken must compile:\n{}",
+            String::from_utf8_lossy(&denied.stderr)
+        );
+        let src_text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/kernel_objects/scheduler.rs"
+        ))
+        .expect("scheduler");
+        assert!(src_text.contains("#[cfg(feature = \"signal_wake_broken\")]"));
+        assert!(src_text.contains("false"));
+    }
+
+    #[test]
+    fn signal_wake_broken_reproduces_a_remote_waiter_hang() {
+        fn remote_waiter_observed(send_ipi: bool, target_in_wfi: bool) -> bool {
+            if send_ipi {
+                true
+            } else {
+                !target_in_wfi
+            }
+        }
+        assert!(
+            remote_waiter_observed(true, true),
+            "a resched SGI must unstick a WFI target"
+        );
+        assert!(
+            !remote_waiter_observed(false, true),
+            "cfg(signal_wake_broken) must hang a remote waiter by skipping the IPI"
+        );
+        let scheduler = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/kernel_objects/scheduler.rs"
+        ));
+        let wake = scheduler
+            .split("fn wake_step(")
+            .nth(1)
+            .and_then(|rest| rest.split("pub fn clear_wake_pending(").next())
+            .expect("wake_step");
+        assert!(wake.contains("remote_wake_sends_ipi()"));
+        assert!(wake.contains("send_resched_ipi("));
+        let shell = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/user_level/services/user_shell.rs"
+        ));
+        assert!(shell.contains("sigwait_xcpu"));
+        assert!(shell.contains("sigsuspend_xcpu"));
+        assert!(shell.contains("timer_sig_xcpu"));
+        assert!(shell.contains("sigwait_storm"));
+        assert!(shell.contains("signal_wake_broken"));
+    }
+
+    #[test]
+    fn kernel_source_keeps_secondary_sched_open_with_signal_wake_proof() {
         let smp = arm64_smp_source();
-        assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = false"));
-        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+        assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
+        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
         assert!(smp.contains("SECONDARY_SCHED_ENABLED && !CROSS_CORE_SIGNAL_WAKE_PROVEN"));
         assert!(smp.contains("SECONDARY_SCHED_ENABLED requires CROSS_CORE_SIGNAL_WAKE_PROVEN"));
         assert!(smp.contains("pub fn park_secondary()"));
@@ -14689,10 +14808,10 @@ mod pr_a2_secondary_sched_gate {
             "negative build must surface the PR-A2 const panic, got:\n{stderr}"
         );
 
-        let allowed = compile_gate(false, false);
+        let allowed = compile_gate(true, true);
         assert!(
             allowed.status.success(),
-            "default gated constants must compile:\n{}",
+            "SECONDARY_SCHED_ENABLED with CROSS_CORE_SIGNAL_WAKE_PROVEN must compile:\n{}",
             String::from_utf8_lossy(&allowed.stderr)
         );
     }

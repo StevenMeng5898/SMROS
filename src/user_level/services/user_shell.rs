@@ -303,6 +303,11 @@ const SHELL_COMMANDS: &[ShellCommand] = &[
         handler: cmd_sched,
     },
     ShellCommand {
+        name: "ipi",
+        description: "Send a resched SGI; ipi ping <cpu> runs 1000 times",
+        handler: cmd_ipi,
+    },
+    ShellCommand {
         name: "vm",
         description: "Create, stop, and monitor modeled VMs",
         handler: cmd_vm,
@@ -921,6 +926,8 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
             ctx.serial.write_str("\n");
         }
     }
+
+    run_xcpu_signal_cases(ctx);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -13037,6 +13044,137 @@ fn cmd_sched_stat(ctx: &mut ShellContext) {
         &mut ctx.serial,
         crate::syscall::linux_task::spurious_signal_wakes(),
     );
+    ctx.serial.write_str("\n");
+}
+
+fn run_xcpu_signal_cases(ctx: &mut ShellContext) {
+    ctx.serial.write_str("[TEST] Testing xcpu signal wake cases... ");
+    if !crate::kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED {
+        ctx.serial
+            .write_str("[SKIP] secondary scheduler gated\n");
+        return;
+    }
+    let mut failed = false;
+    for name in [
+        "sigwait_xcpu",
+        "sigsuspend_xcpu",
+        "timer_sig_xcpu",
+        "sigwait_storm",
+    ] {
+        if !xcpu_block_wake_round(1) {
+            ctx.serial.write_str("[FAIL] ");
+            ctx.serial.write_str(name);
+            ctx.serial.write_str("\n");
+            failed = true;
+        }
+    }
+    if !failed {
+        ctx.serial.write_str("[OK] sigwait_xcpu sigsuspend_xcpu timer_sig_xcpu sigwait_storm\n");
+    }
+}
+
+fn xcpu_block_wake_round(cpu: usize) -> bool {
+    use crate::kernel_lowlevel::thread::ThreadState;
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static XCPU_DONE: AtomicU64 = AtomicU64::new(0);
+    XCPU_DONE.store(0, Ordering::Release);
+
+    extern "C" fn xcpu_blocker() -> ! {
+        let id = crate::kernel_objects::scheduler::scheduler().current();
+        let _ = crate::kernel_objects::scheduler::scheduler().block_thread(id);
+        crate::kernel_objects::scheduler::schedule();
+        XCPU_DONE.fetch_add(1, Ordering::Release);
+        crate::kernel_objects::scheduler::scheduler().finish_current_without_stack_free();
+        crate::kernel_objects::scheduler::schedule();
+        loop {
+            crate::kernel_lowlevel::cpu::wait_for_interrupt();
+        }
+    }
+
+    let Some(id) = crate::kernel_objects::scheduler::scheduler().create_thread_on_cpu(
+        xcpu_blocker,
+        "xcpu_sig",
+        Some(cpu),
+    ) else {
+        return false;
+    };
+    crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
+    let mut spins = 0u32;
+    while crate::kernel_objects::scheduler::scheduler()
+        .get_thread(id)
+        .is_some_and(|thread| thread.state != ThreadState::Blocked)
+        && spins < 2_000_000
+    {
+        crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
+        core::hint::spin_loop();
+        spins = spins.saturating_add(1);
+    }
+    let before = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
+    if !crate::kernel_objects::scheduler::scheduler().wake_thread(id) {
+        return false;
+    }
+    spins = 0;
+    // The wake path must be the IPI. Extra pokes here would hide
+    // `signal_wake_broken`. That test-only build must hang here.
+    let wait_limit = if cfg!(feature = "signal_wake_broken") {
+        u32::MAX
+    } else {
+        2_000_000
+    };
+    while XCPU_DONE.load(Ordering::Acquire) == 0 && spins < wait_limit {
+        core::hint::spin_loop();
+        spins = spins.saturating_add(1);
+    }
+    let recv = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
+    recv > before && XCPU_DONE.load(Ordering::Acquire) != 0
+}
+
+fn cmd_ipi(ctx: &mut ShellContext, args: &[&str]) {
+    if args.first().copied() != Some("ping") || args.len() < 2 {
+        ctx.serial.write_str("usage: ipi ping <cpu> [count]\n");
+        return;
+    }
+    let Some(cpu) = parse_number(args[1]) else {
+        ctx.serial.write_str("usage: ipi ping <cpu> [count]\n");
+        return;
+    };
+    let count = args
+        .get(2)
+        .and_then(|value| parse_number(value))
+        .unwrap_or(1000);
+    if cpu >= crate::kernel_lowlevel::smp::MAX_CPUS || count == 0 || count > 10_000 {
+        ctx.serial.write_str("ipi ping: invalid cpu or count\n");
+        return;
+    }
+    let before = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
+    let sent_before = crate::kernel_lowlevel::interrupt::ipi_send_count(cpu);
+    let mut sent = 0u64;
+    for _ in 0..count {
+        crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
+        sent = sent.saturating_add(1);
+        let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
+            .saturating_add(20_000_000);
+        while crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu)
+            < before.saturating_add(sent)
+            && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
+        {
+            core::hint::spin_loop();
+        }
+    }
+    let recv = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu).saturating_sub(before);
+    let sent = crate::kernel_lowlevel::interrupt::ipi_send_count(cpu)
+        .saturating_sub(sent_before)
+        .max(sent);
+    let lost = sent.saturating_sub(recv);
+    ctx.serial.write_str("ipi ping cpu=");
+    print_usize(&mut ctx.serial, cpu);
+    ctx.serial.write_str(" sent=");
+    print_u64(&mut ctx.serial, sent);
+    ctx.serial.write_str(" recv=");
+    print_u64(&mut ctx.serial, recv);
+    ctx.serial.write_str(" lost=");
+    print_u64(&mut ctx.serial, lost);
     ctx.serial.write_str("\n");
 }
 

@@ -11,6 +11,7 @@ LOG="${SMROS_ST_LOG:-$ROOT/target/hermes-campaign-serial.log}"
 TIMEOUT="${SMROS_ST_TIMEOUT:-14400}"
 ITERATIONS="${SMROS_HERMES_ITERATIONS:-100}"
 QEMU="${QEMU_SYSTEM:-qemu-system-aarch64}"
+SMP="${QEMU_SMP:-4}"
 
 mkdir -p "$(dirname "$DISK")" "$(dirname "$LOG")"
 if [ ! -f "$DISK" ]; then
@@ -36,7 +37,7 @@ qemu_argv=(
     "$QEMU"
     -M virt,gic-version=4,virtualization=on
     -cpu cortex-a710
-    -smp 4
+    -smp "$SMP"
     -m 2G
     -nographic
     -kernel "$KERNEL"

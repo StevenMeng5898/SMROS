@@ -638,6 +638,38 @@ macro_rules! smros_ll_gic_interrupt_id_body {
     }};
 }
 
+/// SGI 0-15. Used by the IRQ dispatcher to split resched IPIs from the timer.
+#[allow(unused_macros)]
+macro_rules! smros_ll_gic_is_sgi_body {
+    ($intid:expr) => {{
+        ($intid as u32) < 16u32
+    }};
+}
+
+/// GICv3 ICC_SGI1R_EL1 as QEMU/Linux encode it: TargetList[15:0], Aff1[23:16],
+/// INTID[27:24], Aff2[39:32], RS[47:44], Aff3[55:48].
+#[allow(unused_macros)]
+macro_rules! smros_ll_gic_sgi1r_body {
+    ($cpu_id:expr, $sgi:expr) => {{
+        let cpu = $cpu_id as u64;
+        let sgi = ($sgi as u64) & 0xfu64;
+        let aff0 = cpu & 0xfu64;
+        let rs = (cpu >> 4) & 0xfu64;
+        (1u64 << aff0) | (sgi << 24) | (rs << 44)
+    }};
+}
+
+/// GICv2 GICD_SGIR: CPUTargetList in [23:16], SGIINTID in [3:0].
+#[allow(unused_macros)]
+macro_rules! smros_ll_gic_sgir_body {
+    ($cpu_id:expr, $sgi:expr) => {{
+        let cpu = $cpu_id as u32;
+        let sgi = ($sgi as u32) & 0xfu32;
+        let target = 1u32 << (cpu & 7u32);
+        (target << 16) | sgi
+    }};
+}
+
 macro_rules! smros_ll_dt_reg_valid_body {
     ($base:expr, $size:expr) => {{
         if $size == 0 {

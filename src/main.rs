@@ -679,6 +679,7 @@ pub extern "C" fn kernel_main(fdt_base: usize) -> ! {
 }
 
 /// Acknowledge the hardware timer interrupt and clear its pending state.
+#[cfg(target_arch = "riscv64")]
 fn acknowledge_timer_interrupt() -> u32 {
     // Acknowledge the interrupt first so the CPU interface has an active IRQ
     // to complete after the timer is serviced.
@@ -753,6 +754,7 @@ fn process_timer_work() -> bool {
 ///
 /// RISC-V invokes this from a trap frame-aware wrapper so it can avoid
 /// switching address spaces while returning from a supervisor-mode trap.
+#[cfg(target_arch = "riscv64")]
 fn timer_interrupt_handler_common() -> bool {
     let interrupt_id = acknowledge_timer_interrupt();
     let precision_woke_task = process_timer_work();
@@ -813,22 +815,47 @@ pub(crate) fn reconcile_riscv_trap_owner(saved_regs: usize) {
     reconcile_riscv_trap_owner_entry(saved_regs);
 }
 
+/// IRQ entry: ACK, then SGI 0-15 goes to the resched handler, everything
+/// else keeps the timer path. Returns 1 when the IRQ was a timer.
+#[cfg(not(target_arch = "riscv64"))]
+#[no_mangle]
+extern "C" fn irq_interrupt_handler() -> u64 {
+    let interrupt_id = kernel_lowlevel::interrupt::acknowledge_interrupt();
+    if interrupt_id == 1023 {
+        return 0;
+    }
+    if kernel_lowlevel::lowlevel_logic::gic_is_sgi(interrupt_id) {
+        kernel_lowlevel::interrupt::handle_resched_sgi();
+        kernel_lowlevel::interrupt::end_of_interrupt(interrupt_id);
+        return 0;
+    }
+    service_timer_irq_acked(interrupt_id);
+    1
+}
+
 /// Timer interrupt handler for architectures whose trap return can safely
 /// perform the scheduler handoff from the common interrupt path.
 #[cfg(not(target_arch = "riscv64"))]
 #[no_mangle]
 extern "C" fn timer_interrupt_handler() {
+    let _ = irq_interrupt_handler();
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+fn service_timer_irq_acked(interrupt_id: u32) {
     let cpu_id = current_cpu_id() as usize;
     #[cfg(target_arch = "aarch64")]
     if !kernel_lowlevel::smp::SECONDARY_SCHED_ENABLED && cpu_id != 0 {
         note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id);
         kernel_lowlevel::timer::mask_physical_timer();
-        let interrupt_id = kernel_lowlevel::interrupt::acknowledge_interrupt();
         kernel_lowlevel::interrupt::end_of_interrupt(interrupt_id);
         return;
     }
     note_secondary_probe(&SECONDARY_TIMER_IRQS, cpu_id);
-    if timer_interrupt_handler_common() && !crate::syscall::linux_task::kernel_dispatch_active() {
+    kernel_lowlevel::timer::clear_interrupt();
+    let precision_woke_task = process_timer_work();
+    kernel_lowlevel::interrupt::end_of_interrupt(interrupt_id);
+    if precision_woke_task && !crate::syscall::linux_task::kernel_dispatch_active() {
         note_secondary_probe(&SECONDARY_SCHEDULE_CALLS, cpu_id);
         crate::kernel_objects::scheduler::schedule_on_cpu(cpu_id);
     }
@@ -881,9 +908,6 @@ extern "C" fn check_preemption() {
         return;
     }
     let cpu_id = current_cpu_id();
-    if cpu_id != 0 {
-        return;
-    }
     let s = crate::kernel_objects::scheduler::scheduler();
 
     if s.should_preempt() {
