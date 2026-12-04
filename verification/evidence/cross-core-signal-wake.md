@@ -31,4 +31,14 @@ and must fail SKT. Isolated log:
 sigstress case=wake_xcpu cpus=4 iters=32 sent=32 recv=0 pending=0 lost=32 timeouts=32 result=FAIL
 ```
 
-Hermes `-smp 2/4/8` campaign summaries were not run.
+Isolated SKT also passed at `-smp 2` (`target/smoke/step5-i3-smp2.log`)
+and `-smp 8` (`target/smoke/step5-i3-smp8.log`):
+
+```
+sigstress case=all cpus=2 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
+smp i3 rounds=64 threads=4 violations=0 result=PASS
+sigstress case=all cpus=8 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
+smp i3 rounds=64 threads=16 violations=0 result=PASS
+```
+
+Hermes `SMROS_HERMES_SMP_LIST="2 4 8"` test-all campaigns were not run.
