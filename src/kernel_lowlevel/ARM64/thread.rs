@@ -7,6 +7,7 @@
 //! `context_switch.S`.
 
 use core::ptr;
+use core::sync::atomic::AtomicU32;
 
 use super::lowlevel_logic;
 
@@ -237,6 +238,10 @@ pub struct ThreadControlBlock {
     /// PR-A3 model S3/W4: wake arrived before `block_thread`. See
     /// `verification/signal/signal_wake.c` `wake_pending`.
     pub wake_pending: bool,
+
+    /// I3: 1 while this TCB's registers may still be live on a CPU.
+    /// Cleared with a release store after context_switch finishes saving.
+    pub on_cpu: AtomicU32,
 }
 
 const _: () = assert!(core::mem::offset_of!(ThreadControlBlock, context) == 0x10);
@@ -257,6 +262,7 @@ impl ThreadControlBlock {
             cpu_affinity: None,
             current_cpu: None,
             wake_pending: false,
+            on_cpu: AtomicU32::new(0),
         }
     }
 
@@ -282,6 +288,7 @@ impl ThreadControlBlock {
         self.cpu_affinity = cpu_affinity;
         self.current_cpu = cpu_affinity; // Initially scheduled on affinity CPU
         self.wake_pending = false;
+        self.on_cpu.store(0, core::sync::atomic::Ordering::Relaxed);
 
         // Set up initial context
         let stack_top = (stack as u64) + (stack_size as u64);
@@ -305,6 +312,7 @@ impl ThreadControlBlock {
         self.total_ticks = 0;
         self.cpu_affinity = None;
         self.wake_pending = false;
+        self.on_cpu.store(0, core::sync::atomic::Ordering::Relaxed);
 
         let stack_top = (stack as u64) + (stack_size as u64);
         self.context = CpuContext::new(idle_entry, stack_top);
@@ -379,7 +387,11 @@ pub fn wait_for_interrupt() {
 // so the layout is compatible with the assembly offsets in context_switch.S.
 #[allow(improper_ctypes)]
 extern "C" {
-    fn context_switch(current: *mut ThreadControlBlock, next: *mut ThreadControlBlock);
+    fn context_switch(
+        current: *mut ThreadControlBlock,
+        next: *mut ThreadControlBlock,
+        prev_on_cpu: *mut u32,
+    );
     fn context_switch_start(next: *mut ThreadControlBlock) -> !;
     fn thread_start_trampoline() -> !;
     #[link_name = "start_linux_clone_child"]
@@ -393,9 +405,13 @@ extern "C" {
 /// # Safety
 /// `current` and `next` must be valid, uniquely borrowed TCB pointers, and
 /// their layout must match `context_switch.S`.
-pub unsafe fn switch_context(current: *mut ThreadControlBlock, next: *mut ThreadControlBlock) {
+pub unsafe fn switch_context(
+    current: *mut ThreadControlBlock,
+    next: *mut ThreadControlBlock,
+    prev_on_cpu: *mut u32,
+) {
     unsafe {
-        context_switch(current, next);
+        context_switch(current, next, prev_on_cpu);
     }
 }
 

@@ -1,0 +1,97 @@
+fn braced_body(source: &str) -> &str {
+    let open = source.find('{').expect("opening brace");
+    let mut depth = 0usize;
+    for (offset, byte) in source.as_bytes()[open..].iter().copied().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[open + 1..open + offset];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("closing brace");
+}
+
+#[test]
+fn schedule_on_cpu_sets_on_cpu_under_the_sched_lock() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
+        .expect("read scheduler");
+    let start = scheduler
+        .find("pub fn schedule_on_cpu(")
+        .expect("schedule_on_cpu");
+    let end = scheduler[start..]
+        .find("pub fn start_first_thread_for_cpu(")
+        .expect("end of schedule_on_cpu");
+    let body = &scheduler[start..start + end];
+    let lock = body
+        .find("SCHED_LOCK.lock_global()")
+        .expect("sched lock");
+    let mark = body
+        .find(".on_cpu")
+        .expect("on_cpu mark");
+    let switch_call = body
+        .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr, prev_on_cpu)")
+        .expect("switch_context");
+    assert!(
+        lock < mark && mark < switch_call,
+        "next.on_cpu = 1 must happen after taking SCHED_LOCK and before switch_context"
+    );
+}
+
+#[test]
+fn context_switch_clears_on_cpu_after_saving_and_before_loading_next() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let switch =
+        std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/context_switch.S"))
+            .expect("read context_switch.S");
+    let save = switch
+        .find("stp     q30, q31")
+        .expect("last SIMD save");
+    let clear = switch
+        .find("stlr    wzr, [x2]")
+        .expect("release-clear on_cpu");
+    let load = switch
+        .find("ldp     q0, q1")
+        .expect("first SIMD load of next");
+    assert!(
+        save < clear && clear < load,
+        "stlr wzr, [x2] must sit after the last save and before loading next"
+    );
+}
+
+#[test]
+fn yield_paths_do_not_requeue_outside_sched_lock() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
+        .expect("read scheduler");
+    for name in ["pub fn yield_now()", "pub fn yield_now_on_cpu("] {
+        let start = scheduler.find(name).expect(name);
+        let body = braced_body(&scheduler[start..]);
+        assert!(
+            !body.contains("set_ready_bit(current"),
+            "{name} must not set_ready_bit on current outside SCHED_LOCK"
+        );
+    }
+    let prepare = braced_body(
+        &scheduler[scheduler
+            .find("fn yield_should_wfi(")
+            .expect("yield_should_wfi")..],
+    );
+    assert!(prepare.contains("SCHED_LOCK.lock_global()"));
+    assert!(prepare.contains("rebuild_ready_index()"));
+    assert!(!prepare.contains("set_ready_bit(current"));
+}
+
+#[test]
+fn signal_wake_model_lists_oncpu_handoff_litmus() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = std::fs::read_to_string(repository.join("scripts/run-signal-wake-model.sh"))
+        .expect("read signal-wake model script");
+    assert!(script.contains("ONCPU_handoff_plain.litmus"));
+    assert!(script.contains("ONCPU_handoff_stlr_ldar.litmus"));
+}

@@ -16011,3 +16011,5 @@ mod signal_wake_real_protocol {
         );
     }
 }
+
+mod smp_sched;

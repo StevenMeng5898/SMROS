@@ -6,6 +6,7 @@
 // Arguments:
 //   x0 = current TCB pointer
 //   x1 = next TCB pointer
+//   x2 = pointer to current TCB on_cpu (u32); STLR 0 after the save completes
 //
 // ThreadControlBlock layout:
 //   0x10 = CpuContext base
@@ -77,6 +78,11 @@ context_switch:
     stp     q26, q27, [x16, #0x2F0]
     stp     q28, q29, [x16, #0x310]
     stp     q30, q31, [x16, #0x330]
+
+    // I3: registers are in the TCB. Release-clear on_cpu before loading next.
+    cbz     x2, 1f
+    stlr    wzr, [x2]
+1:
 
     // Restore next thread context.
     add     x16, x1, #0x10

@@ -211,7 +211,9 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     `smros_sched_block_step` and `smros_sched_wake_step`. PR-A5 I1/I2 are
     `signal_i1_holds` / `signal_i2_holds` with harness wrappers
     `verified_signal_i1_token_handshake`, `verified_signal_i1_holds`, and
-    `verified_signal_i2_holds`. `record_before_switch`,
+    `verified_signal_i2_holds`. `verified_sched_pick_allowed` expands
+    `smros_sched_pick_allowed_body` and ensures `on_cpu ==> !out`.
+    `record_before_switch`,
     `confirm_after_switch`, `take_reclaimable`, and
     `scheduler_retired_slot_reuse_action` are absent from func-details.
 - `src/kernel_objects/socket.rs`

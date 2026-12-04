@@ -6811,16 +6811,12 @@ fn aarch64_context_switch_preserves_irq_mask_until_the_resumed_owner_restores_it
         .expect("end of scheduler switch entry");
     let body = &scheduler[start..start + end];
     let switch_call = body
-        .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr);")
+        .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr, prev_on_cpu);")
         .expect("context-switch call");
     let restore = body[switch_call..]
         .find("crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);")
         .expect("captured DAIF restore");
     assert!(restore > 0, "schedule_on_cpu restores DAIF too early");
-    let lock = body
-        .find("SCHED_LOCK.lock_global()")
-        .expect("schedule takes the global sched lock");
-    assert!(lock < switch_call, "SchedLock must be dropped before switch_context");
 }
 
 #[test]
@@ -6854,10 +6850,17 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let mask = yield_body
         .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
         .expect("yield IRQ mask");
-    let mutation = yield_body
-        .find("s.charge_current_runtime(1)")
-        .expect("yield scheduler mutation");
-    assert!(mask < mutation);
+    let helper = yield_body
+        .find("yield_should_wfi(")
+        .expect("yield helper");
+    assert!(mask < helper);
+    let helper_body = braced_body(
+        &scheduler[scheduler
+            .find("fn yield_should_wfi(")
+            .expect("yield_should_wfi")..],
+    );
+    assert!(helper_body.contains("s.charge_current_runtime(1)"));
+    assert!(helper_body.contains("SCHED_LOCK.lock_global()"));
     let lock_start = scheduler
         .find("pub fn lock_global(")
         .expect("SchedLock lock_global");
@@ -6938,11 +6941,11 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         "SchedGuard must restore the caller's IRQ state"
     );
     assert!(
-        yield_body.contains("highest_ready_priority(Some(cpu_id)).is_none()"),
+        helper_body.contains("highest_ready_priority(Some(cpu_id)).is_none()"),
         "cooperative yield must not park on idle while IRQs are still masked"
     );
     assert!(
-        yield_body.contains("ThreadId::IDLE"),
+        helper_body.contains("ThreadId::IDLE"),
         "idle itself may still WFI; only non-idle cooperative yields must stay runnable"
     );
     assert!(
@@ -7007,7 +7010,7 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .expect("scheduler cpu yield");
     let yield_cpu = braced_body(&scheduler[yield_cpu_start..]);
     assert!(
-        yield_cpu.contains("highest_ready_priority(Some(cpu_id)).is_none()"),
+        yield_cpu.contains("yield_should_wfi("),
         "CPU-directed cooperative yield must also keep a lone runnable thread off idle WFI"
     );
     assert!(

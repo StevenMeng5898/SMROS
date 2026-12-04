@@ -3451,4 +3451,18 @@ fn verified_signal_i2_holds(
     smros_signal_i2_holds_body!(sched_blocked, linux_blocked, token, wait_on, complete)
 }
 
+fn verified_sched_pick_allowed(
+    ready: bool,
+    on_cpu: bool,
+    affinity_ok: bool,
+    is_local_current: bool,
+) -> (out: bool)
+    ensures
+        on_cpu ==> !out,
+        is_local_current ==> !out,
+        out ==> ready && !on_cpu && affinity_ok && !is_local_current,
+{
+    smros_sched_pick_allowed_body!(ready, on_cpu, affinity_ok, is_local_current)
+}
+
 } // verus!

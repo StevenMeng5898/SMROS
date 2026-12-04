@@ -689,6 +689,33 @@ def protocol_token_mutants():
     ]
 
 
+def audit_sched_pick_on_cpu_mutant(bin_path, env):
+    """Kill a production-macro mutant that lets pick ignore on_cpu."""
+    shared = ROOT / "src/kernel_objects/scheduler_logic_shared.rs"
+    original = shared.read_text()
+    needle = "$ready && !$on_cpu && $affinity_ok && !$is_local_current"
+    mutant = "$ready && $affinity_ok && !$is_local_current"
+    if needle not in original:
+        return fail("sched pick on_cpu mutant target missing")
+    status = 0
+    try:
+        shared.write_text(original.replace(needle, mutant, 1))
+        code, out = run_verus(
+            bin_path,
+            HARNESS[PROTOCOL_HARNESS],
+            "verified_sched_pick_allowed",
+            env,
+            timeout=90,
+        )
+        kind = classify(code, out)
+        print(f"sched-pick ignore-on-cpu {kind}")
+        if kind != "killed":
+            status |= fail(f"sched pick on_cpu mutant survived ({kind})")
+    finally:
+        shared.write_text(original)
+    return status
+
+
 def audit_protocol_token_mutants(bin_path, env):
     """Kill the three token-protocol mutants against I1."""
     path = HARNESS[PROTOCOL_HARNESS]
@@ -967,6 +994,7 @@ def audit(argv):
         env = verus_env()
     if not selected or selected == PROTOCOL_HARNESS:
         status |= audit_protocol_token_mutants(bin_path, env)
+        status |= audit_sched_pick_on_cpu_mutant(bin_path, env)
     print(
         f"mutation gate functions={proved} killed={killed} signed_off={signed_count} status={status}"
     )

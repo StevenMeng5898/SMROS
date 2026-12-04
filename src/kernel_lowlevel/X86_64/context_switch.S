@@ -19,6 +19,11 @@ context_switch:
     pop rcx
     mov [rax + 0x40], rcx
 
+    test rdx, rdx
+    jz 1f
+    mov dword ptr [rdx], 0
+1:
+
     lea rax, [rsi + 0x10]
     mov r15, [rax + 0x00]
     mov r14, [rax + 0x08]

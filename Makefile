@@ -220,7 +220,7 @@ coverage: coverage-host coverage-st
 # disk and does not rebuild over the kernel the live guest already mapped.
 skt: $(FXFS_DISK)
 ifneq ($(SMROS_HERMES_ISOLATED),1)
-	@$(MAKE) build ARCH='$(TARGET)' QEMU_SMP='$(SMOKE_QEMU_SMP)'
+	@$(MAKE) build ARCH='$(TARGET)' QEMU_SMP='$(SMOKE_QEMU_SMP)' SMROS_FEATURES='$(SMROS_FEATURES)'
 else
 	@test -f '$(KERNEL)' || { echo "kernel image missing: $(KERNEL)" >&2; exit 1; }
 endif

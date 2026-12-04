@@ -124,6 +124,8 @@ run_herd MP_siginfo_rel_acq "$LITMUS/MP_siginfo_rel_acq.litmus" Never
 run_herd LOCK_handoff_stlr_ldaxr "$LITMUS/LOCK_handoff_stlr_ldaxr.litmus" Never
 run_herd LOCK_handoff_str_ldaxr "$LITMUS/LOCK_handoff_str_ldaxr.litmus" Sometimes
 run_herd LOCK_handoff_stlr_ldxr "$LITMUS/LOCK_handoff_stlr_ldxr.litmus" Sometimes
+run_herd ONCPU_handoff_plain "$LITMUS/ONCPU_handoff_plain.litmus" Sometimes
+run_herd ONCPU_handoff_stlr_ldar "$LITMUS/ONCPU_handoff_stlr_ldar.litmus" Never
 
 if [ "$fail" -ne 0 ]; then
     echo "signal-wake model gate failed"

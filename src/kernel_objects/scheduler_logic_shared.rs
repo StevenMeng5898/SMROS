@@ -26,6 +26,13 @@ macro_rules! smros_sched_policy_from_match_flags_body {
 }
 
 #[allow(unused_macros)]
+macro_rules! smros_sched_pick_allowed_body {
+    ($ready:expr, $on_cpu:expr, $affinity_ok:expr, $is_local_current:expr) => {{
+        $ready && !$on_cpu && $affinity_ok && !$is_local_current
+    }};
+}
+
+#[allow(unused_macros)]
 macro_rules! smros_sched_task_allowed_on_cpu_body {
     ($has_affinity:expr, $affinity:expr, $has_cpu_filter:expr, $cpu_id:expr) => {{
         !$has_cpu_filter || !$has_affinity || $affinity == $cpu_id

@@ -50,6 +50,11 @@ context_switch:
     csrr    t1, sstatus
     sd      t1,  0x78(t0)
 
+    beqz    a2, 1f
+    fence   rw, w
+    sw      zero, 0(a2)
+1:
+
     addi    t0, a1, 0x10
     ld      sp,  0x68(t0)
     ld      s0,  0x00(t0)

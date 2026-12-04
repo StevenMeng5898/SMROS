@@ -75,6 +75,7 @@ pub const SHELL_COMMAND_NAMES: &[&str] = &[
     "dhrystone",
     "sched",
     "ipi",
+    "smp",
     "vm",
     "loglevel",
     "kill",
@@ -405,6 +406,7 @@ pub fn classify(command: &str, args: &[&str]) -> HermesShellPolicy {
         "top" => no_args(args),
         "sched" => sched_policy(args),
         "ipi" => ipi_policy(args),
+        "smp" => smp_policy(args),
         "loglevel" => loglevel_policy(args),
         "echo" => HermesShellPolicy::Allowed,
         "fuzzsc" => fuzz_policy(args),
@@ -446,6 +448,16 @@ fn sched_policy(args: &[&str]) -> HermesShellPolicy {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden
+    }
+}
+
+fn smp_policy(args: &[&str]) -> HermesShellPolicy {
+    match args {
+        ["i3"] => HermesShellPolicy::Allowed,
+        ["i3", rounds] if parse_decimal(rounds).is_some_and(|n| n > 0 && n <= 1_000_000) => {
+            HermesShellPolicy::Allowed
+        }
+        _ => HermesShellPolicy::Forbidden,
     }
 }
 

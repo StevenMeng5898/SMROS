@@ -308,6 +308,11 @@ const SHELL_COMMANDS: &[ShellCommand] = &[
         handler: cmd_ipi,
     },
     ShellCommand {
+        name: "smp",
+        description: "SMP self-tests; smp i3 [rounds] checks one thread per CPU",
+        handler: cmd_smp,
+    },
+    ShellCommand {
         name: "vm",
         description: "Create, stop, and monitor modeled VMs",
         handler: cmd_vm,
@@ -13128,6 +13133,103 @@ fn xcpu_block_wake_round(cpu: usize) -> bool {
     }
     let recv = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu);
     recv > before && XCPU_DONE.load(Ordering::Acquire) != 0
+}
+
+fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
+    if args.first().copied() != Some("i3") {
+        ctx.serial.write_str("usage: smp i3 [rounds]\n");
+        return;
+    }
+    let rounds = args
+        .get(1)
+        .and_then(|value| parse_number(value))
+        .unwrap_or(1000);
+    if rounds == 0 || rounds > 1_000_000 {
+        ctx.serial.write_str("smp i3: invalid rounds\n");
+        return;
+    }
+    run_smp_i3(ctx, rounds as u32);
+}
+
+fn run_smp_i3(ctx: &mut ShellContext, rounds: u32) {
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    use crate::kernel_lowlevel::thread::MAX_THREADS;
+
+    static I3_OWNERS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
+    static I3_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+    static I3_DONE: AtomicU64 = AtomicU64::new(0);
+    static I3_ROUNDS: AtomicU32 = AtomicU32::new(0);
+
+    for owner in I3_OWNERS.iter() {
+        owner.store(0, Ordering::Relaxed);
+    }
+    I3_VIOLATIONS.store(0, Ordering::Relaxed);
+    I3_DONE.store(0, Ordering::Relaxed);
+    I3_ROUNDS.store(rounds, Ordering::Relaxed);
+
+    extern "C" fn i3_worker() -> ! {
+        let rounds = I3_ROUNDS.load(Ordering::Relaxed);
+        let tid = crate::kernel_objects::scheduler::scheduler().current().0;
+        for _ in 0..rounds {
+            let cpu = crate::kernel_lowlevel::smp::current_cpu_id();
+            let prev = I3_OWNERS
+                .get(tid)
+                .map(|slot| slot.swap(cpu.saturating_add(1), Ordering::AcqRel))
+                .unwrap_or(1);
+            if prev != 0 {
+                I3_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+            }
+            for _ in 0..16 {
+                core::hint::spin_loop();
+            }
+            if let Some(slot) = I3_OWNERS.get(tid) {
+                slot.store(0, Ordering::Release);
+            }
+            crate::kernel_objects::scheduler::yield_now();
+        }
+        I3_DONE.fetch_add(1, Ordering::Release);
+        let id = crate::kernel_objects::scheduler::scheduler().current();
+        let _ = crate::kernel_objects::scheduler::scheduler().block_thread(id);
+        crate::kernel_objects::scheduler::schedule();
+        loop {
+            crate::kernel_lowlevel::cpu::wait_for_interrupt();
+        }
+    }
+
+    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1) as usize;
+    let wanted = online.saturating_mul(2);
+    let mut created = 0usize;
+    for _ in 0..wanted {
+        if crate::kernel_objects::scheduler::scheduler()
+            .create_thread(i3_worker, "smp_i3")
+            .is_some()
+        {
+            created = created.saturating_add(1);
+        }
+    }
+    let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
+        .saturating_add(30_000_000_000);
+    while I3_DONE.load(Ordering::Acquire) < created as u64
+        && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
+    {
+        crate::kernel_objects::scheduler::yield_now();
+    }
+    let violations = I3_VIOLATIONS.load(Ordering::Acquire);
+    let done = I3_DONE.load(Ordering::Acquire);
+    let result = if created == 0 || done < created as u64 || violations != 0 {
+        "FAIL"
+    } else {
+        "PASS"
+    };
+    ctx.serial.write_str("smp i3 rounds=");
+    print_u64(&mut ctx.serial, rounds as u64);
+    ctx.serial.write_str(" threads=");
+    print_usize(&mut ctx.serial, created);
+    ctx.serial.write_str(" violations=");
+    print_u64(&mut ctx.serial, violations);
+    ctx.serial.write_str(" result=");
+    ctx.serial.write_str(result);
+    ctx.serial.write_str("\n");
 }
 
 fn cmd_ipi(ctx: &mut ShellContext, args: &[&str]) {

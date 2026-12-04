@@ -76,6 +76,7 @@ The shell currently registers these commands:
 - `dhrystone`
 - `sched`
 - `ipi`
+- `smp`
 - `vm`
 - `loglevel`
 - `kill`
@@ -213,6 +214,12 @@ trace file.
 `ipi ping <cpu> [count]` sends resched SGIs to one CPU. The default count is
 1000 and the maximum is 10000. The command prints `sent`, `recv`, and `lost`.
 Hermes campaigns run `ipi ping 1` and require `lost=0`.
+
+### `smp`
+
+`smp i3 [rounds]` creates `2 × online_cpus` unpinned kernel threads that each
+claim a shared owner word, spin, release, and `yield_now()`. It prints
+`smp i3 rounds=N violations=0 result=PASS` when no thread ran on two CPUs.
 
 ### `vm`
 

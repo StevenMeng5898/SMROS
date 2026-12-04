@@ -1478,6 +1478,14 @@ impl Scheduler {
         if idx >= MAX_THREADS {
             return;
         }
+        if self.threads[idx]
+            .on_cpu
+            .load(core::sync::atomic::Ordering::Acquire)
+            != 0
+        {
+            let _ = self.deferred_retirements.record_before_switch(cpu_id, idx);
+            return;
+        }
         // The retired thread has switched away. Free its user page tables
         // before reusing its kernel stack, and never from that stack.
         crate::syscall::linux_process_memory::reclaim_deferred_address_space(
@@ -1920,8 +1928,19 @@ impl Scheduler {
     }
 
     fn candidate_can_run(&self, idx: usize, current: usize, cpu_id: Option<usize>) -> bool {
-        object_logic::scheduler_can_run(idx, current, self.threads[idx].state == ThreadState::Ready)
-            && self.thread_allowed_on_cpu(idx, cpu_id)
+        smros_sched_pick_allowed_body!(
+            object_logic::scheduler_can_run(
+                idx,
+                current,
+                self.threads[idx].state == ThreadState::Ready
+            ),
+            self.threads[idx]
+                .on_cpu
+                .load(core::sync::atomic::Ordering::Acquire)
+                != 0,
+            self.thread_allowed_on_cpu(idx, cpu_id),
+            idx == current
+        )
     }
 
     fn highest_ready_priority(&self, cpu_id: Option<usize>) -> Option<u8> {
@@ -2436,6 +2455,9 @@ pub fn start_first_thread() -> ! {
                 s.set_ready_bit(next_id.0, false);
                 (*next_tcb_ptr).time_slice = next_time_slice;
                 (*next_tcb_ptr).current_cpu = Some(0);
+                (*next_tcb_ptr)
+                    .on_cpu
+                    .store(1, core::sync::atomic::Ordering::Release);
             }
             s.set_current_on(0, next_id);
             s.record_trace_switch(0);
@@ -2512,6 +2534,27 @@ fn print_i32(serial: &mut crate::kernel_lowlevel::serial::Serial, value: i32) {
     }
 }
 
+fn yield_should_wfi(cpu_id: usize) -> bool {
+    let s = scheduler();
+    let _guard = SCHED_LOCK.lock_global();
+    s.charge_current_runtime(1);
+    let current = s.current();
+    if current.0 != ThreadId::IDLE.0 {
+        s.rebuild_ready_index();
+        if s.highest_ready_priority(Some(cpu_id)).is_none() {
+            if let Some(tcb) = s.get_thread_mut(current) {
+                tcb.time_slice = 0;
+            }
+            return true;
+        }
+    }
+    if let Some(tcb) = s.get_thread_mut(current) {
+        tcb.time_slice = 0;
+    }
+    s.next_thread = current.0.saturating_add(1);
+    false
+}
+
 /// Yield the current thread's time slice voluntarily
 pub fn yield_now() {
     // Bound a POSIX test before this thread WFIs. The shell is not the launch
@@ -2523,54 +2566,27 @@ pub fn yield_now() {
         crate::kernel_objects::campaign_watch::expire_and_reset();
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
-    // Reset time slice to force preemption
-    let s = scheduler();
-    s.charge_current_runtime(1);
-    let current = s.current();
-    if current.0 != ThreadId::IDLE.0 {
-        let cpu_id = current_logical_cpu();
-        s.rebuild_ready_index();
-        if s.highest_ready_priority(Some(cpu_id)).is_none() {
-            if let Some(tcb) = s.get_thread_mut(current) {
-                tcb.time_slice = 0;
-            }
-            // Keep this thread runnable, then WFI so ARM64 TCG can retire
-            // virtio/timer work and advance CNTPCT. RISC-V SBI timers still
-            // tick during a busy yield, which is why the hang is ARM64-only.
-            // Arm a near-term precision compare so WFI cannot sleep past the
-            // virtio/TCP poll deadline when leftover slirp frames stall CNTPCT.
-            let wake_ns =
-                crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
-            crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
-            if crate::kernel_objects::campaign_watch::exceeded(
-                crate::kernel_lowlevel::timer::get_nanoseconds(),
-            ) {
-                crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-                crate::kernel_objects::campaign_watch::expire_and_reset();
-            }
+    let cpu_id = current_logical_cpu();
+    if yield_should_wfi(cpu_id) {
+        // Keep this thread runnable, then WFI so ARM64 TCG can retire
+        // virtio/timer work and advance CNTPCT. RISC-V SBI timers still
+        // tick during a busy yield, which is why the hang is ARM64-only.
+        let wake_ns =
+            crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
+        if crate::kernel_objects::campaign_watch::exceeded(
+            crate::kernel_lowlevel::timer::get_nanoseconds(),
+        ) {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
-                crate::kernel_lowlevel::cpu::wait_for_interrupt();
-            }
-            return;
+            crate::kernel_objects::campaign_watch::expire_and_reset();
         }
-    }
-    if let Some(tcb) = s.get_thread_mut(current) {
-        tcb.time_slice = 0;
-        if tcb.state == ThreadState::Running {
-            tcb.state = ThreadState::Ready;
-            s.set_ready_bit(current.0, true);
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
+            crate::kernel_lowlevel::cpu::wait_for_interrupt();
         }
+        return;
     }
-    s.next_thread = current.0.saturating_add(1);
     schedule();
-    let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current()) {
-        if tcb.state == ThreadState::Ready {
-            tcb.state = ThreadState::Running;
-            s.set_ready_bit(s.current().0, false);
-        }
-    }
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
 
@@ -2582,41 +2598,17 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
         crate::kernel_objects::campaign_watch::expire_and_reset();
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
-    let s = scheduler();
-    s.charge_current_runtime(1);
-    let current = s.current();
-    if current.0 != ThreadId::IDLE.0 {
-        s.rebuild_ready_index();
-        if s.highest_ready_priority(Some(cpu_id)).is_none() {
-            if let Some(tcb) = s.get_thread_mut(current) {
-                tcb.time_slice = 0;
-            }
-            let wake_ns =
-                crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
-            crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
-            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
-            if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
-                crate::kernel_lowlevel::cpu::wait_for_interrupt();
-            }
-            return;
+    if yield_should_wfi(cpu_id) {
+        let wake_ns =
+            crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
+            crate::kernel_lowlevel::cpu::wait_for_interrupt();
         }
+        return;
     }
-    if let Some(tcb) = s.get_thread_mut(current) {
-        tcb.time_slice = 0;
-        if tcb.state == ThreadState::Running {
-            tcb.state = ThreadState::Ready;
-            s.set_ready_bit(current.0, true);
-        }
-    }
-    s.next_thread = current.0.saturating_add(1);
     schedule_on_cpu(cpu_id);
-    let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current()) {
-        if tcb.state == ThreadState::Ready {
-            tcb.state = ThreadState::Running;
-            s.set_ready_bit(s.current().0, false);
-        }
-    }
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
 
@@ -2626,7 +2618,12 @@ pub fn schedule_on_cpu(cpu_id: usize) {
     let s = scheduler();
     let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
     enum Switch {
-        Context(*mut ThreadControlBlock, *mut ThreadControlBlock, ThreadId),
+        Context(
+            *mut ThreadControlBlock,
+            *mut ThreadControlBlock,
+            ThreadId,
+            *mut u32,
+        ),
         Start(*mut ThreadControlBlock, ThreadId),
     }
     let switch = {
@@ -2635,6 +2632,23 @@ pub fn schedule_on_cpu(cpu_id: usize) {
         s.schedule_next_for_cpu(cpu_id).and_then(|next_id| {
             let current_id = s.current_on(cpu_id);
             if next_id == current_id {
+                let stay = if next_id.0 == ThreadId::IDLE.0 && cpu_id != 0 {
+                    Some(secondary_idle_tcb(cpu_id))
+                } else {
+                    s.get_thread_mut(next_id)
+                        .map(|tcb| tcb as *mut ThreadControlBlock)
+                };
+                if let Some(tcb_ptr) = stay {
+                    unsafe {
+                        (*tcb_ptr).state = ThreadState::Running;
+                        (*tcb_ptr)
+                            .on_cpu
+                            .store(1, core::sync::atomic::Ordering::Release);
+                    }
+                    if next_id.0 != ThreadId::IDLE.0 {
+                        s.set_ready_bit(next_id.0, false);
+                    }
+                }
                 return None;
             }
             if current_id.0 < MAX_THREADS
@@ -2659,6 +2673,15 @@ pub fn schedule_on_cpu(cpu_id: usize) {
                     s.set_ready_bit(next_id.0, false);
                     (*next_tcb_ptr).time_slice = next_time_slice;
                     (*next_tcb_ptr).current_cpu = Some(cpu_id);
+                    (*next_tcb_ptr)
+                        .on_cpu
+                        .store(1, core::sync::atomic::Ordering::Release);
+                }
+            } else {
+                unsafe {
+                    (*next_tcb_ptr)
+                        .on_cpu
+                        .store(1, core::sync::atomic::Ordering::Release);
                 }
             }
             let current_is_secondary_idle =
@@ -2685,21 +2708,26 @@ pub fn schedule_on_cpu(cpu_id: usize) {
             s.set_current_on(cpu_id, next_id);
             s.record_trace_switch(cpu_id);
             Some(match current_tcb_ptr {
-                Some(current) => Switch::Context(current, next_tcb_ptr, next_id),
+                Some(current) => Switch::Context(
+                    current,
+                    next_tcb_ptr,
+                    next_id,
+                    unsafe { core::ptr::addr_of_mut!((*current).on_cpu) }.cast(),
+                ),
                 None => Switch::Start(next_tcb_ptr, next_id),
             })
         })
     };
 
     match switch {
-        Some(Switch::Context(current_tcb_ptr, next_tcb_ptr, next_id)) => {
+        Some(Switch::Context(current_tcb_ptr, next_tcb_ptr, next_id, prev_on_cpu)) => {
             let _ = next_id;
             #[cfg(target_arch = "riscv64")]
             crate::kernel_lowlevel::cpu::set_trap_stack_for_thread(next_id.0);
             #[cfg(target_arch = "riscv64")]
             crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
             unsafe {
-                thread::switch_context(current_tcb_ptr, next_tcb_ptr);
+                thread::switch_context(current_tcb_ptr, next_tcb_ptr, prev_on_cpu);
             }
             let _guard = SCHED_LOCK.lock_global();
             s.reap_deferred_thread_for_cpu(executing_cpu);
@@ -2711,6 +2739,9 @@ pub fn schedule_on_cpu(cpu_id: usize) {
             #[cfg(target_arch = "riscv64")]
             crate::syscall::linux_process::switch_riscv_process_address_space(next_id.0);
             unsafe {
+                (*next_tcb_ptr)
+                    .on_cpu
+                    .store(1, core::sync::atomic::Ordering::Release);
                 thread::start_context(next_tcb_ptr);
             }
         }
