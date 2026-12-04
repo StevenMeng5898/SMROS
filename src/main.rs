@@ -694,7 +694,9 @@ fn process_timer_work() -> bool {
     let now = kernel_lowlevel::timer::get_tick_count();
     // Poll before POSIX timer delivery. A catch-up loop must not delay the
     // per-test deadline, and the tick count comes from the hardware counter.
-    crate::user_level::services::posix_test::poll_timeout(now);
+    if current_cpu_id() == 0 {
+        crate::user_level::services::posix_test::poll_timeout(now);
+    }
     let now_nanoseconds = kernel_lowlevel::timer::get_nanoseconds();
     let next_posix_timer_deadline = crate::syscall::next_linux_posix_timer_deadline();
     let posix_timer_deadline_due = next_posix_timer_deadline
@@ -916,8 +918,7 @@ extern "C" fn check_preemption() {
     let cpu_id = current_cpu_id();
     let s = crate::kernel_objects::scheduler::scheduler();
 
-    if s.should_preempt() {
-        // Perform context switch on this CPU
+    if crate::kernel_lowlevel::cpu_local::take_need_resched() || s.should_preempt() {
         schedule_on_cpu(cpu_id as usize);
     }
 }

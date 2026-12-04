@@ -82,6 +82,56 @@ expect MUT_SPLIT_SENDER FAILED P1 -DMUT_SPLIT_SENDER
 expect MUT_REQUIRE_BLOCKED FAILED P1 -DMUT_REQUIRE_BLOCKED
 expect FIXED SUCCESSFUL -DFIXED
 
+SMP2_FLAGS=(--function cbmc_signal_wake_smp2 -DCBMC --unwind 6 --unwinding-assertions
+    --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check)
+SMP2_SRC="$ROOT/verification/signal/signal_wake_smp2.c"
+
+run_cbmc_smp2() {
+    local name="$1"
+    shift
+    echo "----- cbmc $name -----"
+    echo "command=cbmc ${SMP2_FLAGS[*]} $*"
+    local log
+    log="$(mktemp)"
+    set +e
+    cbmc "${SMP2_FLAGS[@]}" "$@" "$SMP2_SRC" >"$log" 2>&1
+    local rc=$?
+    set -e
+    cat "$log"
+    local got=UNKNOWN
+    if grep -q "VERIFICATION FAILED" "$log"; then
+        got=FAILED
+    elif grep -q "VERIFICATION SUCCESSFUL" "$log"; then
+        got=SUCCESSFUL
+    fi
+    echo "cbmc_$name=$got rc=$rc"
+    if [ -n "${EXPECT_PROP:-}" ] && [ "$EXPECT_PROP" != "none" ]; then
+        if [ "$got" = FAILED ] && ! grep -q "$EXPECT_PROP" "$log"; then
+            echo "cbmc_$name missing expected property $EXPECT_PROP"
+            got=UNKNOWN
+        fi
+    fi
+    echo "$got"
+    rm -f "$log"
+}
+
+expect_smp2() {
+    local name="$1"
+    local want="$2"
+    local prop="$3"
+    shift 3
+    local got
+    got="$(EXPECT_PROP="$prop" run_cbmc_smp2 "$name" "$@" | tail -n 1)"
+    echo "expect_$name=$want got=$got prop=$prop"
+    if [ "$got" != "$want" ]; then
+        fail=1
+    fi
+}
+
+expect_smp2 SMP2_FIXED SUCCESSFUL none
+expect_smp2 SMP2_NO_ONCPU FAILED P6 -DSMP2_NO_ONCPU
+expect_smp2 SMP2_PRECHECK FAILED P1 -DSMP2_PRECHECK
+
 run_herd() {
     local name="$1"
     local file="$2"

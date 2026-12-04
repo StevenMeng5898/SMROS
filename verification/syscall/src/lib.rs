@@ -2760,7 +2760,12 @@ fn verified_linux_mmap_fd_access(
 fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
     ensures
         next == 0 ==> !out,
+        (next & next.wrapping_sub(1)) != 0 ==> !out,
         held & next != 0 ==> !out,
+        held & 8u8 != 0 ==> !out,
+        next == 8u8 && out ==> held == 0,
+        next == 8u8 && held != 0 ==> !out,
+        out && next != 8u8 ==> held < next,
 {
     smros_lock_order_allows_body!(held, next)
 }
@@ -2771,11 +2776,7 @@ fn verified_posix_timer_delivery_step(queued: bool, eagain: bool) -> (out: u8)
         !queued && eagain ==> out == 1,
         !queued && !eagain ==> out == 2,
 {
-    match posix_timer_delivery_step(queued, eagain) {
-        LinuxPosixTimerDeliveryStep::Consume => 0u8,
-        LinuxPosixTimerDeliveryStep::Overrun => 1u8,
-        LinuxPosixTimerDeliveryStep::Retry => 2u8,
-    }
+    smros_posix_timer_delivery_step_code_body!(queued, eagain)
 }
 
 fn verified_lock_order_after_acquire(held: u8, next: u8) -> (out: (u8, bool))

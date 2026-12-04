@@ -126,6 +126,56 @@ fn posix_timers_stay_on_cpu0() {
 }
 
 #[test]
+fn scheduler_writers_take_sched_lock() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
+        .expect("scheduler");
+    for marker in [
+        "fn create_thread_with_state(",
+        "pub fn publish_suspended_thread(",
+        "pub fn terminate_thread(",
+        "pub fn set_thread_priority(",
+        "pub fn set_thread_cpu_affinity(",
+        "pub fn reconcile_current_thread(",
+        "pub fn block_current(",
+        "pub fn sleep_ticks(",
+    ] {
+        let body = braced_body(&scheduler[scheduler.find(marker).expect(marker)..]);
+        assert!(
+            body.contains("SCHED_LOCK.lock_global()") || body.contains("_locked("),
+            "{marker} must take SCHED_LOCK"
+        );
+    }
+}
+
+#[test]
+fn linux_dispatch_state_is_per_cpu() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
+        .expect("linux_task");
+    assert!(!task.contains("static KERNEL_DISPATCH_THREAD: AtomicUsize"));
+    assert!(task.contains("static KERNEL_DISPATCH_THREAD: [AtomicUsize;"));
+}
+
+#[test]
+fn proven_gate_requires_smp2_and_evidence() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let script = std::fs::read_to_string(repository.join("scripts/run-signal-wake-model.sh"))
+        .expect("signal-wake model");
+    assert!(script.contains("SMP2_FIXED"));
+    let evidence = std::fs::read_to_string(
+        repository.join("verification/evidence/cross-core-signal-wake.md"),
+    )
+    .expect("evidence");
+    let smp = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/smp.rs"))
+        .expect("smp");
+    if smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true") {
+        assert!(evidence.contains("result=PASS"));
+        assert!(script.contains("SMP2_FIXED"));
+    }
+}
+
+#[test]
 fn smoke_and_summarizer_require_sigstress() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh"))

@@ -14,7 +14,7 @@ use crate::kernel_objects::object_logic;
 use crate::syscall::linux_syscall_context;
 use core::cell::UnsafeCell;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 include!("scheduler_logic_shared.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,7 @@ const READY_BITMAP_WORDS: usize = (MAX_THREADS + 63) / 64;
 /// `block_thread` / `wake_thread` keep a CPU argument.
 pub struct SchedLock {
     locked: AtomicBool,
+    owner_cpu: AtomicUsize,
 }
 
 pub struct SchedGuard<'a> {
@@ -79,6 +80,7 @@ impl SchedLock {
     pub const fn new() -> Self {
         Self {
             locked: AtomicBool::new(false),
+            owner_cpu: AtomicUsize::new(usize::MAX),
         }
     }
 
@@ -97,6 +99,10 @@ impl SchedLock {
                 )
                 .is_ok()
             {
+                self.owner_cpu.store(
+                    crate::kernel_lowlevel::smp::current_cpu_id() as usize,
+                    Ordering::Release,
+                );
                 return SchedGuard { lock: self, irq };
             }
             core::hint::spin_loop();
@@ -111,12 +117,24 @@ impl SchedLock {
 impl Drop for SchedGuard<'_> {
     fn drop(&mut self) {
         crate::syscall::lock_order::note_release(crate::syscall::lock_order::LOCK_RANK_SCHED);
+        self.lock.owner_cpu.store(usize::MAX, Ordering::Release);
         self.lock.locked.store(false, Ordering::Release);
         crate::kernel_lowlevel::cpu::restore_interrupts(self.irq);
     }
 }
 
 static SCHED_LOCK: SchedLock = SchedLock::new();
+
+fn debug_assert_sched_held() {
+    #[cfg(feature = "sched_lock_assert")]
+    {
+        let owner = SCHED_LOCK.owner_cpu.load(Ordering::Acquire);
+        let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+        if owner != cpu {
+            panic!("SCHED_LOCK not held on this CPU");
+        }
+    }
+}
 
 /// Per-CPU idle continuation for secondary cores. Thread 0's TCB/stack is
 /// owned by CPU0; a secondary that blocks must switch here instead.
@@ -957,6 +975,7 @@ impl Scheduler {
         cpu_affinity: Option<usize>,
         initial_state: ThreadState,
     ) -> Option<ThreadId> {
+        let _guard = SCHED_LOCK.lock_global();
         let current_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
         self.reap_deferred_thread_for_cpu(current_cpu);
 
@@ -1040,6 +1059,7 @@ impl Scheduler {
 
     /// Make a newly suspended thread ready; this does not invoke the scheduler.
     pub fn publish_suspended_thread(&mut self, id: ThreadId) -> bool {
+        let _guard = SCHED_LOCK.lock_global();
         if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS {
             return false;
         }
@@ -1171,6 +1191,11 @@ impl Scheduler {
 
     /// Terminate one live non-idle thread under the caller's scheduler serialization.
     pub fn terminate_thread(&mut self, id: ThreadId) -> bool {
+        let _guard = SCHED_LOCK.lock_global();
+        self.terminate_thread_locked(id)
+    }
+
+    fn terminate_thread_locked(&mut self, id: ThreadId) -> bool {
         if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS {
             return false;
         }
@@ -1300,6 +1325,7 @@ impl Scheduler {
     }
 
     pub fn set_thread_priority(&mut self, id: ThreadId, priority: u8) -> bool {
+        let _guard = SCHED_LOCK.lock_global();
         if id.0 == 0 || id.0 >= MAX_THREADS || priority == 0 {
             return false;
         }
@@ -1321,6 +1347,7 @@ impl Scheduler {
     }
 
     pub fn set_thread_cpu_affinity(&mut self, id: ThreadId, cpu_id: Option<usize>) -> bool {
+        let _guard = SCHED_LOCK.lock_global();
         if id.0 == 0 || id.0 >= MAX_THREADS {
             return false;
         }
@@ -1746,6 +1773,25 @@ impl Scheduler {
         ThreadId(crate::kernel_lowlevel::cpu_local::current_thread_id_on(cpu_id))
     }
 
+    pub fn thread_context_live(&self, id: usize) -> bool {
+        if id >= MAX_THREADS {
+            return true;
+        }
+        if self.threads[id]
+            .on_cpu
+            .load(core::sync::atomic::Ordering::Acquire)
+            != 0
+        {
+            return true;
+        }
+        for cpu in 0..MAX_CPUS {
+            if self.current_on(cpu).0 == id {
+                return true;
+            }
+        }
+        false
+    }
+
     fn set_current(&mut self, id: ThreadId) {
         crate::kernel_lowlevel::cpu_local::set_current_thread_id(id.0);
     }
@@ -1757,6 +1803,7 @@ impl Scheduler {
     /// Reconcile the current-thread marker with a trap frame that interrupted
     /// a running thread after a blocking syscall handoff.
     pub fn reconcile_current_thread(&mut self, id: ThreadId) -> bool {
+        let _guard = SCHED_LOCK.lock_global();
         if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS {
             return false;
         }
@@ -1818,6 +1865,7 @@ impl Scheduler {
     /// picker boundary prevents a stale bitmap or priority count from hiding
     /// a runnable thread indefinitely.
     fn rebuild_ready_index(&mut self) {
+        debug_assert_sched_held();
         self.ready_threads = [0; READY_BITMAP_WORDS];
         self.ready_priority_counts = [0; 256];
         for counts in &mut self.ready_priority_counts_by_cpu {
@@ -1839,6 +1887,7 @@ impl Scheduler {
 
     #[inline]
     fn set_ready_bit(&mut self, index: usize, ready: bool) {
+        debug_assert_sched_held();
         if index == 0 || index >= MAX_THREADS {
             return;
         }
@@ -2254,6 +2303,9 @@ impl Scheduler {
     pub fn on_local_timeslice(&mut self) {
         let _guard = SCHED_LOCK.lock_global();
         let current = self.current();
+        if current.0 == ThreadId::IDLE.0 {
+            return;
+        }
         if let Some(tcb) = self.get_thread_mut(current) {
             tcb.time_slice = smros_sched_time_slice_after_elapsed_body!(tcb.time_slice, 1u64);
             tcb.total_ticks = tcb.total_ticks.saturating_add(1);
@@ -2314,6 +2366,7 @@ impl Scheduler {
 
     /// Block the current thread
     pub fn block_current(&mut self) {
+        let _guard = SCHED_LOCK.lock_global();
         let current = self.current();
         if let Some(tcb) = self.get_thread_mut(current) {
             tcb.state = ThreadState::Blocked;
@@ -2324,7 +2377,8 @@ impl Scheduler {
 
     /// Terminate the current thread
     pub fn terminate_current(&mut self) {
-        let _ = self.terminate_thread(self.current());
+        let _guard = SCHED_LOCK.lock_global();
+        let _ = self.terminate_thread_locked(self.current());
     }
 
     /// Mark the current thread terminated without freeing its stack.
@@ -2332,7 +2386,8 @@ impl Scheduler {
     /// This is used by EL0 launcher return paths that are still executing on
     /// the launcher stack while selecting the next runnable thread.
     pub fn finish_current_without_stack_free(&mut self) {
-        let _ = self.terminate_thread(self.current());
+        let _guard = SCHED_LOCK.lock_global();
+        let _ = self.terminate_thread_locked(self.current());
     }
 
     /// Get tick count
@@ -2782,10 +2837,13 @@ pub fn start_first_thread_for_cpu(cpu_id: usize) -> ! {
 
 /// Sleep for a number of ticks
 pub fn sleep_ticks(_ticks: u32) {
-    let s = scheduler();
-    if let Some(tcb) = s.get_thread_mut(s.current()) {
-        tcb.state = ThreadState::Blocked;
-        s.set_ready_bit(s.current().0, false);
+    {
+        let s = scheduler();
+        let _guard = SCHED_LOCK.lock_global();
+        if let Some(tcb) = s.get_thread_mut(s.current()) {
+            tcb.state = ThreadState::Blocked;
+            s.set_ready_bit(s.current().0, false);
+        }
     }
     schedule();
 }

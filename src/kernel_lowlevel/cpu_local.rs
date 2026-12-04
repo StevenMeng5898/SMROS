@@ -17,6 +17,7 @@ pub struct CpuLocal {
     pub next_periodic_compare: AtomicU64,
     pub precision_compare: AtomicU64,
     pub programmed_compare: AtomicU64,
+    pub need_resched: AtomicU32,
 }
 
 impl CpuLocal {
@@ -28,6 +29,7 @@ impl CpuLocal {
             next_periodic_compare: AtomicU64::new(0),
             precision_compare: AtomicU64::new(0),
             programmed_compare: AtomicU64::new(0),
+            need_resched: AtomicU32::new(0),
         }
     }
 }
@@ -62,24 +64,26 @@ pub fn here() -> &'static CpuLocal {
     &table()[slot(smp::current_cpu_id() as usize)]
 }
 
-fn from_register_if_ours() -> Option<&'static CpuLocal> {
-    let ptr = crate::kernel_lowlevel::cpu::cpu_local_from_register();
-    if ptr == 0 {
-        return None;
-    }
-    let base = table().as_ptr() as usize;
-    let size = core::mem::size_of::<CpuLocal>();
-    if ptr < base {
+pub fn index_from_register_ptr(ptr: usize, base: usize, size: usize, max: usize) -> Option<usize> {
+    if ptr == 0 || size == 0 || ptr < base {
         return None;
     }
     let offset = ptr - base;
-    if size == 0 || offset % size != 0 {
+    if offset % size != 0 {
         return None;
     }
     let index = offset / size;
-    if index >= MAX_CPUS {
+    if index >= max {
         return None;
     }
+    Some(index)
+}
+
+fn from_register_if_ours() -> Option<&'static CpuLocal> {
+    let ptr = crate::kernel_lowlevel::cpu::cpu_local_from_register();
+    let base = table().as_ptr() as usize;
+    let size = core::mem::size_of::<CpuLocal>();
+    let index = index_from_register_ptr(ptr, base, size, MAX_CPUS)?;
     Some(&table()[index])
 }
 
@@ -122,4 +126,12 @@ pub fn precision_compare() -> &'static AtomicU64 {
 #[allow(dead_code)]
 pub fn programmed_compare() -> &'static AtomicU64 {
     &here().programmed_compare
+}
+
+pub fn set_need_resched() {
+    here().need_resched.store(1, Ordering::Release);
+}
+
+pub fn take_need_resched() -> bool {
+    here().need_resched.swap(0, Ordering::AcqRel) != 0
 }

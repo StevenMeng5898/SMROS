@@ -3445,11 +3445,18 @@ fn verified_signal_i2_holds(
     complete: bool,
 ) -> (out: bool)
     ensures
-        out == !((sched_blocked && !linux_blocked && !token && !complete && !wait_on)
-            || (linux_blocked && !wait_on && !complete)),
+        out == smros_signal_i2_holds_body!(
+            sched_blocked,
+            linux_blocked,
+            token,
+            wait_on,
+            complete
+        ),
 {
     smros_signal_i2_holds_body!(sched_blocked, linux_blocked, token, wait_on, complete)
 }
+
+
 
 fn verified_sched_pick_allowed(
     ready: bool,

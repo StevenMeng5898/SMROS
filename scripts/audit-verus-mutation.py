@@ -689,6 +689,53 @@ def protocol_token_mutants():
     ]
 
 
+def audit_production_macro_mutants(bin_path, env):
+    """Kill mutants that edit production macros, not harness bodies."""
+    status = 0
+    block_path = ROOT / "src/kernel_objects/scheduler_logic_shared.rs"
+    lock_path = ROOT / "src/syscall/lock_order_logic_shared.rs"
+    block_original = block_path.read_text()
+    lock_original = lock_path.read_text()
+    block_needle = "if $token {\n            ($state, false, 2u8)"
+    block_mutant = "if false {\n            ($state, false, 2u8)"
+    lock_needle = "held < next"
+    lock_mutant = "held <= next"
+    if block_needle not in block_original:
+        return fail("block-step token mutant target missing")
+    if lock_needle not in lock_original:
+        return fail("lock-order < mutant target missing")
+    try:
+        block_path.write_text(block_original.replace(block_needle, block_mutant, 1))
+        code, out = run_verus(
+            bin_path,
+            HARNESS[PROTOCOL_HARNESS],
+            "verified_sched_block_step",
+            env,
+            timeout=90,
+        )
+        kind = classify(code, out)
+        print(f"block-step ignore-token {kind}")
+        if kind != "killed":
+            status |= fail(f"block-step token mutant survived ({kind})")
+        block_path.write_text(block_original)
+        lock_path.write_text(lock_original.replace(lock_needle, lock_mutant, 1))
+        code, out = run_verus(
+            bin_path,
+            HARNESS["verus-syscall.log"],
+            "verified_lock_order_allows",
+            env,
+            timeout=90,
+        )
+        kind = classify(code, out)
+        print(f"lock-order le {kind}")
+        if kind != "killed":
+            status |= fail(f"lock-order <= mutant survived ({kind})")
+    finally:
+        block_path.write_text(block_original)
+        lock_path.write_text(lock_original)
+    return status
+
+
 def audit_sched_pick_on_cpu_mutant(bin_path, env):
     """Kill a production-macro mutant that lets pick ignore on_cpu."""
     shared = ROOT / "src/kernel_objects/scheduler_logic_shared.rs"
@@ -995,6 +1042,7 @@ def audit(argv):
     if not selected or selected == PROTOCOL_HARNESS:
         status |= audit_protocol_token_mutants(bin_path, env)
         status |= audit_sched_pick_on_cpu_mutant(bin_path, env)
+        status |= audit_production_macro_mutants(bin_path, env)
     print(
         f"mutation gate functions={proved} killed={killed} signed_off={signed_count} status={status}"
     )

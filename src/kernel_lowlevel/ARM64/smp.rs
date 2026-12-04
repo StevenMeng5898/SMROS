@@ -488,6 +488,7 @@ pub fn mark_cpu_online() {
     if lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
         let per_cpu = unsafe { &mut *per_cpu_mut() };
         per_cpu.cpu_info[cpu_id as usize].state = CpuState::Online;
+        per_cpu.cpu_info[cpu_id as usize].mpidr = read_mpidr();
         let count = per_cpu.online_count.fetch_add(1, Ordering::Release) + 1;
 
         // Print confirmation (best effort - may interleave with other output)

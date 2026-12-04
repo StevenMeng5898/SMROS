@@ -4251,7 +4251,7 @@ fn scheduler_reclaims_thread_stacks_only_after_a_confirmed_context_switch() {
 
     assert!(scheduler.contains("self.reap_deferred_thread_for_cpu(current_cpu);"));
     let terminate_start = scheduler
-        .find("pub fn terminate_thread(")
+        .find("fn terminate_thread_locked(")
         .expect("targeted termination API");
     let terminate = braced_body(&scheduler[terminate_start..]);
     let current = terminate
@@ -4417,7 +4417,7 @@ fn linux_child_exit_clears_tid_and_uses_deferred_stack_retirement() {
     assert!(context.contains("pub(crate) fn retire_owner(owner: usize)"));
 
     let terminate_start = scheduler
-        .find("pub fn terminate_thread(")
+        .find("fn terminate_thread_locked(")
         .expect("scheduler termination");
     let terminate = braced_body(&scheduler[terminate_start..]);
     let retire_owner = terminate
@@ -4454,7 +4454,7 @@ fn scheduler_exposes_atomic_linux_task_transitions() {
     }
     assert!(shared.contains("smros_sched_terminate_transition_body"));
     let terminate_start = scheduler
-        .find("pub fn terminate_thread(")
+        .find("fn terminate_thread_locked(")
         .expect("targeted termination API");
     let terminate = braced_body(&scheduler[terminate_start..]);
     let gate = terminate
@@ -9648,7 +9648,7 @@ fn kernel_dispatch_enter_leave_is_nested() {
         .expect("read Linux task runtime");
 
     assert!(
-        task.contains("static KERNEL_DISPATCH_DEPTH: AtomicUsize"),
+        task.contains("static KERNEL_DISPATCH_DEPTH: [AtomicUsize;"),
         "kernel dispatch must track nested enter/leave depth"
     );
     let enter_start = task
@@ -9656,7 +9656,7 @@ fn kernel_dispatch_enter_leave_is_nested() {
         .expect("enter_kernel_dispatch");
     let enter = braced_body(&task[enter_start..]);
     assert!(
-        enter.contains("KERNEL_DISPATCH_DEPTH.fetch_add(1, Ordering::Relaxed)"),
+        enter.contains("KERNEL_DISPATCH_DEPTH[cpu].fetch_add(1, Ordering::Relaxed)"),
         "nested enter_kernel_dispatch must increment depth"
     );
 

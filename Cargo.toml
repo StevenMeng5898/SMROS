@@ -13,6 +13,8 @@ signal_wake_broken = []
 # Development-only: run the secondary scheduler while CROSS_CORE_SIGNAL_WAKE_PROVEN
 # is still false. Production builds must not set this (PR-A2).
 secondary_sched_bringup = []
+# Development-only: panic if ready-bitmap/TCB writers run without SCHED_LOCK.
+sched_lock_assert = []
 
 [dependencies]
 bitflags = "1.3"

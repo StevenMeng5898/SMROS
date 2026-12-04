@@ -465,6 +465,7 @@ pub fn handle_resched_sgi() {
     if cpu < MAX_CPUS {
         IPI_RECV[cpu].fetch_add(1, Ordering::Relaxed);
     }
+    crate::kernel_lowlevel::cpu_local::set_need_resched();
 }
 
 pub fn ipi_send_count(cpu_id: usize) -> u64 {

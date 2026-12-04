@@ -304,8 +304,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/syscall/lock_order_logic_shared.rs`
   - 待证明
     Rank bitmask predicates. Included inside the syscall `verus!` harness;
-    `verified_lock_order_allows` / `after_acquire` / `after_release` call the
-    const fns. The AtomicU8 tracker in `lock_order.rs` stays runtime-only.
+    `verified_lock_order_allows` requires power-of-two ranks, `held < next`
+    except cap exclusive, and `held & CAP != 0 ==> !out`.
+    `after_acquire` / `after_release` call the const fns. The AtomicU8 tracker
+    in `lock_order.rs` stays runtime-only.
 - `src/syscall/linux_task_logic_shared.rs`
   - 待证明
     Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file. PR-A5 runtime steps are `smros_linux_runtime_block_body` / `linux_runtime_block_core` and `smros_linux_runtime_wake_body` / `linux_runtime_wake_core`.

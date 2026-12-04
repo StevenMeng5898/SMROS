@@ -2,10 +2,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(target_arch = "aarch64")]
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-#[cfg(target_arch = "riscv64")]
-use core::sync::atomic::AtomicBool;
+
 
 use crate::kernel_lowlevel::memory::{PageFrameAllocator, PAGE_SIZE};
 #[cfg(target_arch = "aarch64")]
@@ -1693,7 +1692,9 @@ pub(crate) fn register_root(pid: usize) -> Result<u64, SysError> {
     }
     // A pid whose page tables are still waiting for the previous owner to
     // leave its kernel stack cannot be given to a new address space.
-    reclaim_deferred_except_current();
+    lock_deferred_address_spaces();
+    reclaim_deferred_except_current_locked();
+    unlock_deferred_address_spaces();
     if deferred_address_space_holds_pid(pid) {
         return Err(SysError::EBUSY);
     }
@@ -1823,7 +1824,9 @@ pub(crate) fn reset_launch() {
     reset_riscv_page_tables();
     // Address spaces parked by a thread that has already switched away are
     // not this thread's page tables.
-    reclaim_deferred_except_current();
+    lock_deferred_address_spaces();
+    reclaim_deferred_except_current_locked();
+    unlock_deferred_address_spaces();
     with_runtime(|runtime| {
         runtime.memories.clear();
     });
@@ -1887,19 +1890,38 @@ struct DeferredAddressSpaces {
 static mut DEFERRED_ADDRESS_SPACES: DeferredAddressSpaces = DeferredAddressSpaces {
     slots: [None, None, None, None, None, None, None, None],
 };
+static DEFERRED_ADDRESS_SPACES_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn lock_deferred_address_spaces() {
+    loop {
+        if DEFERRED_ADDRESS_SPACES_LOCK
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+        {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+fn unlock_deferred_address_spaces() {
+    DEFERRED_ADDRESS_SPACES_LOCK.store(false, Ordering::Release);
+}
 
 fn deferred_address_spaces() -> &'static mut DeferredAddressSpaces {
     unsafe { &mut *core::ptr::addr_of_mut!(DEFERRED_ADDRESS_SPACES) }
 }
 
 fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
-    reclaim_deferred_except_current();
+    lock_deferred_address_spaces();
+    reclaim_deferred_except_current_locked();
     let spaces = deferred_address_spaces();
     if let Some(slot) = spaces.slots.iter_mut().find(|slot| slot.is_none()) {
         *slot = Some(DeferredAddressSpace {
             owner_thread,
             memory,
         });
+        unlock_deferred_address_spaces();
         return;
     }
     // Every slot belongs to a thread that has not switched yet. Keep the new
@@ -1915,15 +1937,18 @@ fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
             owner_thread,
             memory,
         });
+        unlock_deferred_address_spaces();
         return;
     }
     core::mem::forget(memory);
+    unlock_deferred_address_spaces();
 }
 
 pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread: usize) {
     if owner_thread == 0 || owner_thread == current_thread {
         return;
     }
+    lock_deferred_address_spaces();
     let spaces = deferred_address_spaces();
     for slot in &mut spaces.slots {
         if slot
@@ -1933,23 +1958,27 @@ pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread
             slot.take();
         }
     }
+    unlock_deferred_address_spaces();
 }
 
 fn deferred_address_space_holds_pid(pid: usize) -> bool {
-    deferred_address_spaces()
+    lock_deferred_address_spaces();
+    let holds = deferred_address_spaces()
         .slots
         .iter()
-        .any(|slot| slot.as_ref().is_some_and(|space| space.memory.pid == pid))
+        .any(|slot| slot.as_ref().is_some_and(|space| space.memory.pid == pid));
+    unlock_deferred_address_spaces();
+    holds
 }
 
-fn reclaim_deferred_except_current() {
-    let current = crate::kernel_objects::scheduler::scheduler().current().0;
+fn reclaim_deferred_except_current_locked() {
     let spaces = deferred_address_spaces();
+    let sched = crate::kernel_objects::scheduler::scheduler();
     for slot in &mut spaces.slots {
-        if slot
-            .as_ref()
-            .is_some_and(|space| space.owner_thread != current)
-        {
+        let live = slot.as_ref().is_some_and(|space| {
+            sched.thread_context_live(space.owner_thread)
+        });
+        if !live {
             slot.take();
         }
     }

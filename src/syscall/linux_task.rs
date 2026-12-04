@@ -45,46 +45,63 @@ static LINUX_TASK_RUNTIME: LinuxRuntimeLock<LinuxTaskRuntime> =
 /// return so the root process group can exit and the runner can continue.
 static POSIX_ROOT_TIMEOUT_ARMED: AtomicBool = AtomicBool::new(false);
 static SPURIOUS_SIGNAL_WAKES: AtomicU64 = AtomicU64::new(0);
-static KERNEL_DISPATCH_THREAD: AtomicUsize = AtomicUsize::new(usize::MAX);
-static KERNEL_DISPATCH_DEPTH: AtomicUsize = AtomicUsize::new(0);
-static KERNEL_DISPATCH_RANGE_BASE: AtomicUsize = AtomicUsize::new(0);
-static KERNEL_DISPATCH_RANGE_END: AtomicUsize = AtomicUsize::new(0);
+static KERNEL_DISPATCH_THREAD: [AtomicUsize; crate::kernel_lowlevel::smp::MAX_CPUS] =
+    [const { AtomicUsize::new(usize::MAX) }; crate::kernel_lowlevel::smp::MAX_CPUS];
+static KERNEL_DISPATCH_DEPTH: [AtomicUsize; crate::kernel_lowlevel::smp::MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; crate::kernel_lowlevel::smp::MAX_CPUS];
+static KERNEL_DISPATCH_RANGE_BASE: [AtomicUsize; crate::kernel_lowlevel::smp::MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; crate::kernel_lowlevel::smp::MAX_CPUS];
+static KERNEL_DISPATCH_RANGE_END: [AtomicUsize; crate::kernel_lowlevel::smp::MAX_CPUS] =
+    [const { AtomicUsize::new(0) }; crate::kernel_lowlevel::smp::MAX_CPUS];
 const KERNEL_DISPATCH_INACTIVE: usize = usize::MAX;
 
+fn dispatch_cpu() -> usize {
+    let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    if cpu < crate::kernel_lowlevel::smp::MAX_CPUS {
+        cpu
+    } else {
+        0
+    }
+}
+
 pub(crate) fn enter_kernel_dispatch() {
+    let cpu = dispatch_cpu();
     let current = scheduler::scheduler().current().0;
-    let previous = KERNEL_DISPATCH_THREAD.load(Ordering::Relaxed);
+    let previous = KERNEL_DISPATCH_THREAD[cpu].load(Ordering::Relaxed);
     if previous == current {
-        let _ = KERNEL_DISPATCH_DEPTH.fetch_add(1, Ordering::Relaxed);
+        let _ = KERNEL_DISPATCH_DEPTH[cpu].fetch_add(1, Ordering::Relaxed);
         return;
     }
-    KERNEL_DISPATCH_THREAD.store(current, Ordering::Relaxed);
-    KERNEL_DISPATCH_DEPTH.store(1, Ordering::Relaxed);
+    KERNEL_DISPATCH_THREAD[cpu].store(current, Ordering::Relaxed);
+    KERNEL_DISPATCH_DEPTH[cpu].store(1, Ordering::Relaxed);
 }
 
 pub(crate) fn register_kernel_dispatch_range(base: usize, len: usize) {
-    KERNEL_DISPATCH_RANGE_BASE.store(base, Ordering::Relaxed);
-    KERNEL_DISPATCH_RANGE_END.store(base.saturating_add(len), Ordering::Relaxed);
+    let cpu = dispatch_cpu();
+    KERNEL_DISPATCH_RANGE_BASE[cpu].store(base, Ordering::Relaxed);
+    KERNEL_DISPATCH_RANGE_END[cpu].store(base.saturating_add(len), Ordering::Relaxed);
 }
 
 pub(crate) fn leave_kernel_dispatch() {
+    let cpu = dispatch_cpu();
     let current = scheduler::scheduler().current().0;
-    if KERNEL_DISPATCH_THREAD.load(Ordering::Relaxed) != current {
+    if KERNEL_DISPATCH_THREAD[cpu].load(Ordering::Relaxed) != current {
         return;
     }
-    let depth = KERNEL_DISPATCH_DEPTH.load(Ordering::Relaxed);
+    let depth = KERNEL_DISPATCH_DEPTH[cpu].load(Ordering::Relaxed);
     if depth > 1 {
-        KERNEL_DISPATCH_DEPTH.store(depth - 1, Ordering::Relaxed);
+        KERNEL_DISPATCH_DEPTH[cpu].store(depth - 1, Ordering::Relaxed);
         return;
     }
-    KERNEL_DISPATCH_DEPTH.store(0, Ordering::Relaxed);
-    KERNEL_DISPATCH_THREAD.store(KERNEL_DISPATCH_INACTIVE, Ordering::Relaxed);
-    KERNEL_DISPATCH_RANGE_BASE.store(0, Ordering::Relaxed);
-    KERNEL_DISPATCH_RANGE_END.store(0, Ordering::Relaxed);
+    KERNEL_DISPATCH_DEPTH[cpu].store(0, Ordering::Relaxed);
+    KERNEL_DISPATCH_THREAD[cpu].store(KERNEL_DISPATCH_INACTIVE, Ordering::Relaxed);
+    KERNEL_DISPATCH_RANGE_BASE[cpu].store(0, Ordering::Relaxed);
+    KERNEL_DISPATCH_RANGE_END[cpu].store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn kernel_dispatch_active() -> bool {
-    KERNEL_DISPATCH_THREAD.load(Ordering::Relaxed) == scheduler::scheduler().current().0
+    let cpu = dispatch_cpu();
+    KERNEL_DISPATCH_THREAD[cpu].load(Ordering::Relaxed) == scheduler::scheduler().current().0
 }
 
 pub(crate) fn kernel_dispatch_range_contains(address: usize, len: usize) -> bool {
@@ -94,8 +111,9 @@ pub(crate) fn kernel_dispatch_range_contains(address: usize, len: usize) -> bool
     if len == 0 {
         return true;
     }
-    let base = KERNEL_DISPATCH_RANGE_BASE.load(Ordering::Relaxed);
-    let end = KERNEL_DISPATCH_RANGE_END.load(Ordering::Relaxed);
+    let cpu = dispatch_cpu();
+    let base = KERNEL_DISPATCH_RANGE_BASE[cpu].load(Ordering::Relaxed);
+    let end = KERNEL_DISPATCH_RANGE_END[cpu].load(Ordering::Relaxed);
     match address.checked_add(len) {
         Some(last) => address >= base && last <= end,
         None => false,

@@ -192,7 +192,9 @@ pub(crate) fn gic_is_sgi(intid: u32) -> bool {
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) fn gic_sgi1r(cpu_id: u32, sgi: u32) -> u64 {
-    smros_ll_gic_sgi1r_body!(cpu_id, sgi)
+    let mpidr = crate::kernel_lowlevel::smp::cpu_mpidr(cpu_id as usize);
+    let aff0 = (mpidr & 0xf) as u32;
+    smros_ll_gic_sgi1r_body!(aff0, sgi)
 }
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]

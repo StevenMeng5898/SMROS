@@ -469,16 +469,27 @@ pub(crate) enum LinuxPosixTimerDeliveryStep {
     Retry,
 }
 
+#[allow(unused_macros)]
+macro_rules! smros_posix_timer_delivery_step_code_body {
+    ($queued:expr, $eagain:expr) => {{
+        if $queued {
+            0u8
+        } else if $eagain {
+            1u8
+        } else {
+            2u8
+        }
+    }};
+}
+
 pub(crate) const fn posix_timer_delivery_step(
     queued: bool,
     eagain: bool,
 ) -> LinuxPosixTimerDeliveryStep {
-    if queued {
-        LinuxPosixTimerDeliveryStep::Consume
-    } else if eagain {
-        LinuxPosixTimerDeliveryStep::Overrun
-    } else {
-        LinuxPosixTimerDeliveryStep::Retry
+    match smros_posix_timer_delivery_step_code_body!(queued, eagain) {
+        0 => LinuxPosixTimerDeliveryStep::Consume,
+        1 => LinuxPosixTimerDeliveryStep::Overrun,
+        _ => LinuxPosixTimerDeliveryStep::Retry,
     }
 }
 
