@@ -2816,4 +2816,11 @@ fn verified_linux_runtime_wake(blocked: bool) -> (out: bool)
     }
 }
 
+fn verified_signal_wake_precheck_allows(blocked: bool) -> (out: bool)
+    ensures
+        out == blocked,
+{
+    smros_signal_wake_precheck_allows_body!(blocked)
+}
+
 } // verus!

@@ -694,16 +694,22 @@ def audit_production_macro_mutants(bin_path, env):
     status = 0
     block_path = ROOT / "src/kernel_objects/scheduler_logic_shared.rs"
     lock_path = ROOT / "src/syscall/lock_order_logic_shared.rs"
+    precheck_path = ROOT / "src/syscall/linux_task_logic_shared.rs"
     block_original = block_path.read_text()
     lock_original = lock_path.read_text()
+    precheck_original = precheck_path.read_text()
     block_needle = "if $token {\n            ($state, false, 2u8)"
     block_mutant = "if false {\n            ($state, false, 2u8)"
     lock_needle = "held < next"
     lock_mutant = "held <= next"
+    precheck_needle = "($blocked:expr) => {{\n        $blocked\n    }};"
+    precheck_mutant = "($blocked:expr) => {{\n        true\n    }};"
     if block_needle not in block_original:
         return fail("block-step token mutant target missing")
     if lock_needle not in lock_original:
         return fail("lock-order < mutant target missing")
+    if precheck_needle not in precheck_original:
+        return fail("precheck mutant target missing")
     try:
         block_path.write_text(block_original.replace(block_needle, block_mutant, 1))
         code, out = run_verus(
@@ -730,9 +736,25 @@ def audit_production_macro_mutants(bin_path, env):
         print(f"lock-order le {kind}")
         if kind != "killed":
             status |= fail(f"lock-order <= mutant survived ({kind})")
+        lock_path.write_text(lock_original)
+        precheck_path.write_text(
+            precheck_original.replace(precheck_needle, precheck_mutant, 1)
+        )
+        code, out = run_verus(
+            bin_path,
+            HARNESS["verus-syscall.log"],
+            "verified_signal_wake_precheck_allows",
+            env,
+            timeout=90,
+        )
+        kind = classify(code, out)
+        print(f"precheck always-true {kind}")
+        if kind != "killed":
+            status |= fail(f"precheck always-true mutant survived ({kind})")
     finally:
         block_path.write_text(block_original)
         lock_path.write_text(lock_original)
+        precheck_path.write_text(precheck_original)
     return status
 
 

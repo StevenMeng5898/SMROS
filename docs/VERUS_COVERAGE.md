@@ -310,7 +310,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     in `lock_order.rs` stays runtime-only.
 - `src/syscall/linux_task_logic_shared.rs`
   - 待证明
-    Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file. PR-A5 runtime steps are `smros_linux_runtime_block_body` / `linux_runtime_block_core` and `smros_linux_runtime_wake_body` / `linux_runtime_wake_core`.
+    Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file. PR-A5 runtime steps are `smros_linux_runtime_block_body` / `linux_runtime_block_core` and `smros_linux_runtime_wake_body` / `linux_runtime_wake_core`. MUT_PRECHECK is `smros_signal_wake_precheck_allows_body` / `verified_signal_wake_precheck_allows` (`out == blocked`).
 - `src/syscall/mod.rs`
   - 待证明
 - `src/syscall/syscall.rs`
