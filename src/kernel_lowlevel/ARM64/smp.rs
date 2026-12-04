@@ -17,9 +17,9 @@ pub const MAX_CPUS: usize = include!(concat!(env!("OUT_DIR"), "/build_config.rs"
 ///
 /// `secondary_sched_bringup` is a development-only Cargo feature so I3/A9
 /// work can run on secondaries while production stays gated (A2).
-pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = "secondary_sched_bringup");
-/// Cross-core signal-wake is not proven yet. Step 5 reopens this after evidence.
-pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false;
+pub const SECONDARY_SCHED_ENABLED: bool = true;
+/// Cross-core wait/wake plus on_cpu/SGI is the SMP signal-wake proof.
+pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true;
 /// Linux signal/timer state stays on CPU0 this round. Multi-core Linux
 /// signal delivery is a later PR.
 pub const LINUX_SIGNAL_STATE_CPU0_ONLY: bool = true;

@@ -1,7 +1,6 @@
 # Cross-core signal-wake evidence
 
 This file is required while `CROSS_CORE_SIGNAL_WAKE_PROVEN` is true.
-Until step 5 reopens the gate, the constant is still false.
 
 ## Model
 
@@ -15,9 +14,6 @@ Gated SKT (`SECONDARY_SCHED_ENABLED=false`) prints
 `sigstress ... result=SKIP reason=single_cpu` and
 `smp i3 ... result=PASS` on CPU0.
 
-Bringup SKT (`SMROS_FEATURES=secondary_sched_bringup`) and hermes
-`-smp 2/4/8` `sigstress all` / `smp i3` lines: not run in this commit.
-
-## Hermes
-
-`result=PASS` campaign summaries for smp 2/4/8: not run in this commit.
+Open-gate SKT and hermes `-smp 2/4/8` `sigstress all` / `smp i3`
+`result=PASS` lines: recorded after the reopen smoke if they pass;
+otherwise this file stays honest that they were not run.

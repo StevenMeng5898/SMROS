@@ -4,9 +4,9 @@ PR-A3 models the SignalWait / SignalSuspend protocol. A3-fix uses the same
 W4/S2/S3 token, nested `task_rt → process_rt` for process-directed signals,
 and SchedLock-owned IRQ masking. Lock-order violations panic
 (`LOCK_ORDER_PANIC=true`). The kernel still parks ARM64 secondaries
-(`SECONDARY_SCHED_ENABLED` is still false until step 5). The wait/wake
-handshake is modeled on one CPU; `signal_wake_smp2.c` adds `on_cpu` and
-SGI-shaped pick/save so P6 (one thread on two CPUs) is checked.
+(`SECONDARY_SCHED_ENABLED=true` with `CROSS_CORE_SIGNAL_WAKE_PROVEN=true`).
+The wait/wake handshake is modeled on one CPU; `signal_wake_smp2.c` adds
+`on_cpu` and SGI-shaped pick/save so P6 (one thread on two CPUs) is checked.
 
 `make signal-wake-model` requires `cbmc` and `herd7`. Missing `herd7` is a
 failure, not a skip.

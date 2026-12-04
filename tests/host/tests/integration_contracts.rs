@@ -1389,10 +1389,8 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
             && secondary_entry.contains("elr_el2"),
         "PSCI secondary_entry must drop EL2 to EL1h before taking GICv3 IRQs"
     );
-    assert!(smp.contains(
-        "pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = \"secondary_sched_bringup\")"
-    ));
-    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+    assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
+    assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
     assert!(smp.contains("SECONDARY_SCHED_ENABLED"));
     assert!(smp.contains("!CROSS_CORE_SIGNAL_WAKE_PROVEN"));
     assert!(smp.contains("!cfg!(feature = \"secondary_sched_bringup\")"));

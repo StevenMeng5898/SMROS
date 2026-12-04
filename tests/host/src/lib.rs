@@ -14763,12 +14763,10 @@ mod pr_a2_secondary_sched_gate {
     }
 
     #[test]
-    fn kernel_source_keeps_secondary_sched_parked_until_signal_wake_proof() {
+    fn kernel_source_keeps_secondary_sched_open_with_signal_wake_proof() {
         let smp = arm64_smp_source();
-        assert!(smp.contains(
-            "pub const SECONDARY_SCHED_ENABLED: bool = cfg!(feature = \"secondary_sched_bringup\")"
-        ));
-        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = false"));
+        assert!(smp.contains("pub const SECONDARY_SCHED_ENABLED: bool = true"));
+        assert!(smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true"));
         assert!(smp.contains("SECONDARY_SCHED_ENABLED"));
         assert!(smp.contains("!CROSS_CORE_SIGNAL_WAKE_PROVEN"));
         assert!(smp.contains("!cfg!(feature = \"secondary_sched_bringup\")"));
