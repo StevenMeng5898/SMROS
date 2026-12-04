@@ -3835,11 +3835,14 @@ with tempfile.TemporaryDirectory() as temporary:
     def test_sched_yield_enqueues_current_before_reschedule(self) -> None:
         source = Path("src/kernel_objects/scheduler.rs").read_text(encoding="utf-8")
         start = source.index("pub fn yield_now()")
-        body = source[start:start + 4000]
-        self.assertIn("ThreadState::Ready", body)
-        self.assertIn("set_ready_bit", body)
-        self.assertLess(body.index("ThreadState::Ready"), body.index("schedule();"))
-        self.assertLess(body.index("set_ready_bit"), body.index("schedule();"))
+        body = source[start : start + 1800]
+        self.assertIn("schedule();", body)
+        switch_start = source.index("pub fn schedule_on_cpu(")
+        switch = source[switch_start : switch_start + 5000]
+        self.assertIn("ThreadState::Ready", switch)
+        self.assertIn("set_ready_bit", switch)
+        self.assertLess(switch.index("ThreadState::Ready"), switch.index("switch_context"))
+        self.assertLess(switch.index("set_ready_bit"), switch.index("switch_context"))
 
 
     def test_aarch64_mq_send_polls_instead_of_parking(self) -> None:

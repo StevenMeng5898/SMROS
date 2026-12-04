@@ -652,9 +652,9 @@ macro_rules! smros_ll_gic_is_sgi_body {
 macro_rules! smros_ll_gic_sgi1r_body {
     ($cpu_id:expr, $sgi:expr) => {{
         let cpu = $cpu_id as u64;
-        let sgi = ($sgi as u64) & 0xfu64;
-        let aff0 = cpu & 0xfu64;
-        let rs = (cpu >> 4) & 0xfu64;
+        let sgi = ($sgi as u64) % 16u64;
+        let aff0 = cpu % 16u64;
+        let rs = (cpu >> 4) % 16u64;
         (1u64 << aff0) | (sgi << 24) | (rs << 44)
     }};
 }
@@ -664,9 +664,9 @@ macro_rules! smros_ll_gic_sgi1r_body {
 macro_rules! smros_ll_gic_sgir_body {
     ($cpu_id:expr, $sgi:expr) => {{
         let cpu = $cpu_id as u32;
-        let sgi = ($sgi as u32) & 0xfu32;
-        let target = 1u32 << (cpu & 7u32);
-        (target << 16) | sgi
+        let sgi = ($sgi as u32) % 16u32;
+        let aff0 = cpu % 8u32;
+        ((1u32 << aff0) << 16) | sgi
     }};
 }
 

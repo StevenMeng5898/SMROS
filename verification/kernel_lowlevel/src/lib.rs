@@ -934,14 +934,16 @@ fn verified_gic_is_sgi(intid: u32) -> (out: bool)
 
 fn verified_gic_sgi1r(cpu_id: u32, sgi: u32) -> (out: u64)
     ensures
-        sgi < 16u32 && cpu_id < 16u32 ==> out == ((1u64 << (cpu_id as u64)) | ((sgi as u64) << 24)),
+        out == ((1u64 << ((cpu_id as u64) % 16u64))
+            | (((sgi as u64) % 16u64) << 24)
+            | ((((cpu_id as u64) >> 4) % 16u64) << 44)),
 {
     smros_ll_gic_sgi1r_body!(cpu_id, sgi)
 }
 
 fn verified_gic_sgir(cpu_id: u32, sgi: u32) -> (out: u32)
     ensures
-        sgi < 16u32 && cpu_id < 8u32 ==> out == ((1u32 << cpu_id) << 16) | sgi,
+        out == ((1u32 << (cpu_id % 8u32)) << 16) | (sgi % 16u32),
 {
     smros_ll_gic_sgir_body!(cpu_id, sgi)
 }
