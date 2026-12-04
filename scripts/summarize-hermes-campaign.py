@@ -190,9 +190,10 @@ def _campaign_late(lines):
 
 
 def _smp_problems(text):
-    """ipi lost, sigstress FAIL/lost, or a missing sigstress all line."""
+    """ipi lost, sigstress FAIL/lost, i3 FAIL, or a missing sigstress/i3 line."""
     problems = []
     saw_sigstress_all = False
+    saw_i3 = False
     for line in text.splitlines():
         match = re.search(r"ipi ping .* lost=(\d+)", line)
         if match and int(match.group(1)) != 0:
@@ -205,8 +206,17 @@ def _smp_problems(text):
             lost = re.search(r"lost=(\d+)", line)
             if lost and int(lost.group(1)) != 0:
                 problems.append("sigstress-fail")
+        if line.startswith("smp i3 "):
+            saw_i3 = True
+            if "result=FAIL" in line:
+                problems.append("i3-fail")
+            viol = re.search(r"violations=(\d+)", line)
+            if viol and int(viol.group(1)) != 0:
+                problems.append("i3-fail")
     if not saw_sigstress_all:
         problems.append("missing-sigstress")
+    if not saw_i3:
+        problems.append("missing-i3")
     return problems
 
 
@@ -363,6 +373,7 @@ def _passing_serial():
         "Hermes test-all summary posixtest=1600/1600 fail=0 sectest=92/0/0/0 overall=PASS\n"
         "Hermes test-all result: PASS\n"
         "sigstress case=all cpus=4 iters=1000 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS\n"
+        "smp i3 rounds=64 threads=8 violations=0 result=PASS\n"
         "ipi ping cpu=1 sent=1000 recv=1000 lost=0\n"
     )
 
@@ -509,6 +520,24 @@ def main():
                 + "\n",
                 "missing-sigstress",
                 "missing sigstress case=all",
+            ),
+            (
+                _passing_serial().replace(
+                    "smp i3 rounds=64 threads=8 violations=0 result=PASS",
+                    "smp i3 rounds=64 threads=8 violations=1 result=FAIL",
+                ),
+                "i3-fail",
+                "smp i3 result=FAIL",
+            ),
+            (
+                "\n".join(
+                    line
+                    for line in _passing_serial().splitlines()
+                    if not line.startswith("smp i3 ")
+                )
+                + "\n",
+                "missing-i3",
+                "missing smp i3",
             ),
         )
         for sample, needle, label in checks:

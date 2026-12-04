@@ -47,7 +47,7 @@ QEMU_MEMORY="${QEMU_MEMORY:-2G}"
 SMROS_ST_TIMEOUT="${SMROS_ST_TIMEOUT:-180}"
 SMROS_ST_LOG="${SMROS_ST_LOG:-$REPO_ROOT/target/smros-smoke-qemu.log}"
 SMROS_ST_PROMPT="${SMROS_ST_PROMPT:-smros:/>}"
-DEFAULT_SMROS_ST_REQUIRED_PATTERNS="SMROS-A Distributed AI-Native Operating System|[OK] Kernel initialized successfully!|[OK] Serial console initialized|[SYSCALL] Syscall handler initialized|[CHANNEL] Channel subsystem initialized|[INFO] Fast boot complete. Starting shell|[SHELL] Starting shell as scheduled thread...|=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|sigstress case=wake_xcpu|$SMROS_ST_PROMPT"
+DEFAULT_SMROS_ST_REQUIRED_PATTERNS="SMROS-A Distributed AI-Native Operating System|[OK] Kernel initialized successfully!|[OK] Serial console initialized|[SYSCALL] Syscall handler initialized|[CHANNEL] Channel subsystem initialized|[INFO] Fast boot complete. Starting shell|[SHELL] Starting shell as scheduled thread...|=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|sigstress case=wake_xcpu|smp i3 rounds=|$SMROS_ST_PROMPT"
 SMROS_ST_REQUIRED_PATTERNS="${SMROS_ST_REQUIRED_PATTERNS:-$DEFAULT_SMROS_ST_REQUIRED_PATTERNS}"
 SMROS_ST_COMMANDS="${SMROS_ST_COMMANDS:-testsc
 fuzzsc seed=1 iterations=1
@@ -147,7 +147,7 @@ pass_if_smoke_complete() {
         return
     fi
 
-    if grep -E 'sigstress .* result=FAIL|lost=[1-9]|violations=[1-9]' "$SMROS_ST_LOG" >/dev/null 2>&1; then
+    if grep -E 'sigstress .* result=FAIL|smp i3 .* result=FAIL|lost=[1-9]|violations=[1-9]' "$SMROS_ST_LOG" >/dev/null 2>&1; then
         echo "SMROS QEMU smoke test failed: sigstress/i3 reported FAIL or lost/violations > 0." >&2
         grep -E 'sigstress |smp i3 |lost=|violations=' "$SMROS_ST_LOG" | tail -n 20 >&2 || true
         exit 1

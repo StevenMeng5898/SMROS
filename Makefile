@@ -368,10 +368,17 @@ campaign-summary-self-test:
 	@python3 scripts/summarize-hermes-campaign.py --self-test
 
 # Negative: MUT_PRECHECK must drop a wake. The guest SKT of that kernel must fail.
+# Isolated disk: never lock the live QEMU image. Isolated SKT must not rebuild
+# the just-built broken kernel back to the default feature set.
 signal-wake-broken-check:
 	@./scripts/run-host-unit-tests.sh --lib --features signal_wake_broken
 	@$(MAKE) build SMROS_FEATURES="signal_wake_broken secondary_sched_bringup"
-	@set +e; SMROS_ST_TIMEOUT=600 $(MAKE) skt; status=$$?; $(MAKE) build; test $$status -ne 0
+	@set +e; \
+	SMROS_ST_TIMEOUT=600 $(MAKE) skt \
+		SMROS_HERMES_ISOLATED=1 \
+		FXFS_DISK=target/smoke/signal-wake-broken-fxfs.img \
+		SMROS_ST_LOG=target/smoke/signal-wake-broken.log; \
+	status=$$?; $(MAKE) build; test $$status -ne 0
 
 # Semantic check: each 已证明 function must have a body mutation Verus rejects.
 verus-mutation:

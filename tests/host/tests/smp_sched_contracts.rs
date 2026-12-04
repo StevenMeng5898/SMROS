@@ -181,15 +181,46 @@ fn smoke_and_summarizer_require_sigstress() {
     let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh"))
         .expect("smoke");
     assert!(smoke.contains("sigstress case=wake_xcpu"));
+    assert!(smoke.contains("smp i3 rounds="));
     assert!(smoke.contains("result=FAIL"));
     let summary =
         std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
             .expect("summarizer");
     assert!(summary.contains("def _smp_problems("));
+    assert!(summary.contains("missing-i3"));
     let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
         .expect("shell");
     assert!(!shell.contains("fn run_xcpu_signal_cases("));
     assert!(shell.contains("run_sigstress_command(ctx, \"all\", 32)"));
+    assert!(shell.contains("run_smp_i3(ctx, 64)"));
+    let token_round = braced_body(
+        &shell[shell
+            .find("fn sigstress_token_round(")
+            .expect("sigstress_token_round")..],
+    );
+    assert!(token_round.contains("linux_task::wake_signal_waiter("));
+    assert!(token_round.contains("usize::MAX"));
+    assert!(!token_round.contains("wake_or_post_token("));
+    assert!(!token_round.contains("ThreadState::Blocked"));
+    let create = token_round
+        .find("create_thread_on_cpu(")
+        .expect("create waiter");
+    let wake = token_round
+        .find("wake_signal_waiter(")
+        .expect("signal wake");
+    let ipi = token_round
+        .find("send_resched_ipi(")
+        .expect("resched after token");
+    assert!(create < wake && wake < ipi);
+    let makefile = std::fs::read_to_string(repository.join("Makefile")).expect("makefile");
+    let broken = makefile
+        .split("signal-wake-broken-check:")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("signal-wake-broken-check recipe");
+    assert!(broken.contains("FXFS_DISK=target/smoke/signal-wake-broken-fxfs.img"));
+    assert!(broken.contains("SMROS_HERMES_ISOLATED=1"));
+    assert!(!broken.contains("FXFS_DISK=smros-fxfs.img"));
 }
 
 #[test]
