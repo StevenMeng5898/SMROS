@@ -312,7 +312,7 @@ pub fn host_stage_name(name: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HermesCampaignCase {
     pub command: &'static str,
-    pub args: [&'static str; 2],
+    pub args: [&'static str; 4],
     pub arg_count: usize,
 }
 
@@ -339,7 +339,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("posixtest", "status", "", 1),
     campaign_case_const("hermes", "info", "", 1),
     campaign_case_const("ls", "", "", 0),
-    campaign_case_const("top", "", "", 0),
+    campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
     campaign_case_const("testsc", "", "", 0),
     campaign_case_const("hermes", "test", "", 1),
     campaign_case_const("hermes", "skills", "", 1),
@@ -349,7 +349,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("lvgl", "sched", "", 1),
     campaign_case_const("qml", "info", "", 1),
     campaign_case_const("qml", "render", "", 1),
-    campaign_case_const("sched", "trace", "", 1),
+    campaign_case_const("sigstress", "all", "32", 2),
     campaign_case_const("posixtest", "test", "getpid/1-1.c", 2),
     campaign_case_const("reboot", "", "", 0),
 ];
@@ -364,7 +364,7 @@ const SYSCALL_CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_SYSCALL_CAMPAIGN_CAS
     campaign_case_const("components", "", "", 0),
     campaign_case_const("fxfs", "", "", 0),
     campaign_case_const("svc", "", "", 0),
-    campaign_case_const("uptime", "", "", 0),
+    campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
     campaign_case_const("drivers", "", "", 0),
     campaign_case_const("ifconfig", "", "", 0),
     campaign_case_const("posixtest", "status", "", 1),
@@ -379,9 +379,20 @@ const fn campaign_case_const(
     second: &'static str,
     arg_count: usize,
 ) -> HermesCampaignCase {
+    campaign_case_const4(command, first, second, "", "", arg_count)
+}
+
+const fn campaign_case_const4(
+    command: &'static str,
+    first: &'static str,
+    second: &'static str,
+    third: &'static str,
+    fourth: &'static str,
+    arg_count: usize,
+) -> HermesCampaignCase {
     HermesCampaignCase {
         command,
-        args: [first, second],
+        args: [first, second, third, fourth],
         arg_count,
     }
 }
@@ -474,13 +485,41 @@ fn sigstress_policy(args: &[&str]) -> HermesShellPolicy {
 }
 
 fn smp_policy(args: &[&str]) -> HermesShellPolicy {
-    match args {
-        ["i3"] => HermesShellPolicy::Allowed,
-        ["i3", rounds] if parse_decimal(rounds).is_some_and(|n| n > 0 && n <= 1_000_000) => {
-            HermesShellPolicy::Allowed
-        }
-        _ => HermesShellPolicy::Forbidden,
+    if parse_smp_args(args).is_some() {
+        HermesShellPolicy::Allowed
+    } else {
+        HermesShellPolicy::Forbidden
     }
+}
+
+/// `cores == 0` means every online CPU. `round` defaults to 1000.
+pub fn parse_smp_args(args: &[&str]) -> Option<(u32, u32)> {
+    let mut cores = None;
+    let mut round = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        match args[index] {
+            "-cores" => {
+                index = index.checked_add(1)?;
+                let value = parse_decimal(*args.get(index)?)?;
+                if value > 16 {
+                    return None;
+                }
+                cores = Some(value as u32);
+            }
+            "-round" => {
+                index = index.checked_add(1)?;
+                let value = parse_decimal(*args.get(index)?)?;
+                if value == 0 || value > 1_000_000 {
+                    return None;
+                }
+                round = Some(value as u32);
+            }
+            _ => return None,
+        }
+        index = index.checked_add(1)?;
+    }
+    Some((cores.unwrap_or(0), round.unwrap_or(1000)))
 }
 
 fn ipi_policy(args: &[&str]) -> HermesShellPolicy {

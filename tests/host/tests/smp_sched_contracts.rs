@@ -181,18 +181,28 @@ fn smoke_and_summarizer_require_sigstress() {
     let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh"))
         .expect("smoke");
     assert!(smoke.contains("sigstress case=wake_xcpu"));
-    assert!(smoke.contains("smp i3 rounds="));
+    assert!(smoke.contains("smp cores="));
     assert!(smoke.contains("result=FAIL"));
     let summary =
         std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
             .expect("summarizer");
     assert!(summary.contains("def _smp_problems("));
-    assert!(summary.contains("missing-i3"));
+    assert!(summary.contains("missing-smp"));
     let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
         .expect("shell");
     assert!(!shell.contains("fn run_xcpu_signal_cases("));
     assert!(shell.contains("run_sigstress_command(ctx, \"all\", 32)"));
-    assert!(shell.contains("run_smp_i3(ctx, 64)"));
+    assert!(shell.contains("run_smp_test(ctx, 0, 64)"));
+    let hermes = std::fs::read_to_string(
+        repository.join("src/user_level/services/hermes_shell_logic_shared.rs"),
+    )
+    .expect("hermes catalog");
+    assert!(hermes.contains(
+        "campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"64\", 4)"
+    ));
+    assert!(hermes.contains("campaign_case_const(\"sigstress\", \"all\", \"32\", 2)"));
+    assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 35"));
+    assert!(!hermes.contains("\"i3\""));
     let token_round = braced_body(
         &shell[shell
             .find("fn sigstress_token_round(")

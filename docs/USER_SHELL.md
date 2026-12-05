@@ -218,9 +218,10 @@ Hermes campaigns run `ipi ping 1` and require `lost=0`.
 
 ### `smp`
 
-`smp i3 [rounds]` creates `2 × online_cpus` unpinned kernel threads that each
-claim a shared owner word, spin, release, and `yield_now()`. It prints
-`smp i3 rounds=N violations=0 result=PASS` when no thread ran on two CPUs.
+`smp [-cores <n>] [-round <n>]` creates `2 × cores` unpinned kernel threads that
+each claim a shared owner word, spin, release, and `yield_now()`. `-cores 0`
+or omitting `-cores` uses every online CPU. `-round` defaults to 1000. It prints
+`smp cores=N round=M violations=0 result=PASS` when no thread ran on two CPUs.
 
 ### `sigstress`
 
@@ -562,7 +563,8 @@ never executed directly.
 bounded safe test and status operations deterministically. The default ops
 catalog used by `hermes test-all` includes product APIs across layers: `lvgl`
 info/render/sched/test, `qml` info/render/test, `hermes` info/test/skills/web,
-`testsc`, POSIX canaries, DDK hello, Docker status, scheduler trace, `ipi ping`, and the
+`testsc`, POSIX canaries, DDK hello, Docker status, `ipi ping`, `smp -cores 0 -round 64`,
+`sigstress all`, and the
 existing ops/status commands. `mode=syscall` keeps a focused syscall/POSIX
 catalog (`testsc`, `fuzzsc` with the campaign seed, `iterations=50`, and `time=5`,
 `hermes test`, and the POSIX canary).

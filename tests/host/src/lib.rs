@@ -13645,7 +13645,6 @@ fn hermes_campaign_covers_product_api_levels() {
     assert!(catalog_has(HermesCampaignMode::Ops, "hermes", &["info"]));
     assert!(catalog_has(HermesCampaignMode::Ops, "docker", &["ps"]));
     assert!(catalog_has(HermesCampaignMode::Ops, "ls", &[]));
-    assert!(catalog_has(HermesCampaignMode::Ops, "top", &[]));
     assert!(catalog_has(HermesCampaignMode::Syscall, "testsc", &[]));
     assert!(catalog_has(
         HermesCampaignMode::Syscall,
@@ -13671,8 +13670,20 @@ fn hermes_campaign_covers_product_api_levels() {
         "posixtest",
         &["test", "getpid/1-1.c"]
     ));
-    assert!(catalog_has(HermesCampaignMode::Ops, "sched", &["trace"]));
     assert!(catalog_has(HermesCampaignMode::Ops, "ipi", &["ping", "1"]));
+    assert!(catalog_has(
+        HermesCampaignMode::Ops,
+        "smp",
+        &["-cores", "0", "-round", "64"]
+    ));
+    assert!(catalog_has(
+        HermesCampaignMode::Syscall,
+        "smp",
+        &["-cores", "0", "-round", "64"]
+    ));
+    assert!(catalog_has(HermesCampaignMode::Ops, "sigstress", &["all", "32"]));
+    assert!(!catalog_has(HermesCampaignMode::Ops, "top", &[]));
+    assert!(!catalog_has(HermesCampaignMode::Ops, "sched", &["trace"]));
     assert!(!catalog_has(HermesCampaignMode::Syscall, "lvgl", &["test"]));
 
     for mode in [HermesCampaignMode::Ops, HermesCampaignMode::Syscall] {
@@ -13747,7 +13758,7 @@ fn shell_and_hermes_command_surface_rejects_illegal_forms() {
         let expected = match *name {
             "help" | "version" | "meminfo" | "components" | "fxfs" | "drivers" | "ifconfig"
             | "pwd" | "ls" | "svc" | "uptime" | "tls" | "share" | "reboot" | "testsc" | "top"
-            | "echo" | "ps" | "sched" | "ddk" | "lvgl" | "qml" | "loglevel" => {
+            | "echo" | "ps" | "sched" | "ddk" | "lvgl" | "qml" | "loglevel" | "smp" => {
                 HermesShellPolicy::Allowed
             }
             "fuzzsc" => HermesShellPolicy::Invalid,

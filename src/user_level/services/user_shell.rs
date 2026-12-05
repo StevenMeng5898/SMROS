@@ -309,7 +309,7 @@ const SHELL_COMMANDS: &[ShellCommand] = &[
     },
     ShellCommand {
         name: "smp",
-        description: "SMP self-tests; smp i3 [rounds] checks one thread per CPU",
+        description: "SMP self-tests; smp -cores <n> -round <n>",
         handler: cmd_smp,
     },
     ShellCommand {
@@ -938,7 +938,7 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
     }
 
     run_sigstress_command(ctx, "all", 32);
-    run_smp_i3(ctx, 64);
+    run_smp_test(ctx, 0, 64);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -6671,7 +6671,7 @@ fn bound_hermes_campaign_argv<'a>(
     case: &'a crate::user_level::services::hermes_shell_logic_shared::HermesCampaignCase,
     seed: u64,
     seed_buf: &'a mut [u8],
-) -> (&'a str, [&'a str; 3], usize) {
+) -> (&'a str, [&'a str; 4], usize) {
     use crate::user_level::services::hermes_shell_logic_shared::{
         campaign_case_is_fuzzsc, campaign_fuzzsc_seed_arg, HERMES_CAMPAIGN_FUZZSC_ITERATIONS_ARG,
         HERMES_CAMPAIGN_FUZZSC_TIME_ARG,
@@ -6684,12 +6684,13 @@ fn bound_hermes_campaign_argv<'a>(
                     seed_arg,
                     HERMES_CAMPAIGN_FUZZSC_ITERATIONS_ARG,
                     HERMES_CAMPAIGN_FUZZSC_TIME_ARG,
+                    "",
                 ],
                 3,
             );
         }
     }
-    let mut args = [""; 3];
+    let mut args = [""; 4];
     args[..case.arg_count].copy_from_slice(&case.args[..case.arg_count]);
     (case.command, args, case.arg_count)
 }
@@ -13254,58 +13255,53 @@ fn sigstress_token_round(cpu: usize) -> SigstressRound {
 }
 
 fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
-    if args.first().copied() != Some("i3") {
-        ctx.serial.write_str("usage: smp i3 [rounds]\n");
+    let Some((cores, round)) =
+        crate::user_level::services::hermes_shell_logic_shared::parse_smp_args(args)
+    else {
+        ctx.serial
+            .write_str("usage: smp [-cores <n>] [-round <n>]\n");
         return;
-    }
-    let rounds = args
-        .get(1)
-        .and_then(|value| parse_number(value))
-        .unwrap_or(1000);
-    if rounds == 0 || rounds > 1_000_000 {
-        ctx.serial.write_str("smp i3: invalid rounds\n");
-        return;
-    }
-    run_smp_i3(ctx, rounds as u32);
+    };
+    run_smp_test(ctx, cores, round);
 }
 
-fn run_smp_i3(ctx: &mut ShellContext, rounds: u32) {
+fn run_smp_test(ctx: &mut ShellContext, cores: u32, round: u32) {
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use crate::kernel_lowlevel::thread::MAX_THREADS;
 
-    static I3_OWNERS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
-    static I3_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
-    static I3_DONE: AtomicU64 = AtomicU64::new(0);
-    static I3_ROUNDS: AtomicU32 = AtomicU32::new(0);
+    static SMP_OWNERS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
+    static SMP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+    static SMP_DONE: AtomicU64 = AtomicU64::new(0);
+    static SMP_ROUND: AtomicU32 = AtomicU32::new(0);
 
-    for owner in I3_OWNERS.iter() {
+    for owner in SMP_OWNERS.iter() {
         owner.store(0, Ordering::Relaxed);
     }
-    I3_VIOLATIONS.store(0, Ordering::Relaxed);
-    I3_DONE.store(0, Ordering::Relaxed);
-    I3_ROUNDS.store(rounds, Ordering::Relaxed);
+    SMP_VIOLATIONS.store(0, Ordering::Relaxed);
+    SMP_DONE.store(0, Ordering::Relaxed);
+    SMP_ROUND.store(round, Ordering::Relaxed);
 
-    extern "C" fn i3_worker() -> ! {
-        let rounds = I3_ROUNDS.load(Ordering::Relaxed);
+    extern "C" fn smp_worker() -> ! {
+        let rounds = SMP_ROUND.load(Ordering::Relaxed);
         let tid = crate::kernel_objects::scheduler::scheduler().current().0;
         for _ in 0..rounds {
             let cpu = crate::kernel_lowlevel::smp::current_cpu_id();
-            let prev = I3_OWNERS
+            let prev = SMP_OWNERS
                 .get(tid)
                 .map(|slot| slot.swap(cpu.saturating_add(1), Ordering::AcqRel))
                 .unwrap_or(1);
             if prev != 0 {
-                I3_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+                SMP_VIOLATIONS.fetch_add(1, Ordering::Relaxed);
             }
             for _ in 0..16 {
                 core::hint::spin_loop();
             }
-            if let Some(slot) = I3_OWNERS.get(tid) {
+            if let Some(slot) = SMP_OWNERS.get(tid) {
                 slot.store(0, Ordering::Release);
             }
             crate::kernel_objects::scheduler::yield_now();
         }
-        I3_DONE.fetch_add(1, Ordering::Release);
+        SMP_DONE.fetch_add(1, Ordering::Release);
         let id = crate::kernel_objects::scheduler::scheduler().current();
         let _ = crate::kernel_objects::scheduler::scheduler().block_thread(id);
         crate::kernel_objects::scheduler::schedule();
@@ -13314,12 +13310,17 @@ fn run_smp_i3(ctx: &mut ShellContext, rounds: u32) {
         }
     }
 
-    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1) as usize;
-    let wanted = online.saturating_mul(2);
+    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1);
+    let cores = if cores == 0 {
+        online
+    } else {
+        cores.min(online).max(1)
+    };
+    let wanted = (cores as usize).saturating_mul(2);
     let mut created = 0usize;
     for _ in 0..wanted {
         if crate::kernel_objects::scheduler::scheduler()
-            .create_thread(i3_worker, "smp_i3")
+            .create_thread(smp_worker, "smp")
             .is_some()
         {
             created = created.saturating_add(1);
@@ -13327,20 +13328,22 @@ fn run_smp_i3(ctx: &mut ShellContext, rounds: u32) {
     }
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
         .saturating_add(30_000_000_000);
-    while I3_DONE.load(Ordering::Acquire) < created as u64
+    while SMP_DONE.load(Ordering::Acquire) < created as u64
         && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
     {
         crate::kernel_objects::scheduler::yield_now();
     }
-    let violations = I3_VIOLATIONS.load(Ordering::Acquire);
-    let done = I3_DONE.load(Ordering::Acquire);
+    let violations = SMP_VIOLATIONS.load(Ordering::Acquire);
+    let done = SMP_DONE.load(Ordering::Acquire);
     let result = if created == 0 || done < created as u64 || violations != 0 {
         "FAIL"
     } else {
         "PASS"
     };
-    ctx.serial.write_str("smp i3 rounds=");
-    print_u64(&mut ctx.serial, rounds as u64);
+    ctx.serial.write_str("smp cores=");
+    print_u64(&mut ctx.serial, cores as u64);
+    ctx.serial.write_str(" round=");
+    print_u64(&mut ctx.serial, round as u64);
     ctx.serial.write_str(" threads=");
     print_usize(&mut ctx.serial, created);
     ctx.serial.write_str(" violations=");
