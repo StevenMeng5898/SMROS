@@ -1676,6 +1676,68 @@ pub(crate) fn shared_file_mmap_pages_cached(source: &LinuxMappingSource, len: us
     })
 }
 
+/// Copy dirty MAP_SHARED pages into a MAP_PRIVATE prefill. Writes to a
+/// shared mapping live in the page cache, not the FxFS file, until msync.
+pub(crate) fn copy_shared_file_mmap_contents(
+    source: &LinuxMappingSource,
+    len: usize,
+) -> Option<Vec<u8>> {
+    let LinuxMappingSource::File {
+        offset, object_id, ..
+    } = source
+    else {
+        return None;
+    };
+    if len == 0 {
+        return None;
+    }
+    let Ok(offset) = usize::try_from(*offset) else {
+        return None;
+    };
+    let first_page = offset / PAGE_SIZE;
+    let page_count = len / PAGE_SIZE + usize::from(len % PAGE_SIZE != 0);
+    with_shared_pages(|runtime| {
+        let object = runtime.mmap_objects.iter().find(|object| {
+            object
+                .file_object_id
+                .is_some_and(|current| linux_shared_file_identity_matches(current, *object_id))
+        })?;
+        let object_id = object.object_id;
+        let mut contents = Vec::new();
+        contents.try_reserve_exact(len).ok()?;
+        contents.resize(len, 0);
+        let mut found = false;
+        for index in 0..page_count {
+            let Some(page_index) = linux_shared_page_index(first_page, index) else {
+                continue;
+            };
+            let Ok(page_slot) = runtime.pages.binary_search_by_key(&(object_id, page_index), |page| {
+                (page.object_id, page.page_index)
+            }) else {
+                continue;
+            };
+            let pfn = runtime.pages[page_slot].pfn;
+            let Some(physical) = PageFrameAllocator::pfn_address(pfn) else {
+                continue;
+            };
+            let dest = index * PAGE_SIZE;
+            if dest >= len {
+                break;
+            }
+            let chunk = core::cmp::min(PAGE_SIZE, len - dest);
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    physical as *const u8,
+                    contents[dest..dest + chunk].as_mut_ptr(),
+                    chunk,
+                );
+            }
+            found = true;
+        }
+        found.then_some(contents)
+    })
+}
+
 pub(crate) fn remove_shared_page_name(object_id: u32) {
     with_shared_pages(|runtime| {
         for page in &mut runtime.pages {

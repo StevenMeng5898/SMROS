@@ -10411,14 +10411,18 @@ fn linux_file_backed_shared_mmap_skips_prefill_when_cached() {
     let cache_check = mmap
         .find("linux_process_memory::shared_file_mmap_pages_cached(&source, len)")
         .expect("mmap should check the shared file page cache before prefill");
+    let private_copy = mmap
+        .find("linux_process_memory::copy_shared_file_mmap_contents(&source, len)")
+        .expect("MAP_PRIVATE should copy dirty MAP_SHARED pages");
     let prefill = mmap
         .find("linux_read_mmap_contents(&source, len)")
         .expect("mmap should still prefill uncached file mappings");
     assert!(
-        cache_check < prefill,
+        cache_check < private_copy && private_copy < prefill,
         "cached MAP_SHARED file mappings should skip the FxFS prefill hot path"
     );
     assert!(mmap.contains("Vec::new()"));
+    assert!(memory.contains("pub(crate) fn copy_shared_file_mmap_contents("));
 }
 
 #[test]

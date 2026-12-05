@@ -7276,6 +7276,10 @@ pub fn sys_mmap(
         && linux_process_memory::shared_file_mmap_pages_cached(&source, len)
     {
         Vec::new()
+    } else if let Some(shared) =
+        linux_process_memory::copy_shared_file_mmap_contents(&source, len)
+    {
+        shared
     } else {
         linux_read_mmap_contents(&source, len)?
     };
