@@ -34,7 +34,7 @@ pub struct CompatObject {
     pub rights: u32,
     pub queue: VecDeque<u8>,
     pub closed: bool,
-    pub waiter: Option<usize>,
+    pub waiters: VecDeque<usize>,
 }
 
 impl CompatObject {
@@ -55,7 +55,7 @@ impl CompatObject {
             rights,
             queue: VecDeque::new(),
             closed: false,
-            waiter: None,
+            waiters: VecDeque::new(),
         }
     }
 }
@@ -228,11 +228,8 @@ impl CompatObjectTable {
     }
 
     pub fn close(&mut self, handle: HandleValue) -> bool {
-        let (closed, waiter, peer_waiter) = self.close_and_take_waiters(handle);
-        if let Some(thread) = waiter {
-            wake_compat_waiter(thread);
-        }
-        if let Some(thread) = peer_waiter {
+        let (closed, waiters, peer_waiters) = self.close_and_take_waiters(handle);
+        for thread in waiters.into_iter().chain(peer_waiters) {
             wake_compat_waiter(thread);
         }
         closed
@@ -241,19 +238,19 @@ impl CompatObjectTable {
     pub fn close_and_take_waiters(
         &mut self,
         handle: HandleValue,
-    ) -> (bool, Option<usize>, Option<usize>) {
+    ) -> (bool, Vec<usize>, Vec<usize>) {
         let Some(index) = self.objects.iter().position(|object| {
             crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
         }) else {
-            return (false, None, None);
+            return (false, Vec::new(), Vec::new());
         };
 
         let peer = self.objects[index].peer;
-        let waiter = self.objects[index].waiter.take();
+        let waiters: Vec<usize> = self.objects[index].waiters.drain(..).collect();
         self.objects[index].closed = true;
         self.objects[index].queue.clear();
 
-        let mut peer_waiter = None;
+        let mut peer_waiters = Vec::new();
         if let Some(peer) = peer {
             if let Some(peer_object) = self
                 .objects
@@ -262,12 +259,12 @@ impl CompatObjectTable {
             {
                 peer_object.signals |= crate::kernel_objects::channel::CHANNEL_SIGNAL_PEER_CLOSED;
                 peer_object.peer = None;
-                peer_waiter = peer_object.waiter.take();
+                peer_waiters.extend(peer_object.waiters.drain(..));
             }
         }
 
         self.objects.swap_remove(index);
-        (true, waiter, peer_waiter)
+        (true, waiters, peer_waiters)
     }
 
     pub fn signals(&self, handle: HandleValue) -> Option<u32> {
@@ -400,7 +397,13 @@ impl CompatObjectTable {
             return false;
         };
         if object.queue.is_empty() {
-            object.waiter = Some(thread);
+            if object.waiters.iter().any(|waiter| *waiter == thread) {
+                return true;
+            }
+            if object.waiters.len() >= 8 {
+                return false;
+            }
+            object.waiters.push_back(thread);
             true
         } else {
             false
@@ -411,7 +414,16 @@ impl CompatObjectTable {
         let object = self.objects.iter_mut().find(|object| {
             crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
         })?;
-        object.waiter.take()
+        object.waiters.pop_front()
+    }
+
+    pub fn remove_read_waiter(&mut self, handle: HandleValue, thread: usize) {
+        let Some(object) = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) else {
+            return;
+        };
+        object.waiters.retain(|waiter| *waiter != thread);
     }
 
     /// Bytes written on `handle` land on the peer queue. The blocked reader
@@ -427,8 +439,8 @@ impl CompatObjectTable {
         self.objects
             .iter_mut()
             .find(|object| object.handle == target && !object.closed)?
-            .waiter
-            .take()
+            .waiters
+            .pop_front()
     }
 
     pub fn read_bytes(&mut self, handle: HandleValue, out: &mut [u8]) -> ZxResult<usize> {

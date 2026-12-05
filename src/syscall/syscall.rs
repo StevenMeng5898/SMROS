@@ -7012,13 +7012,31 @@ pub fn deliver_linux_posix_timer_signals_from_irq() {
                 let _ = with_initialized_memory_state(|state| {
                     if let Some(resources) = state.process_resources_mut_if_exists(pid) {
                         for timer in &mut resources.posix_timers {
-                            timer.catch_up_overrun(now_monotonic, now_realtime);
+                            if timer.timer_id == record.timer_id {
+                                timer.catch_up_overrun(now_monotonic, now_realtime);
+                                break;
+                            }
                         }
                     }
                 });
             }
             syscall_logic::LinuxPosixTimerDeliveryStep::Retry => {
                 POSIX_TIMER_DELIVERY_ERRORS.fetch_add(1, Ordering::Relaxed);
+                let backoff = LINUX_SIGNAL_TICK_NANOS.saturating_mul(deliveries as u64);
+                let _ = with_initialized_memory_state(|state| {
+                    if let Some(resources) = state.process_resources_mut_if_exists(pid) {
+                        for timer in &mut resources.posix_timers {
+                            if timer.timer_id == record.timer_id {
+                                timer.defer_if_already_due(
+                                    now_monotonic,
+                                    now_realtime,
+                                    backoff.max(1_000_000),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                });
                 break;
             }
         }
@@ -7556,7 +7574,8 @@ pub(crate) fn linux_fd_read_bytes(fd: usize, out: &mut [u8]) -> SysResult {
                         scheduler::BlockThreadResult::Blocked
                         | scheduler::BlockThreadResult::Raced => {}
                         scheduler::BlockThreadResult::Failed => {
-                            let _ = compat::table().take_read_waiter(HandleValue(handle));
+                            compat::table()
+                                .remove_read_waiter(HandleValue(handle), waiter.0);
                         }
                     }
                 }

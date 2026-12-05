@@ -6830,6 +6830,7 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let mask = body
         .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
         .expect("scheduler handoff IRQ mask");
+    assert!(body.contains("cpu_id != executing_cpu"));
     let lock = body
         .find("SCHED_LOCK.lock_global()")
         .expect("schedule takes SchedLock");

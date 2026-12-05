@@ -939,6 +939,7 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
 
     run_sigstress_command(ctx, "all", 32);
     run_smp_test(ctx, 0, 64);
+    run_sched_sample_command(ctx, 8);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -13614,6 +13615,10 @@ fn cmd_sched_sample(ctx: &mut ShellContext, args: &[&str]) {
         return;
     }
 
+    run_sched_sample_command(ctx, workers);
+}
+
+fn run_sched_sample_command(ctx: &mut ShellContext, workers: usize) {
     let result = scheduler::scheduler().start_sample_workers(workers);
     ctx.serial.write_str("scheduler sample workers: created ");
     print_usize(&mut ctx.serial, result.created);
@@ -13629,10 +13634,26 @@ fn cmd_sched_sample(ctx: &mut ShellContext, args: &[&str]) {
     ctx.serial.write_str("\n");
     ctx.serial
         .write_str("run `sched perfetto` to export /shared/trace.pftrace\n");
-    for slot in 0..result.created {
-        let cpu = slot % core::cmp::max(result.online_cpus, 1);
-        scheduler::yield_now_on_cpu(cpu);
+    for cpu in 0..core::cmp::max(result.online_cpus, 1) {
+        crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
     }
+    let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
+        .saturating_add(30_000_000_000);
+    while scheduler::scheduler().sample_workers_live()
+        && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
+    {
+        scheduler::yield_now();
+    }
+    let live = scheduler::scheduler().sample_workers_live();
+    ctx.serial.write_str("sched sample workers=");
+    print_usize(&mut ctx.serial, result.created);
+    ctx.serial.write_str(" result=");
+    ctx.serial.write_str(if live || result.created == 0 {
+        "FAIL"
+    } else {
+        "PASS"
+    });
+    ctx.serial.write_str("\n");
 }
 
 /// Command: vm - Create, start, or force-stop modeled VMs

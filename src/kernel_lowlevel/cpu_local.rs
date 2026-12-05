@@ -132,6 +132,12 @@ pub fn set_need_resched() {
     here().need_resched.store(1, Ordering::Release);
 }
 
+pub fn set_need_resched_on(cpu_id: usize) {
+    table()[slot(cpu_id)]
+        .need_resched
+        .store(1, Ordering::Release);
+}
+
 pub fn take_need_resched() -> bool {
     here().need_resched.swap(0, Ordering::AcqRel) != 0
 }

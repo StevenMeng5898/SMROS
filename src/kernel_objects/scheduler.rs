@@ -1209,6 +1209,11 @@ impl Scheduler {
         ) else {
             return false;
         };
+        let remote_live = self.threads[id.0]
+            .on_cpu
+            .load(core::sync::atomic::Ordering::Acquire)
+            != 0
+            && id.0 != self.current().0;
 
         #[cfg(target_arch = "aarch64")]
         linux_syscall_context::retire_owner(id.0);
@@ -1220,9 +1225,14 @@ impl Scheduler {
         self.threads[id.0].wake_pending = false;
         self.set_ready_bit(id.0, false);
         self.active_threads = next_active_threads;
-        if defer_current {
+        if defer_current || remote_live {
             self.threads[id.0].state = ThreadState::Terminated;
             self.threads[id.0].time_slice = 0;
+            if remote_live {
+                if let Some(cpu) = self.threads[id.0].current_cpu {
+                    request_cpu_resched(cpu);
+                }
+            }
             return true;
         }
 
@@ -1428,6 +1438,14 @@ impl Scheduler {
         } else {
             None
         }
+    }
+
+    pub fn sample_workers_live(&self) -> bool {
+        self.threads.iter().any(|thread| {
+            thread.name == "sched_sample"
+                && thread.state != ThreadState::Empty
+                && thread.state != ThreadState::Terminated
+        })
     }
 
     pub fn start_sample_workers(&mut self, requested: usize) -> SchedulerSampleResult {
@@ -2646,6 +2664,17 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
         crate::kernel_objects::campaign_watch::expire_and_reset();
     }
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
+    let executing_cpu = current_logical_cpu();
+    let online = core::cmp::max(crate::kernel_lowlevel::smp::online_cpu_count() as usize, 1);
+    let cpu_id = cpu_id.min(online.saturating_sub(1)).min(MAX_CPUS.saturating_sub(1));
+    if cpu_id != executing_cpu {
+        let current = scheduler().current();
+        let _ = scheduler().set_thread_cpu_affinity(current, Some(cpu_id));
+        request_cpu_resched(cpu_id);
+        schedule_on_cpu(executing_cpu);
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        return;
+    }
     if yield_should_wfi(cpu_id) {
         let wake_ns =
             crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
@@ -2660,11 +2689,21 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
 
+fn request_cpu_resched(cpu_id: usize) {
+    crate::kernel_lowlevel::cpu_local::set_need_resched_on(cpu_id);
+    crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu_id as u32);
+}
+
 /// Perform a context switch to the next thread on a specific CPU
 pub fn schedule_on_cpu(cpu_id: usize) {
     let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
-    let s = scheduler();
     let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    if cpu_id != executing_cpu {
+        request_cpu_resched(cpu_id);
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        return;
+    }
+    let s = scheduler();
     enum Switch {
         Context(
             *mut ThreadControlBlock,

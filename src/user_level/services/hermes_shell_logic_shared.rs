@@ -338,7 +338,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("ddk", "hello", "", 1),
     campaign_case_const("posixtest", "status", "", 1),
     campaign_case_const("hermes", "info", "", 1),
-    campaign_case_const("ls", "", "", 0),
+    campaign_case_const("sched", "sample", "8", 2),
     campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
     campaign_case_const("testsc", "", "", 0),
     campaign_case_const("hermes", "test", "", 1),
@@ -457,7 +457,14 @@ fn optional_exact_arg(args: &[&str], value: &str) -> HermesShellPolicy {
 }
 
 fn sched_policy(args: &[&str]) -> HermesShellPolicy {
-    if args.is_empty() || args == ["status"] || args == ["trace"] {
+    if args.is_empty() || args == ["status"] || args == ["trace"] || args == ["stat"] {
+        HermesShellPolicy::Allowed
+    } else if args == ["sample"] {
+        HermesShellPolicy::Allowed
+    } else if args.len() == 2
+        && args[0] == "sample"
+        && parse_decimal(args[1]).is_some_and(|n| n > 0 && n <= 1_000_000)
+    {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden

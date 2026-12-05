@@ -213,6 +213,9 @@ def _smp_problems(text):
             viol = re.search(r"violations=(\d+)", line)
             if viol and int(viol.group(1)) != 0:
                 problems.append("smp-fail")
+        if line.startswith("sched sample workers="):
+            if "result=FAIL" in line:
+                problems.append("sched-sample-fail")
     if not saw_sigstress_all:
         problems.append("missing-sigstress")
     if not saw_smp:
@@ -374,6 +377,7 @@ def _passing_serial():
         "Hermes test-all result: PASS\n"
         "sigstress case=all cpus=4 iters=1000 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS\n"
         "smp cores=4 round=64 threads=8 violations=0 result=PASS\n"
+        "sched sample workers=8 result=PASS\n"
         "ipi ping cpu=1 sent=1000 recv=1000 lost=0\n"
     )
 

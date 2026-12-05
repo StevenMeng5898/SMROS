@@ -13644,7 +13644,11 @@ fn hermes_campaign_covers_product_api_levels() {
     ));
     assert!(catalog_has(HermesCampaignMode::Ops, "hermes", &["info"]));
     assert!(catalog_has(HermesCampaignMode::Ops, "docker", &["ps"]));
-    assert!(catalog_has(HermesCampaignMode::Ops, "ls", &[]));
+    assert!(catalog_has(
+        HermesCampaignMode::Ops,
+        "sched",
+        &["sample", "8"]
+    ));
     assert!(catalog_has(HermesCampaignMode::Syscall, "testsc", &[]));
     assert!(catalog_has(
         HermesCampaignMode::Syscall,

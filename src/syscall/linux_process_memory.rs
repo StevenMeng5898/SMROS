@@ -1754,9 +1754,9 @@ pub(crate) fn register_root(pid: usize) -> Result<u64, SysError> {
     }
     // A pid whose page tables are still waiting for the previous owner to
     // leave its kernel stack cannot be given to a new address space.
-    lock_deferred_address_spaces();
+    let irq = lock_deferred_address_spaces();
     reclaim_deferred_except_current_locked();
-    unlock_deferred_address_spaces();
+    unlock_deferred_address_spaces(irq);
     if deferred_address_space_holds_pid(pid) {
         return Err(SysError::EBUSY);
     }
@@ -1886,9 +1886,9 @@ pub(crate) fn reset_launch() {
     reset_riscv_page_tables();
     // Address spaces parked by a thread that has already switched away are
     // not this thread's page tables.
-    lock_deferred_address_spaces();
+    let irq = lock_deferred_address_spaces();
     reclaim_deferred_except_current_locked();
-    unlock_deferred_address_spaces();
+    unlock_deferred_address_spaces(irq);
     with_runtime(|runtime| {
         runtime.memories.clear();
     });
@@ -1954,20 +1954,22 @@ static mut DEFERRED_ADDRESS_SPACES: DeferredAddressSpaces = DeferredAddressSpace
 };
 static DEFERRED_ADDRESS_SPACES_LOCK: AtomicBool = AtomicBool::new(false);
 
-fn lock_deferred_address_spaces() {
+fn lock_deferred_address_spaces() -> crate::kernel_lowlevel::cpu::IrqState {
+    let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
     loop {
         if DEFERRED_ADDRESS_SPACES_LOCK
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            return;
+            return irq;
         }
         core::hint::spin_loop();
     }
 }
 
-fn unlock_deferred_address_spaces() {
+fn unlock_deferred_address_spaces(irq: crate::kernel_lowlevel::cpu::IrqState) {
     DEFERRED_ADDRESS_SPACES_LOCK.store(false, Ordering::Release);
+    crate::kernel_lowlevel::cpu::restore_interrupts(irq);
 }
 
 fn deferred_address_spaces() -> &'static mut DeferredAddressSpaces {
@@ -1975,7 +1977,7 @@ fn deferred_address_spaces() -> &'static mut DeferredAddressSpaces {
 }
 
 fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
-    lock_deferred_address_spaces();
+    let irq = lock_deferred_address_spaces();
     reclaim_deferred_except_current_locked();
     let spaces = deferred_address_spaces();
     if let Some(slot) = spaces.slots.iter_mut().find(|slot| slot.is_none()) {
@@ -1983,7 +1985,7 @@ fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
             owner_thread,
             memory,
         });
-        unlock_deferred_address_spaces();
+        unlock_deferred_address_spaces(irq);
         return;
     }
     // Every slot belongs to a thread that has not switched yet. Keep the new
@@ -1999,18 +2001,18 @@ fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
             owner_thread,
             memory,
         });
-        unlock_deferred_address_spaces();
+        unlock_deferred_address_spaces(irq);
         return;
     }
     core::mem::forget(memory);
-    unlock_deferred_address_spaces();
+    unlock_deferred_address_spaces(irq);
 }
 
 pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread: usize) {
     if owner_thread == 0 || owner_thread == current_thread {
         return;
     }
-    lock_deferred_address_spaces();
+    let irq = lock_deferred_address_spaces();
     let spaces = deferred_address_spaces();
     for slot in &mut spaces.slots {
         if slot
@@ -2020,16 +2022,16 @@ pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread
             slot.take();
         }
     }
-    unlock_deferred_address_spaces();
+    unlock_deferred_address_spaces(irq);
 }
 
 fn deferred_address_space_holds_pid(pid: usize) -> bool {
-    lock_deferred_address_spaces();
+    let irq = lock_deferred_address_spaces();
     let holds = deferred_address_spaces()
         .slots
         .iter()
         .any(|slot| slot.as_ref().is_some_and(|space| space.memory.pid == pid));
-    unlock_deferred_address_spaces();
+    unlock_deferred_address_spaces(irq);
     holds
 }
 

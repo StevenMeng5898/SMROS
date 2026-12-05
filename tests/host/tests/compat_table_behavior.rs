@@ -203,6 +203,17 @@ fn close_write_end_releases_the_blocked_reader() {
     assert!(table.park_read_waiter(read, 7));
     let (closed, waiter, peer_waiter) = table.close_and_take_waiters(write);
     assert!(closed);
-    assert_eq!(waiter, None);
-    assert_eq!(peer_waiter, Some(7));
+    assert!(waiter.is_empty());
+    assert_eq!(peer_waiter, vec![7]);
+}
+
+#[test]
+fn second_pipe_reader_keeps_the_first_waiter() {
+    let mut table = CompatObjectTable::new();
+    let (read, write) = table.create_pair(ObjectType::EventPair).expect("pair");
+    assert!(table.park_read_waiter(read, 1));
+    assert!(table.park_read_waiter(read, 2));
+    table.write_bytes(write, b"a").expect("write");
+    assert_eq!(table.take_queued_waiter(write), Some(1));
+    assert_eq!(table.take_queued_waiter(write), Some(2));
 }
