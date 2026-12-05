@@ -41,4 +41,28 @@ sigstress case=all cpus=8 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 res
 smp i3 rounds=64 threads=16 violations=0 result=PASS
 ```
 
-Hermes `SMROS_HERMES_SMP_LIST="2 4 8"` test-all campaigns were not run.
+Hermes `SMROS_HERMES_SMP_LIST="2 4 8"` isolated `test-all` (`6a6bf67`,
+`git_dirty=false`, disk `target/hermes-campaign-fxfs.img`):
+
+```
+# -smp 2  target/hermes-campaign-serial-smp2.log
+sigstress case=all cpus=2 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
+smp i3 rounds=64 threads=4 violations=0 result=PASS
+ipi ping cpu=1 sent=1000 recv=1000 lost=0
+Hermes test-all summary native=pass posixtest=1600/1600 fail=0 unresolved=0 timeout=0 launch_errors=0 sectest=92/0/0/0 ids=92/92 undef=1/0 one=1/0 random=100/100 op_timeouts=0 host-ut=100/0 host-it=100/0 guest=7/0/0 el0=1/0/0 skt=1/0/0 st=1/0/0 posix-tool-test=1/0/0 posix-fetch=1/0/0 posix-audit=1/0/0 posix-build=1/0/0 posix-stage=1/0/0 posix-baseline=0/0/0 launcher-test=1/0/0 verus=1/0/0 testsc=1/0/0 fuzzsc=1/0/0 cbmc-futex=1/0/0 futex-stress=1/0/0 signal-wake-model=1/0/0 shm-mode=pass overall=PASS
+Hermes test-all result: PASS
+
+# -smp 4  target/hermes-campaign-serial-smp4.log
+sigstress case=all cpus=4 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
+smp i3 rounds=64 threads=8 violations=0 result=PASS
+ipi ping cpu=1 sent=1000 recv=1000 lost=0
+Hermes test-all summary native=pass posixtest=1600/1600 fail=0 unresolved=0 timeout=0 launch_errors=0 sectest=92/0/0/0 ids=92/92 undef=1/0 one=1/0 random=100/100 op_timeouts=0 host-ut=100/0 host-it=100/0 guest=7/0/0 el0=1/0/0 skt=1/0/0 st=1/0/0 posix-tool-test=1/0/0 posix-fetch=1/0/0 posix-audit=1/0/0 posix-build=1/0/0 posix-stage=1/0/0 posix-baseline=0/0/0 launcher-test=1/0/0 verus=1/0/0 testsc=1/0/0 fuzzsc=1/0/0 cbmc-futex=1/0/0 futex-stress=1/0/0 signal-wake-model=1/0/0 shm-mode=pass overall=PASS
+Hermes test-all result: PASS
+
+# -smp 8  target/hermes-campaign-serial-smp8.log
+sigstress case=all cpus=8 iters=32 sent=0 recv=0 pending=0 lost=0 timeouts=0 result=PASS
+smp i3 rounds=64 threads=16 violations=0 result=PASS
+ipi ping cpu=1 sent=1000 recv=1000 lost=0
+Hermes test-all summary native=pass posixtest=1600/1600 fail=0 unresolved=0 timeout=0 launch_errors=0 sectest=92/0/0/0 ids=92/92 undef=1/0 one=1/0 random=100/100 op_timeouts=0 host-ut=100/0 host-it=100/0 guest=7/0/0 el0=1/0/0 skt=1/0/0 st=1/0/0 posix-tool-test=1/0/0 posix-fetch=1/0/0 posix-audit=1/0/0 posix-build=1/0/0 posix-stage=1/0/0 posix-baseline=0/0/0 launcher-test=1/0/0 verus=1/0/0 testsc=1/0/0 fuzzsc=1/0/0 cbmc-futex=1/0/0 futex-stress=1/0/0 signal-wake-model=1/0/0 shm-mode=pass overall=PASS
+Hermes test-all result: PASS
+```
