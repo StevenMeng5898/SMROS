@@ -8,7 +8,7 @@ CPU bring-up.
 
 Lock order:
 
-1. `cap_lock` (`KOIDS`, and later the cap arena and audit ring)
+1. `cap_lock` (later the cap arena and audit ring; `KOIDS` is a lock-free atomic and takes no lock)
 2. process handle table
 3. VMAR lock
 
@@ -17,4 +17,4 @@ Transfer locks two process tables in ascending pid order. Do not acquire
 
 | Global | Module | Protects | Assumption |
 |---|---|---|---|
-| `KOIDS` | `src/kernel_objects/cap.rs` | monotonic `next` koid | `alloc_koid` holds `cap_lock` for the read-increment. Koids are never reused. Exhaustion panics. |
+| `KOIDS` | `src/kernel_objects/cap.rs` | monotonic `next` koid | `AtomicU64`; `alloc_koid` advances it with one `fetch_update` (AcqRel) and takes no lock, so it cannot spin against a preempted holder or an IRQ on the same CPU. Koids are never reused. Exhaustion panics. |
