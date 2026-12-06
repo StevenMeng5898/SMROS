@@ -198,6 +198,12 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(!shell.contains("fn run_xcpu_signal_cases("));
     assert!(shell.contains("run_sigstress_command(ctx, \"all\", 32)"));
     assert!(shell.contains("run_smp_test(ctx, 0, 64)"));
+    let smp_test = braced_body(
+        &shell[shell.find("fn run_smp_test(").expect("run_smp_test")..],
+    );
+    assert!(smp_test.contains("terminate_threads_named(\"smp\")"));
+    assert!(smp_test.contains("finish_current_without_stack_free()"));
+    assert!(smp_test.contains("terminate_thread(*id)"));
     assert!(shell.contains("run_sched_sample_command(ctx, 8)"));
     let hermes = std::fs::read_to_string(
         repository.join("src/user_level/services/hermes_shell_logic_shared.rs"),

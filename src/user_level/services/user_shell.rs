@@ -13266,15 +13266,28 @@ fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
     run_smp_test(ctx, cores, round);
 }
 
+fn wait_guest_progress(deadline_ns: u64, done: impl Fn() -> bool) {
+    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1);
+    while !done() && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline_ns {
+        for cpu in 0..online {
+            crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
+        }
+        let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
+        crate::kernel_objects::scheduler::schedule();
+        crate::kernel_lowlevel::cpu::restore_interrupts(irq);
+    }
+}
+
 fn run_smp_test(ctx: &mut ShellContext, cores: u32, round: u32) {
     use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-    use crate::kernel_lowlevel::thread::MAX_THREADS;
+    use crate::kernel_lowlevel::thread::{MAX_THREADS, ThreadId};
 
     static SMP_OWNERS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
     static SMP_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
     static SMP_DONE: AtomicU64 = AtomicU64::new(0);
     static SMP_ROUND: AtomicU32 = AtomicU32::new(0);
 
+    crate::kernel_objects::scheduler::scheduler().terminate_threads_named("smp");
     for owner in SMP_OWNERS.iter() {
         owner.store(0, Ordering::Relaxed);
     }
@@ -13303,8 +13316,7 @@ fn run_smp_test(ctx: &mut ShellContext, cores: u32, round: u32) {
             crate::kernel_objects::scheduler::yield_now();
         }
         SMP_DONE.fetch_add(1, Ordering::Release);
-        let id = crate::kernel_objects::scheduler::scheduler().current();
-        let _ = crate::kernel_objects::scheduler::scheduler().block_thread(id);
+        crate::kernel_objects::scheduler::scheduler().finish_current_without_stack_free();
         crate::kernel_objects::scheduler::schedule();
         loop {
             crate::kernel_lowlevel::cpu::wait_for_interrupt();
@@ -13319,20 +13331,20 @@ fn run_smp_test(ctx: &mut ShellContext, cores: u32, round: u32) {
     };
     let wanted = (cores as usize).saturating_mul(2);
     let mut created = 0usize;
-    for _ in 0..wanted {
-        if crate::kernel_objects::scheduler::scheduler()
+    let mut ids = [ThreadId::INVALID; 16];
+    for slot in ids.iter_mut().take(wanted) {
+        if let Some(id) = crate::kernel_objects::scheduler::scheduler()
             .create_thread(smp_worker, "smp")
-            .is_some()
         {
+            *slot = id;
             created = created.saturating_add(1);
         }
     }
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
-        .saturating_add(30_000_000_000);
-    while SMP_DONE.load(Ordering::Acquire) < created as u64
-        && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
-    {
-        crate::kernel_objects::scheduler::yield_now();
+        .saturating_add(5_000_000_000);
+    wait_guest_progress(deadline, || SMP_DONE.load(Ordering::Acquire) >= created as u64);
+    for id in ids.iter().take(created) {
+        let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(*id);
     }
     let violations = SMP_VIOLATIONS.load(Ordering::Acquire);
     let done = SMP_DONE.load(Ordering::Acquire);
@@ -13634,16 +13646,9 @@ fn run_sched_sample_command(ctx: &mut ShellContext, workers: usize) {
     ctx.serial.write_str("\n");
     ctx.serial
         .write_str("run `sched perfetto` to export /shared/trace.pftrace\n");
-    for cpu in 0..core::cmp::max(result.online_cpus, 1) {
-        crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu as u32);
-    }
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
         .saturating_add(30_000_000_000);
-    while scheduler::scheduler().sample_workers_live()
-        && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
-    {
-        scheduler::yield_now();
-    }
+    wait_guest_progress(deadline, || !scheduler::scheduler().sample_workers_live());
     let live = scheduler::scheduler().sample_workers_live();
     ctx.serial.write_str("sched sample workers=");
     print_usize(&mut ctx.serial, result.created);

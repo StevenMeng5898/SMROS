@@ -1195,6 +1195,17 @@ impl Scheduler {
         self.terminate_thread_locked(id)
     }
 
+    pub fn terminate_threads_named(&mut self, name: &'static str) {
+        let _guard = SCHED_LOCK.lock_global();
+        for index in 1..MAX_THREADS {
+            if self.threads[index].name == name
+                && self.threads[index].state != ThreadState::Empty
+            {
+                let _ = self.terminate_thread_locked(ThreadId(index));
+            }
+        }
+    }
+
     fn terminate_thread_locked(&mut self, id: ThreadId) -> bool {
         if id.0 == ThreadId::IDLE.0 || id.0 >= MAX_THREADS {
             return false;
