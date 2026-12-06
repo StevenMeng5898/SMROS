@@ -14,9 +14,9 @@ static KOIDS: AtomicU64 = AtomicU64::new(KOID_FIRST);
 
 /// Next never-reused object id. Panics when the injective range is exhausted.
 pub fn alloc_koid() -> u64 {
-    // One compare-exchange per id: a value is handed out only by the CPU
-    // whose exchange moved `next` past it, so ids stay unique and monotonic.
-    match KOIDS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |next| {
+    // One compare-exchange per id (`try_update` / AcqRel): a value is handed
+    // out only by the CPU whose exchange moved `next` past it.
+    match KOIDS.try_update(Ordering::AcqRel, Ordering::Acquire, |next| {
         smros_cap_koid_step_body!(next).map(|koid| koid + 1)
     }) {
         Ok(koid) => koid,

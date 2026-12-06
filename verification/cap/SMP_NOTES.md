@@ -17,4 +17,4 @@ Transfer locks two process tables in ascending pid order. Do not acquire
 
 | Global | Module | Protects | Assumption |
 |---|---|---|---|
-| `KOIDS` | `src/kernel_objects/cap.rs` | monotonic `next` koid | `AtomicU64`; `alloc_koid` advances it with one `fetch_update` (AcqRel) and takes no lock, so it cannot spin against a preempted holder or an IRQ on the same CPU. Koids are never reused. Exhaustion panics. |
+| `KOIDS` | `src/kernel_objects/cap.rs` | monotonic `next` koid | `AtomicU64`; `alloc_koid` advances it with one `try_update` (AcqRel) and takes no lock, so it cannot spin against a preempted holder or an IRQ on the same CPU. Koids are never reused. Exhaustion panics. |
