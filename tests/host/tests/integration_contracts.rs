@@ -13092,3 +13092,59 @@ fn hermes_posixtest_timeout_retires_a_blocked_root() {
     assert!(main.contains("note_hardware_tick_elapsed(elapsed)"));
     assert!(main.contains("scheduler().on_timer_tick()"));
 }
+
+#[test]
+fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |p: &str| std::fs::read_to_string(repository.join(p)).expect(p);
+    let shared = read("src/syscall/lock_order_logic_shared.rs");
+    assert!(
+        shared.contains("pub const LOCK_RANK_KOBJ: u8 = 1 << 0;"),
+        "N-6 F1: kobj must be the outermost rank (el0_resolve_handle runs under it)"
+    );
+    let lock_order = read("src/syscall/lock_order.rs");
+    let check = braced_body(
+        &lock_order[lock_order
+            .find("pub fn assert_not_held(")
+            .expect("assert_not_held")..],
+    );
+    assert!(check.contains("if LOCK_ORDER_PANIC") && check.contains("panic!("));
+    let scheduler = read("src/kernel_objects/scheduler.rs");
+    for (sig, point) in [
+        ("pub fn block_thread(&mut self, id: ThreadId)", "\"block\""),
+        ("fn wake_step(&mut self, id: ThreadId, post_token: bool)", "\"wake\""),
+        ("pub fn schedule() {", "\"schedule\""),
+    ] {
+        let body = braced_body(&scheduler[scheduler.find(sig).expect(sig)..]);
+        assert!(
+            body.contains("assert_not_held(") && body.contains("LOCK_RANK_KOBJ") && body.contains(point),
+            "N-6 F2: {sig} must reject a held kobj guard"
+        );
+    }
+    let syscall = read("src/syscall/syscall.rs");
+    assert!(
+        !syscall.contains("if let Some(waiter) = compat::table().take_queued_waiter("),
+        "N-6 F2: pipe write must drop the kobj guard before waking the reader"
+    );
+    let pipe_read = braced_body(
+        &syscall[syscall
+            .find("fn linux_fd_read_bytes(")
+            .expect("linux_fd_read_bytes")..],
+    );
+    assert!(pipe_read.contains("block_thread") || pipe_read.contains("schedule"));
+    assert!(
+        !pipe_read.contains("match compat::table()") && !pipe_read.contains("if let Some(_) = compat::table()"),
+        "N-6 F2: pipe read must drop the kobj guard before park/block/schedule"
+    );
+    let compat = read("src/kernel_objects/compat.rs");
+    let close = braced_body(
+        &compat[compat.find("pub fn close_handle(").expect("close_handle")..],
+    );
+    let take = close.find("close_and_take_waiters(").expect("take waiters");
+    let wake = close.find("wake_compat_waiter(").expect("wake after");
+    assert!(take < wake, "N-6 F2: compat close wakes after the guard drops");
+    assert!(
+        !compat.contains("pub fn close(&mut self"),
+        "N-6 F2: no table method may wake waiters from &mut self"
+    );
+}

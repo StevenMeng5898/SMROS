@@ -238,13 +238,8 @@ impl CompatObjectTable {
         Some(mask)
     }
 
-    pub fn close(&mut self, handle: HandleValue) -> bool {
-        let (closed, waiters, peer_waiters) = self.close_and_take_waiters(handle);
-        for thread in waiters.into_iter().chain(peer_waiters) {
-            wake_compat_waiter(thread);
-        }
-        closed
-    }
+    // N-6 F2: no `close` that wakes from `&mut self` (the kobj guard is held
+    // there). Callers use `close_handle`, which wakes after the guard drops.
 
     pub fn close_and_take_waiters(
         &mut self,
@@ -562,7 +557,12 @@ pub fn handle_known(handle: HandleValue) -> bool {
 }
 
 pub fn close_handle(handle: HandleValue) -> bool {
-    table().close(handle)
+    // N-6 F2: take the waiters under the kobj guard, wake them after it drops.
+    let (closed, waiters, peer_waiters) = table().close_and_take_waiters(handle);
+    for thread in waiters.into_iter().chain(peer_waiters) {
+        wake_compat_waiter(thread);
+    }
+    closed
 }
 
 fn wake_compat_waiter(thread: usize) {

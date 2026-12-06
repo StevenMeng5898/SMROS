@@ -7756,7 +7756,9 @@ pub(crate) fn linux_fd_write_bytes(fd: usize, buf: &[u8]) -> SysResult {
                 .write_bytes(HandleValue(handle), buf)
                 .map_err(|_| SysError::EIO)?;
             if record.object_type == ObjectType::LinuxPipe {
-                if let Some(waiter) = compat::table().take_queued_waiter(HandleValue(handle)) {
+                // N-6 F2: bind first so the kobj guard drops before the wake.
+                let queued = compat::table().take_queued_waiter(HandleValue(handle));
+                if let Some(waiter) = queued {
                     let _ = scheduler::scheduler()
                         .wake_or_post_token(crate::kernel_lowlevel::thread::ThreadId(waiter));
                 }
@@ -7789,7 +7791,10 @@ pub(crate) fn linux_fd_read_bytes(fd: usize, out: &mut [u8]) -> SysResult {
     }
 
     loop {
-        match compat::table().read_bytes(HandleValue(handle), out) {
+        // N-6 F2: bind first; a `match` scrutinee guard would live across
+        // park, block_thread and schedule below.
+        let read_result = compat::table().read_bytes(HandleValue(handle), out);
+        match read_result {
             Ok(read) => return Ok(read),
             Err(ZxError::ErrShouldWait) if record.object_type == ObjectType::LinuxPipe => {
                 if record.status_flags & LINUX_O_NONBLOCK != 0

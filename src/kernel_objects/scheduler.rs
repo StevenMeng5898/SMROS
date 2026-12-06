@@ -1097,6 +1097,10 @@ impl Scheduler {
     /// `wake_pending` token means the sender already posted S3, so this returns
     /// `Raced` and does not sleep.
     pub fn block_thread(&mut self, id: ThreadId) -> BlockThreadResult {
+        crate::syscall::lock_order::assert_not_held(
+            crate::syscall::lock_order::LOCK_RANK_KOBJ,
+            "block",
+        );
         let cpu = self
             .threads
             .get(id.0)
@@ -1149,6 +1153,10 @@ impl Scheduler {
     }
 
     fn wake_step(&mut self, id: ThreadId, post_token: bool) -> SchedWake {
+        crate::syscall::lock_order::assert_not_held(
+            crate::syscall::lock_order::LOCK_RANK_KOBJ,
+            "wake",
+        );
         let cpu = self
             .threads
             .get(id.0)
@@ -2536,6 +2544,10 @@ extern "C" fn idle_thread_entry() -> ! {
 
 /// Perform a context switch to the next thread
 pub fn schedule() {
+    crate::syscall::lock_order::assert_not_held(
+        crate::syscall::lock_order::LOCK_RANK_KOBJ,
+        "schedule",
+    );
     schedule_on_cpu(current_logical_cpu());
 }
 

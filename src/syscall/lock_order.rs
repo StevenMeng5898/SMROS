@@ -1,5 +1,6 @@
 //! Runtime lock-order tracker. Panic on inverted ranks
 //! (`kobj → task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
+//! `assert_not_held` rejects a rank held across wake / block / schedule.
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -32,6 +33,19 @@ pub fn note_acquire(rank: u8) {
         }
     }
     HELD[cpu].store(next_held, Ordering::Relaxed);
+}
+
+/// N-6 hotfix (F2): `rank` must not be held on this CPU at a wake, block or
+/// context-switch point. Same panic policy as an inverted acquire.
+pub fn assert_not_held(rank: u8, point: &str) {
+    let cpu = cpu_index();
+    let held = HELD[cpu].load(Ordering::Relaxed);
+    if held & rank != 0 {
+        VIOLATIONS.fetch_add(1, Ordering::Relaxed);
+        if LOCK_ORDER_PANIC {
+            panic!("lock held across {point} held={held:#x} rank={rank:#x} cpu={cpu}");
+        }
+    }
 }
 
 pub fn note_release(rank: u8) {
