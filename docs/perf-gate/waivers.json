@@ -1,0 +1,4 @@
+{
+  "_doc": "Written waivers for budget overruns. Each entry: metric (exact gate metric id), reason, owner, approved_by (a human; an agent's say-so is not approval), expires (YYYY-MM-DD). Expired or incomplete entries are ignored. A waiver never changes a proof classification.",
+  "waivers": []
+}

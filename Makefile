@@ -78,7 +78,7 @@ GUEST_CFLAGS ?= -O2 -Wall -Wextra -fPIE
 GUEST_LDFLAGS ?= -pie -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now
 GUEST_CASE_SRCS := tests/guest/f1_seccomp.c tests/guest/f2_landlock.c tests/guest/f3_pkey.c tests/guest/f4_iouring.c tests/guest/f5_ptrace.c tests/guest/g1_stopcont.c tests/guest/g1b_stop.c
 
-.PHONY: all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
+.PHONY: perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
 
 all: build
 
@@ -490,6 +490,43 @@ futex-stress:
 verify: test skt verus cbmc-futex signal-wake-model
 
 # Show help
+
+# ---------------------------------------------------------------------------
+# perf-gate: performance + memory gate, parallel to `make verus` (docs/PERF_GATE.md).
+# It never changes proof classification; it only compares measurements.
+# Two profiles: smp1 (icount path length, hard timing rules) and smp4 (the
+# skt configuration; icount timing advisory because vCPUs share the clock).
+PERF_BASELINE ?= $(shell cat docs/perf-gate/baseline/CURRENT 2>/dev/null)
+PERF_OUT ?= verification/logs/perf-gate/$(shell git rev-parse --short=7 HEAD)
+PERF_PROFILES ?= smp1 smp4
+
+perf-gate-bench:
+	@benchmarks/perfgate_smros/build.sh
+
+perf-gate-collect:
+	@for p in $(PERF_PROFILES); do \
+		PERF_SMP=$${p#smp} scripts/perf-gate/run.sh '$(PERF_OUT)'/$$p || exit $$?; \
+	done
+
+perf-gate: perf-gate-collect
+	@test -n '$(PERF_BASELINE)' || { echo "perf-gate: no baseline (docs/perf-gate/baseline/CURRENT); run make perf-gate-baseline on master first" >&2; exit 2; }
+	@rc=0; for p in $(PERF_PROFILES); do \
+		python3 scripts/perf-gate/gate.py --profile $$p --baseline 'docs/perf-gate/baseline/$(PERF_BASELINE)'/$$p \
+			--candidate '$(PERF_OUT)'/$$p --out '$(PERF_OUT)'/gate-$$p || rc=1; \
+	done; exit $$rc
+
+# Absolute limits only (stack budget, zero errors, capacity registry) on collected results.
+perf-gate-self-test:
+	@rc=0; for p in $(PERF_PROFILES); do \
+		python3 scripts/perf-gate/gate.py --profile $$p --candidate '$(PERF_OUT)'/$$p --out '$(PERF_OUT)'/gate-self-$$p || rc=1; \
+	done; exit $$rc
+
+perf-gate-baseline: perf-gate-collect
+	@sha=$$(git rev-parse --short=7 HEAD); for p in $(PERF_PROFILES); do \
+		mkdir -p docs/perf-gate/baseline/$$sha/$$p; \
+		cp '$(PERF_OUT)'/$$p/static.json '$(PERF_OUT)'/$$p/guest-icount.json '$(PERF_OUT)'/$$p/guest-mttcg.json '$(PERF_OUT)'/$$p/meta.json docs/perf-gate/baseline/$$sha/$$p/; \
+	done; echo $$sha > docs/perf-gate/baseline/CURRENT; echo "perf-gate baseline -> docs/perf-gate/baseline/$$sha"
+
 help:
 	@echo "SMROS multi-architecture Kernel Makefile"
 	@echo ""
@@ -539,6 +576,8 @@ help:
 	@echo "  verus-mutation - Require a failing Verus mutation for each 已证明 function"
 	@echo "  verus     - Run all Verus harnesses, the coverage audit, and the mutation gate"
 	@echo "  signal-wake-model - CBMC+herd7 gate for SignalWait/SignalSuspend wakeup"
+	@echo "  perf-gate - Perf + memory gate vs docs/perf-gate/baseline/CURRENT (docs/PERF_GATE.md)"
+	@echo "  perf-gate-baseline - Collect and record a perf-gate baseline for HEAD"
 	@echo "  help      - Show this help message"
 	@echo ""
 	@echo "Usage:"

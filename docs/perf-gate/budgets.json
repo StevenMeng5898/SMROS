@@ -1,0 +1,37 @@
+{
+  "_doc": "perf-gate budgets. Percentages are candidate vs baseline. 'hard' failures need a waiver in waivers.json; 'warn' items are reported only. See docs/PERF_GATE.md.",
+  "dynamic_icount": {
+    "median_regression_pct": 5.0,
+    "p99_regression_pct": 10.0,
+    "max_regression_pct": 10.0,
+    "max_is_hard": false,
+    "abs_noise_floor_ns": 2.0,
+    "require_zero_errors": true
+  },
+  "dynamic_mttcg": {
+    "advisory_only": true,
+    "median_regression_pct": 5.0,
+    "p99_regression_pct": 10.0
+  },
+  "static": {
+    "text_growth_pct": 3.0,
+    "rodata_excl_blob_growth_pct": 3.0,
+    "data_bss_growth_explain_bytes": 4096,
+    "hot_fn_insn_growth_warn_pct": 10.0,
+    "hot_fn_new_direct_calls_warn": 1
+  },
+  "stack": {
+    "worst_case_max_fraction_of_kernel_stack": 0.5,
+    "worst_case_growth_warn_pct": 10.0,
+    "hot_frame_growth_warn_bytes": 64
+  },
+  "memory": {
+    "heap_peak_growth_pct": 10.0,
+    "heap_after_load_growth_pct": 10.0,
+    "pages_used_growth_pct": 5.0
+  },
+  "capacity": {
+    "source_globs": ["src/**/*.rs"],
+    "const_regex": "^\\s*(?:pub(?:\\([a-z]+\\))?\\s+)?const\\s+([A-Z][A-Z0-9_]*(?:MAX|LIMIT|SLOTS|CAPACITY|ENTRIES|QUEUE|DEPTH|WORDS)[A-Z0-9_]*|MAX_[A-Z0-9_]+)\\s*:\\s*usize\\s*=\\s*([^;]+);"
+  }
+}

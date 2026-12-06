@@ -1,0 +1,23 @@
+{
+  "_doc": "Every fixed capacity that the perf gate tracks. A new or changed capacity constant without an entry here (overflow behaviour + sizing argument) fails the gate. Values are checked against the source.",
+  "entries": {
+    "MAX_CHANNEL_QUEUE_MESSAGES": {
+      "file": "src/kernel_objects/channel.rs",
+      "value": "32",
+      "overflow": "channel_write returns ZX_ERR_SHOULD_WAIT; no message or handle is moved (B-2 check_write runs before handle transfer on the proof branch).",
+      "sizing": "Per endpoint queue. Master: VecDeque grows lazily up to 32 x size_of::<ChannelMessage>() (56 B). Proof branch ChannelMsgRing: 32 slots allocated eagerly at channel create. Worst case is the same; the empty-channel cost is not. Needs separate acceptance (see PERF_GATE.md finding M-1).",
+      "owner": "TBD",
+      "reviewed": false
+    },
+    "MAX_CHANNEL_OBJECTS": {
+      "file": "src/kernel_objects/channel.rs",
+      "value": "256",
+      "overflow": "channel_create fails (no slot).",
+      "sizing": "Upper bound on live channels; with eager rings the worst-case queue-slot heap is 256 x 2 x 32 x 56 B = 917,504 B.",
+      "owner": "TBD",
+      "reviewed": false
+    },
+    "MAX_CHANNEL_MSG_SIZE": {"file": "src/kernel_objects/channel.rs", "value": "65536", "overflow": "ZX_ERR_INVALID_ARGS (Zircon-compatible).", "sizing": "Zircon ABI limit.", "owner": "TBD", "reviewed": false},
+    "MAX_CHANNEL_MSG_HANDLES": {"file": "src/kernel_objects/channel.rs", "value": "64", "overflow": "ZX_ERR_INVALID_ARGS (Zircon-compatible).", "sizing": "Zircon ABI limit.", "owner": "TBD", "reviewed": false}
+  }
+}
