@@ -71,14 +71,66 @@ impl Vmo {
         Some(pfns)
     }
 
+    fn physical_range_allowed(paddr: u64, size: usize) -> bool {
+        let Some(last) = (size as u64)
+            .checked_sub(1)
+            .and_then(|offset| paddr.checked_add(offset))
+        else {
+            return false;
+        };
+        if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
+            let ram_start = ram.base as u64;
+            let ram_end = ram_start.saturating_add(ram.size as u64);
+            if paddr < ram_end && ram_start <= last {
+                return false;
+            }
+        }
+        let window = |base: usize, len: usize| {
+            if base == 0 || len == 0 {
+                return false;
+            }
+            let start = base as u64;
+            let end = start.saturating_add(len as u64);
+            paddr >= start && last < end
+        };
+        if window(
+            crate::kernel_lowlevel::drivers::uart_base(),
+            crate::kernel_lowlevel::drivers::uart_size(),
+        ) {
+            return true;
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            if window(
+                crate::kernel_lowlevel::drivers::gicd_base(),
+                crate::kernel_lowlevel::drivers::gicd_size(),
+            ) || window(
+                crate::kernel_lowlevel::drivers::gicr_base(),
+                crate::kernel_lowlevel::drivers::gicr_size(),
+            ) {
+                return true;
+            }
+        }
+        for index in 0..32 {
+            if let Some(reg) = crate::kernel_lowlevel::drivers::virtio_mmio_reg(index) {
+                if window(reg.base, reg.size) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn alloc_physical_pfns(paddr: u64, page_count: usize) -> Option<Vec<Option<u64>>> {
+        let size = Self::checked_byte_size(page_count)?;
+        if !Self::physical_range_allowed(paddr, size) {
+            return None;
+        }
         let mut pfns = Vec::new();
         pfns.try_reserve(page_count).ok()?;
-
         for i in 0..page_count {
             pfns.push(Some((paddr >> 12) + i as u64));
         }
-
         Some(pfns)
     }
 
@@ -169,24 +221,21 @@ impl Vmo {
         Some(vmo)
     }
 
-    /// Create a physical VMO (backed by specific physical memory)
+    /// Create a physical VMO (backed by specific physical memory).
+    /// Contents live in the named MMIO/device pages; there is no software
+    /// shadow copy.
     pub fn new_physical(paddr: u64, size: usize) -> Option<Self> {
         let page_count = pages(size);
         let rounded_size = Self::checked_byte_size(page_count)?;
         let pfns = Self::alloc_physical_pfns(paddr, page_count)?;
-        let data = match Self::try_zeroed_bytes(rounded_size) {
-            Some(data) => data,
-            None => return None,
-        };
-
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
             vmo_type: VmoType::Physical,
             size: rounded_size,
             page_count,
             pfns: Some(pfns),
-            data,
-            cache_policy: CachePolicy::Cached,
+            data: Vec::new(),
+            cache_policy: CachePolicy::Uncached,
             ref_count: AtomicU32::new(1),
             resizable: false,
         })

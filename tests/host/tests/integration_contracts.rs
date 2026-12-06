@@ -7601,7 +7601,7 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(shell.contains("test_all_overall_pass"));
     assert!(shell.contains("Hermes resume kept opening phases"));
     assert!(policy.contains("HERMES_POSIXTEST_ALL_EXPECTED: usize = 1600"));
-    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 92"));
+    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 93"));
     let sectest = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/user_level/services/security_case.rs"
@@ -7612,8 +7612,8 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
         sectest.contains("a0: 0x0C40_0000"),
         "oversize VMO probe must exceed ZX_VMO_MAX_SIZE (192 MiB)"
     );
-    assert!(testing.contains("sectest=92/0/0/0"));
-    assert!(testing.contains("SECTEST SUMMARY pass=92 fail=0 xfail=0 xpass=0"));
+    assert!(testing.contains("sectest=93/0/0/0"));
+    assert!(testing.contains("SECTEST SUMMARY pass=93 fail=0 xfail=0 xpass=0"));
     assert!(policy.contains("\"skip\" => false"));
     assert!(
         policy.contains("[\"test\", \"getpid/1-1.c\"] => HermesShellPolicy::Allowed"),
@@ -7860,10 +7860,17 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(physical_fn.contains("Err(ZxError::ErrAccessDenied)"));
     assert!(physical_fn.contains("Err(ZxError::ErrInvalidArgs)"));
     assert!(physical_fn.contains("el0_syscall_active()"));
-    assert!(fuzz.contains("107 => out = [0, 0, PAGE_SIZE, 0, 0, 0, 0, 0]"));
+    assert!(physical_fn.contains("if resource == 0"));
+    assert!(physical_fn.contains("Err(ZxError::ErrBadHandle)"));
+    assert!(fuzz.contains("resource_handle as usize"));
 
     let vmo = std::fs::read_to_string(repository.join("src/kernel_objects/vmo.rs"))
         .expect("read VMO implementation");
+    assert!(vmo.contains("fn physical_range_allowed("));
+    assert!(!braced_body(
+        &vmo[vmo.find("pub fn new_physical(").expect("new_physical")..]
+    )
+    .contains("try_zeroed_bytes"));
     let create = braced_body(
         &syscall[syscall
             .find("pub fn sys_vmo_create(")

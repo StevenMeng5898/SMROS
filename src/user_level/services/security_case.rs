@@ -290,7 +290,7 @@ struct Tally {
 
 /// Probes in `cases()`. `sectest all` also runs heap-fork and elf-memsz.
 pub const LISTED_CASE_COUNT: usize = 90;
-pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 2;
+pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 3;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
 static COVERED_HI: AtomicU64 = AtomicU64::new(0);
@@ -505,8 +505,9 @@ pub fn run(serial: &mut Serial, which: &str) {
         "undef" => run_undef(serial),
         "heap-fork" => run_heap_fork(serial),
         "elf-memsz" => run_elf_memsz(serial),
+        "vmo-physical-guard" => run_vmo_physical(serial),
         "list" => {
-            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | <id>\n");
+            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | <id>\n");
             for case in cases() {
                 serial.write_str(case.id);
                 serial.write_str("\n");
@@ -540,6 +541,13 @@ fn run_listed(serial: &mut Serial, _include_undef: bool) {
     record_kernel_case(serial, &mut tally, "heap-fork", run_heap_fork_case());
     note_case_coverage(LISTED_CASE_COUNT + 1);
     record_kernel_case(serial, &mut tally, "elf-memsz", run_elf_memsz_case());
+    note_case_coverage(LISTED_CASE_COUNT + 2);
+    record_kernel_case(
+        serial,
+        &mut tally,
+        "vmo-physical-guard",
+        run_vmo_physical_case(),
+    );
     serial.write_str("SEC-HEARTBEAT\n");
     print_summary(serial, tally, false);
 }
@@ -568,6 +576,41 @@ fn run_elf_memsz(serial: &mut Serial) {
     record_kernel_case(serial, &mut tally, "elf-memsz", pass);
     serial.write_str("SEC-HEARTBEAT\n");
     print_summary(serial, tally, false);
+}
+
+fn run_vmo_physical(serial: &mut Serial) {
+    let pass = run_vmo_physical_case();
+    let mut tally = Tally::new();
+    record_kernel_case(serial, &mut tally, "vmo-physical-guard", pass);
+    serial.write_str("SEC-HEARTBEAT\n");
+    print_summary(serial, tally, false);
+}
+
+/// Kernel-context regression guard: `sys_vmo_create_physical` is EL0-rejected,
+/// so these probes call it directly. Both must fail when `resource == 0`.
+fn run_vmo_physical_case() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::syscall::syscall::{sys_handle_close, sys_vmo_create_physical};
+        let page = PAGE_SIZE as usize;
+        let mut h1: u32 = 0;
+        if sys_vmo_create_physical(0, 0x0900_0000, page, &mut h1).is_ok() {
+            let _ = sys_handle_close(h1);
+            return false;
+        }
+        if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
+            let mut h2: u32 = 0;
+            if sys_vmo_create_physical(0, ram.base as u64, page, &mut h2).is_ok() {
+                let _ = sys_handle_close(h2);
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
 }
 
 extern "C" fn heap_budget_thread() -> ! {

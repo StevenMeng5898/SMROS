@@ -13189,12 +13189,13 @@ pub fn sys_vmo_create_physical(
         let _ = memory_state().require_process_object(resource, ObjectType::Resource, 0)?;
         return Err(ZxError::ErrAccessDenied);
     }
-    if resource != 0 {
-        match handle_known_type(resource) {
-            Some(ObjectType::Resource) => {}
-            Some(_) => return Err(ZxError::ErrWrongType),
-            None => return Err(ZxError::ErrBadHandle),
-        }
+    if resource == 0 {
+        return Err(ZxError::ErrBadHandle);
+    }
+    match handle_known_type(resource) {
+        Some(ObjectType::Resource) => {}
+        Some(_) => return Err(ZxError::ErrWrongType),
+        None => return Err(ZxError::ErrBadHandle),
     }
     let size = vmo_create_size(size as u64)?;
     let accounted = vmo_account_create(size)?;
