@@ -200,7 +200,7 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(shell.contains("run_smp_test(ctx, 0, 64)"));
     assert!(
         !shell.contains("run_smp_test(ctx, 0, 64);\n    run_sched_sample_command"),
-        "testsc must not run sched sample; SKT/catalog own that command"
+        "testsc must not run sched sample; SKT owns that command"
     );
     assert!(shell.contains("fn run_sched_sample_command("));
     let smp_test = braced_body(
@@ -218,7 +218,7 @@ fn smoke_and_summarizer_require_sigstress() {
         "campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"64\", 4)"
     ));
     assert!(hermes.contains("campaign_case_const(\"sigstress\", \"all\", \"32\", 2)"));
-    assert!(hermes.contains("campaign_case_const(\"sched\", \"sample\", \"8\", 2)"));
+    assert!(!hermes.contains("campaign_case_const(\"sched\", \"sample\", \"8\", 2)"));
     assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 35"));
     assert!(!hermes.contains("\"i3\""));
     let token_round = braced_body(

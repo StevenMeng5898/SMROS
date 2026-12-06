@@ -60,6 +60,7 @@ pub const SCHED_SAMPLE_MAX_WORKERS: usize = MAX_THREADS - 2;
 const SCHED_SAMPLE_WORK_UNITS: u32 = 32;
 const SCHED_SAMPLE_SPIN_UNITS: u32 = 256;
 const SCHED_SAMPLE_TRACE_SNAPSHOT_ROUNDS: usize = 8;
+static SAMPLE_DONE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 const READY_BITMAP_WORDS: usize = (MAX_THREADS + 63) / 64;
 
 /// PR-A3 model lock L (`verification/signal/signal_wake.c` `sched_lock`).
@@ -526,6 +527,7 @@ extern "C" fn sched_sample_worker() -> ! {
     serial.write_str("[sched-sample] worker ");
     print_number(&mut serial, slot as u32);
     serial.write_str(" done\n");
+    SAMPLE_DONE.fetch_add(1, core::sync::atomic::Ordering::Release);
     scheduler().finish_current_without_stack_free();
     schedule();
     loop {
@@ -1457,6 +1459,7 @@ impl Scheduler {
     }
 
     pub fn start_sample_workers(&mut self, requested: usize) -> SchedulerSampleResult {
+        SAMPLE_DONE.store(0, core::sync::atomic::Ordering::Release);
         let current_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
         self.reap_deferred_thread_for_cpu(current_cpu);
         self.clear_trace();
@@ -1468,10 +1471,11 @@ impl Scheduler {
         let mut created = 0usize;
 
         for slot in 0..wanted {
-            let cpu = slot % online_cpus;
-            if let Some(id) =
-                self.create_thread_on_cpu(sched_sample_worker, "sched_sample", Some(cpu))
-            {
+            if let Some(id) = self.create_thread_on_cpu(
+                sched_sample_worker,
+                "sched_sample",
+                Some(current_cpu),
+            ) {
                 let weight = 1 + ((slot / online_cpus) as u32 % 4);
                 let priority = sample_priority_from_weight(weight);
                 let cap = DEFAULT_CREDIT.saturating_mul(weight as i32);
@@ -1483,7 +1487,7 @@ impl Scheduler {
                     .saturating_sub(u64::from(priority))
                     .saturating_add(slot as u64);
                 let _ = self.set_thread_deadline(id, deadline, DEFAULT_EDF_PERIOD_TICKS);
-                self.push_trace_entry(cpu, id.0);
+                self.push_trace_entry(current_cpu, id.0);
                 created += 1;
             }
         }
@@ -2627,6 +2631,25 @@ fn yield_should_wfi(cpu_id: usize) -> bool {
     }
     s.next_thread = current.0.saturating_add(1);
     false
+}
+
+pub fn sample_workers_done() -> u64 {
+    SAMPLE_DONE.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Switch away only when another thread is ready on this CPU. Never WFI.
+pub fn poll_runnable() {
+    crate::user_level::services::posix_test::enforce_timeout();
+    if crate::kernel_objects::campaign_watch::exceeded(
+        crate::kernel_lowlevel::timer::get_nanoseconds(),
+    ) {
+        crate::kernel_objects::campaign_watch::expire_and_reset();
+    }
+    let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
+    if !yield_should_wfi(current_logical_cpu()) {
+        schedule();
+    }
+    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
 
 /// Yield the current thread's time slice voluntarily

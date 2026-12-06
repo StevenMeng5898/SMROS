@@ -338,7 +338,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("ddk", "hello", "", 1),
     campaign_case_const("posixtest", "status", "", 1),
     campaign_case_const("hermes", "info", "", 1),
-    campaign_case_const("sched", "sample", "8", 2),
+    campaign_case_const("docker", "images", "", 1),
     campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
     campaign_case_const("testsc", "", "", 0),
     campaign_case_const("hermes", "test", "", 1),

@@ -13266,12 +13266,8 @@ fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
 }
 
 fn wait_guest_progress(deadline_ns: u64, done: impl Fn() -> bool) {
-    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1);
     while !done() && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline_ns {
-        for cpu in 0..online {
-            crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
-        }
-        crate::kernel_objects::scheduler::yield_now();
+        crate::kernel_objects::scheduler::poll_runnable();
     }
 }
 
@@ -13646,13 +13642,15 @@ fn run_sched_sample_command(ctx: &mut ShellContext, workers: usize) {
         .write_str("run `sched perfetto` to export /shared/trace.pftrace\n");
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
         .saturating_add(5_000_000_000);
-    wait_guest_progress(deadline, || !scheduler::scheduler().sample_workers_live());
+    wait_guest_progress(deadline, || {
+        scheduler::sample_workers_done() >= result.created as u64
+    });
+    let done = scheduler::sample_workers_done();
     scheduler::scheduler().terminate_threads_named("sched_sample");
-    let live = scheduler::scheduler().sample_workers_live();
     ctx.serial.write_str("sched sample workers=");
     print_usize(&mut ctx.serial, result.created);
     ctx.serial.write_str(" result=");
-    ctx.serial.write_str(if live || result.created == 0 {
+    ctx.serial.write_str(if result.created == 0 || done < result.created as u64 {
         "FAIL"
     } else {
         "PASS"
