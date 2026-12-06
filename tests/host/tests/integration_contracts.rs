@@ -7852,25 +7852,28 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(!fuzz.contains("22 | 441 => out = [fd, ptr, state.small_count(), 0, 0, 0]"));
 
     let physical = syscall
-        .find("pub fn sys_vmo_create_physical(")
-        .expect("physical vmo");
+        .find("fn physical_vmo_range_allowed(")
+        .expect("physical vmo range guard");
     let physical_end = syscall[physical..]
         .find("pub fn sys_vmo_create_contiguous(")
         .map(|offset| physical + offset)
         .expect("next vmo function");
     let physical_fn = &syscall[physical..physical_end];
+    assert!(physical_fn.contains("pub fn sys_vmo_create_physical("));
     assert!(physical_fn.contains("Vmo::new_physical(paddr, size)"));
     assert!(physical_fn.contains("Err(ZxError::ErrAccessDenied)"));
     assert!(physical_fn.contains("Err(ZxError::ErrInvalidArgs)"));
     assert!(physical_fn.contains("el0_syscall_active()"));
-    assert!(physical_fn.contains("if resource == 0"));
+    assert!(physical_fn.contains("physical_vmo_range_allowed(paddr, size)"));
+    assert!(!physical_fn.contains("if resource != 0"));
+    assert!(physical_fn.contains("handle_known_type(resource)"));
     assert!(physical_fn.contains("Err(ZxError::ErrBadHandle)"));
     assert!(fuzz.contains("resource_handle as usize"));
 
     let vmo = std::fs::read_to_string(repository.join("src/kernel_objects/vmo.rs"))
         .expect("read VMO implementation");
     assert!(vmo.contains("fn physical_range_allowed("));
-    assert!(!braced_body(
+    assert!(braced_body(
         &vmo[vmo.find("pub fn new_physical(").expect("new_physical")..]
     )
     .contains("try_zeroed_bytes"));

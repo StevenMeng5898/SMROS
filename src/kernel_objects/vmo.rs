@@ -222,19 +222,24 @@ impl Vmo {
     }
 
     /// Create a physical VMO (backed by specific physical memory).
-    /// Contents live in the named MMIO/device pages; there is no software
-    /// shadow copy.
+    /// Contents live in the named MMIO/device pages. The zeroed heap buffer is
+    /// only a bounded shadow for read/write paths that never reach the device
+    /// (SMROS-SEC A2). It is capped by ZX_VMO_MAX_SIZE and allocated fallibly.
     pub fn new_physical(paddr: u64, size: usize) -> Option<Self> {
         let page_count = pages(size);
         let rounded_size = Self::checked_byte_size(page_count)?;
         let pfns = Self::alloc_physical_pfns(paddr, page_count)?;
+        let data = match Self::try_zeroed_bytes(rounded_size) {
+            Some(data) => data,
+            None => return None,
+        };
         Some(Self {
             handle: HandleValue(INVALID_HANDLE),
             vmo_type: VmoType::Physical,
             size: rounded_size,
             page_count,
             pfns: Some(pfns),
-            data: Vec::new(),
+            data,
             cache_policy: CachePolicy::Uncached,
             ref_count: AtomicU32::new(1),
             resizable: false,

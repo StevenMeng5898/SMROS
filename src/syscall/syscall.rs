@@ -13482,6 +13482,25 @@ pub fn sys_vmo_create_child(
 ///
 /// Kernel/fuzz dispatch may name a page-aligned physical range. EL0 still
 /// needs a live resource handle; an unprivileged caller is denied.
+/// Reject physical-VMO source ranges that overflow or overlap kernel-managed
+/// RAM. Physical VMOs are only meant to map device MMIO, which lives outside
+/// the DRAM window the platform reports; mapping RAM would let the VMO alias
+/// kernel or other-guest memory. See sys_vmo_create_physical (SMROS-SEC A2).
+fn physical_vmo_range_allowed(paddr: u64, size: usize) -> ZxResult {
+    let start = paddr as usize;
+    let end = start.checked_add(size).ok_or(ZxError::ErrOutOfRange)?;
+    if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
+        let ram_end = ram
+            .base
+            .checked_add(ram.size)
+            .ok_or(ZxError::ErrOutOfRange)?;
+        if start < ram_end && ram.base < end {
+            return Err(ZxError::ErrAccessDenied);
+        }
+    }
+    Ok(())
+}
+
 pub fn sys_vmo_create_physical(
     resource: u32,
     paddr: u64,
@@ -13495,15 +13514,16 @@ pub fn sys_vmo_create_physical(
         let _ = memory_state().require_process_object(resource, ObjectType::Resource, 0)?;
         return Err(ZxError::ErrAccessDenied);
     }
-    if resource == 0 {
-        return Err(ZxError::ErrBadHandle);
-    }
+    // SMROS-SEC (A2): a physical VMO aliases real physical memory, so it must
+    // be authorized by a VALID Resource handle. resource == 0
+    // (ZX_HANDLE_INVALID) must not skip the check.
     match handle_known_type(resource) {
         Some(ObjectType::Resource) => {}
         Some(_) => return Err(ZxError::ErrWrongType),
         None => return Err(ZxError::ErrBadHandle),
     }
     let size = vmo_create_size(size as u64)?;
+    physical_vmo_range_allowed(paddr, size)?;
     let accounted = vmo_account_create(size)?;
     let vmo = match Vmo::new_physical(paddr, size) {
         Some(vmo) => vmo,
