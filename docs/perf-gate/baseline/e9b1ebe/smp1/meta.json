@@ -1,0 +1,13 @@
+{
+ "commit": "e9b1ebeed0bb1f032fdc445a8d0ac991c63541f6",
+ "short": "e9b1ebe",
+ "commit_time": "2026-12-06 17:27:47 +0900",
+ "subject": "perf-gate: collection scripts, gate, budgets and design doc",
+ "dirty_kernel_files": 0,
+ "collected_at": "2026-12-06T17:28:37+09:00",
+ "rustc": "rustc 1.96.0-nightly (23903d01c 2026-03-26)",
+ "qemu": "QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)",
+ "smp": 1,
+ "cpu": "cortex-a710",
+ "machine": "virt,gic-version=4,virtualization=on"
+}
