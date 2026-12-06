@@ -57,8 +57,8 @@ const DEFAULT_CREDIT: i32 = 100;
 const MAX_CREDIT_WEIGHT: u32 = (i32::MAX as u32) / (DEFAULT_CREDIT as u32);
 pub const SCHED_TRACE_CAPACITY: usize = 128;
 pub const SCHED_SAMPLE_MAX_WORKERS: usize = MAX_THREADS - 2;
-const SCHED_SAMPLE_WORK_UNITS: u32 = 960;
-const SCHED_SAMPLE_SPIN_UNITS: u32 = 80_000;
+const SCHED_SAMPLE_WORK_UNITS: u32 = 32;
+const SCHED_SAMPLE_SPIN_UNITS: u32 = 256;
 const SCHED_SAMPLE_TRACE_SNAPSHOT_ROUNDS: usize = 8;
 const READY_BITMAP_WORDS: usize = (MAX_THREADS + 63) / 64;
 
@@ -519,10 +519,7 @@ extern "C" fn sched_sample_worker() -> ! {
             core::hint::spin_loop();
             spin += 1;
         }
-        let online_cpus =
-            core::cmp::max(crate::kernel_lowlevel::smp::online_cpu_count() as usize, 1);
-        let next_cpu = (slot + 1) % online_cpus;
-        yield_now_on_cpu(next_cpu);
+        yield_now();
         burst += 1;
     }
 

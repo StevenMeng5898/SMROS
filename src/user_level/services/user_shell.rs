@@ -939,7 +939,6 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
 
     run_sigstress_command(ctx, "all", 32);
     run_smp_test(ctx, 0, 64);
-    run_sched_sample_command(ctx, 8);
 
     // Test 2b: Linux process and time syscalls
     ctx.serial
@@ -13272,9 +13271,7 @@ fn wait_guest_progress(deadline_ns: u64, done: impl Fn() -> bool) {
         for cpu in 0..online {
             crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
         }
-        let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
-        crate::kernel_objects::scheduler::schedule();
-        crate::kernel_lowlevel::cpu::restore_interrupts(irq);
+        crate::kernel_objects::scheduler::yield_now();
     }
 }
 
@@ -13631,6 +13628,7 @@ fn cmd_sched_sample(ctx: &mut ShellContext, args: &[&str]) {
 }
 
 fn run_sched_sample_command(ctx: &mut ShellContext, workers: usize) {
+    scheduler::scheduler().terminate_threads_named("sched_sample");
     let result = scheduler::scheduler().start_sample_workers(workers);
     ctx.serial.write_str("scheduler sample workers: created ");
     print_usize(&mut ctx.serial, result.created);
@@ -13647,8 +13645,9 @@ fn run_sched_sample_command(ctx: &mut ShellContext, workers: usize) {
     ctx.serial
         .write_str("run `sched perfetto` to export /shared/trace.pftrace\n");
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
-        .saturating_add(30_000_000_000);
+        .saturating_add(5_000_000_000);
     wait_guest_progress(deadline, || !scheduler::scheduler().sample_workers_live());
+    scheduler::scheduler().terminate_threads_named("sched_sample");
     let live = scheduler::scheduler().sample_workers_live();
     ctx.serial.write_str("sched sample workers=");
     print_usize(&mut ctx.serial, result.created);

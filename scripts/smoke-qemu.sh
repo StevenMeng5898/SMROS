@@ -50,6 +50,7 @@ SMROS_ST_PROMPT="${SMROS_ST_PROMPT:-smros:/>}"
 DEFAULT_SMROS_ST_REQUIRED_PATTERNS="SMROS-A Distributed AI-Native Operating System|[OK] Kernel initialized successfully!|[OK] Serial console initialized|[SYSCALL] Syscall handler initialized|[CHANNEL] Channel subsystem initialized|[INFO] Fast boot complete. Starting shell|[SHELL] Starting shell as scheduled thread...|=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|sigstress case=wake_xcpu|smp cores=|sched sample workers=|$SMROS_ST_PROMPT"
 SMROS_ST_REQUIRED_PATTERNS="${SMROS_ST_REQUIRED_PATTERNS:-$DEFAULT_SMROS_ST_REQUIRED_PATTERNS}"
 SMROS_ST_COMMANDS="${SMROS_ST_COMMANDS:-testsc
+sched sample 8
 fuzzsc seed=1 iterations=1
 hermes random seed=1 iterations=1
 hermes exec kill}"
