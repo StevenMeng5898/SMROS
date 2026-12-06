@@ -1,0 +1,769 @@
+{
+ "label": "1dab4f2",
+ "elf": "verification/logs/perf-gate/1dab4f2/smp1/smros.elf",
+ "sections": {
+  ".text": 978944,
+  ".rodata": 179163136,
+  ".data": 106172416,
+  ".bss": 1492672,
+  ".heap": 268435456,
+  ".stack": 524288
+ },
+ "hs_blob_bytes": 178976732,
+ "rodata_excl_blob": 186404,
+ "code_bytes": 980592,
+ "static_reserved_bytes": {
+  ".data": 106172416,
+  ".bss": 1492672,
+  ".heap": 268435456,
+  ".stack": 524288
+ },
+ "rw_statics": {
+  "smros::user_level::services::posix_test::LAST_FAIL_TEST": 256,
+  "smros::user_level::drivers::linux::REGISTRY": 288,
+  "smros::syscall::syscall::MEMORY_SYSCALL_STATE": 328,
+  "smros::user_level::services::posix_test::RUNNER_STATE": 624,
+  "smros::kernel_objects::futex::FUTEX_TABLE": 768,
+  "smros::kernel_objects::scheduler::SECONDARY_IDLE_TCB": 960,
+  "smros::kernel_objects::right::PROCESS_RIGHT_CONFIG": 976,
+  "smros::syscall::syscall::LINUX_EPOLL_SETS": 1216,
+  "smros::syscall::linux_process_memory::DEFERRED_ADDRESS_SPACES": 2048,
+  "smros::user_level::drivers::net::TX_BUFFER": 2048,
+  "smros::user_level::drivers::linux::NAME_ARENA": 2048,
+  "smros::user_level::drivers::linuxcompat::EDU_MMIO": 4096,
+  "smros::user_level::drivers::linux::linux_pci::SLOTS": 5504,
+  "smros::user_level::drivers::net::RX_QUEUE": 8192,
+  "smros::user_level::drivers::net::TX_QUEUE": 8192,
+  "smros::user_level::services::user_shell::run_smp_test::SMP_OWNERS": 8192,
+  "smros::syscall::uaccess::ENTRY_SPSR": 16384,
+  "smros::user_level::drivers::net::RX_BUFFERS": 16384,
+  "smros::user_level::drivers::linux::DMA_POOL": 16384,
+  "smros::user_level::apps::user_process::USER_PROCESSES": 26496,
+  "smros::kernel_objects::port::PORT_TABLE": 43528,
+  "smros::syscall::linux_syscall_context::FRAME_OWNERS": 49152,
+  "smros::kernel_lowlevel::kernel_budget::BUDGET": 57344,
+  "smros::kernel_lowlevel::memory::ALLOCATOR": 65568,
+  "smros::kernel_objects::fifo::FIFO_TABLE": 66440,
+  "smros::user_level::drivers::block::VIRTIO_QUEUE": 73728,
+  "smros::kernel_lowlevel::memory::PROCESS_MANAGER": 80928,
+  "smros::syscall::linux_mqueue::LINUX_MQUEUE_RUNTIME": 131136,
+  "smros::syscall::linux_record_lock::LINUX_RECORD_LOCK_RUNTIME": 133648,
+  "smros::syscall::linux_futex::LINUX_FUTEX_RUNTIME": 147480,
+  "<smros::kernel_objects::scheduler::Scheduler>::init::IDLE_STACK": 262144,
+  "smros::kernel_lowlevel::memory::TABLE_REFERENCES": 1048576,
+  "smros::kernel_objects::scheduler::SCHEDULER": 2063680,
+  "smros::kernel_objects::socket::SOCKET_TABLE": 16795656,
+  "smros::syscall::linux_process::LINUX_PROCESS_RUNTIME": 38125600,
+  "smros::syscall::linux_task::LINUX_TASK_RUNTIME": 48385072
+ },
+ "largest_statics": [
+  {
+   "name": "SMROS_HS_BLOB",
+   "bytes": 178976732,
+   "kind": "R"
+  },
+  {
+   "name": "smros::syscall::linux_task::LINUX_TASK_RUNTIME",
+   "bytes": 48385072,
+   "kind": "d"
+  },
+  {
+   "name": "smros::syscall::linux_process::LINUX_PROCESS_RUNTIME",
+   "bytes": 38125600,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_objects::socket::SOCKET_TABLE",
+   "bytes": 16795656,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_objects::scheduler::SCHEDULER",
+   "bytes": 2063680,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_lowlevel::memory::TABLE_REFERENCES",
+   "bytes": 1048576,
+   "kind": "b"
+  },
+  {
+   "name": "<smros::kernel_objects::scheduler::Scheduler>::init::IDLE_STACK",
+   "bytes": 262144,
+   "kind": "b"
+  },
+  {
+   "name": "smros::syscall::linux_futex::LINUX_FUTEX_RUNTIME",
+   "bytes": 147480,
+   "kind": "d"
+  },
+  {
+   "name": "smros::syscall::linux_record_lock::LINUX_RECORD_LOCK_RUNTIME",
+   "bytes": 133648,
+   "kind": "d"
+  },
+  {
+   "name": "smros::syscall::linux_mqueue::LINUX_MQUEUE_RUNTIME",
+   "bytes": 131136,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_lowlevel::memory::PROCESS_MANAGER",
+   "bytes": 80928,
+   "kind": "d"
+  },
+  {
+   "name": "smros::user_level::drivers::block::VIRTIO_QUEUE",
+   "bytes": 73728,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_objects::fifo::FIFO_TABLE",
+   "bytes": 66440,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_lowlevel::memory::ALLOCATOR",
+   "bytes": 65568,
+   "kind": "d"
+  },
+  {
+   "name": "smros::kernel_lowlevel::kernel_budget::BUDGET",
+   "bytes": 57344,
+   "kind": "b"
+  },
+  {
+   "name": "smros::syscall::linux_syscall_context::FRAME_OWNERS",
+   "bytes": 49152,
+   "kind": "b"
+  },
+  {
+   "name": "smros::kernel_objects::port::PORT_TABLE",
+   "bytes": 43528,
+   "kind": "d"
+  },
+  {
+   "name": "smros::user_level::apps::user_process::USER_PROCESSES",
+   "bytes": 26496,
+   "kind": "d"
+  },
+  {
+   "name": "anon.b1c8c4f233e1436f7590c4ffc5a8cb34.65",
+   "bytes": 17736,
+   "kind": "r"
+  },
+  {
+   "name": "smros::syscall::uaccess::ENTRY_SPSR",
+   "bytes": 16384,
+   "kind": "d"
+  },
+  {
+   "name": "smros::user_level::drivers::net::RX_BUFFERS",
+   "bytes": 16384,
+   "kind": "b"
+  },
+  {
+   "name": "smros::user_level::drivers::linux::DMA_POOL",
+   "bytes": 16384,
+   "kind": "b"
+  }
+ ],
+ "hot_functions": {
+  "syscall_entry": {
+   "symbol": "handle_syscall_simple",
+   "bytes": 508,
+   "insns": 127,
+   "direct_calls": 3,
+   "indirect_calls": 0,
+   "frame_bytes": 208,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "dispatch_zircon": {
+   "symbol": "smros::syscall::syscall::dispatch_zircon_syscall",
+   "bytes": 3716,
+   "insns": 929,
+   "direct_calls": 123,
+   "indirect_calls": 0,
+   "frame_bytes": 96,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "dispatch_linux": {
+   "symbol": "smros::syscall::syscall::dispatch_linux_syscall",
+   "bytes": 6204,
+   "insns": 1551,
+   "direct_calls": 18,
+   "indirect_calls": 0,
+   "frame_bytes": 64,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "el0_resolve_handle": {
+   "symbol": "smros::syscall::syscall::el0_resolve_handle",
+   "bytes": 388,
+   "insns": 97,
+   "direct_calls": 3,
+   "indirect_calls": 0,
+   "frame_bytes": 80,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "channel_create": {
+   "symbol": "smros::kernel_objects::channel::sys_channel_create",
+   "bytes": 268,
+   "insns": 67,
+   "direct_calls": 8,
+   "indirect_calls": 0,
+   "frame_bytes": 80,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "channel_write": {
+   "symbol": "smros::kernel_objects::channel::sys_channel_write",
+   "bytes": 1228,
+   "insns": 307,
+   "direct_calls": 15,
+   "indirect_calls": 0,
+   "frame_bytes": 208,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "channel_read": {
+   "symbol": "smros::kernel_objects::channel::sys_channel_read",
+   "bytes": 400,
+   "insns": 100,
+   "direct_calls": 6,
+   "indirect_calls": 0,
+   "frame_bytes": 0,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "Channel::write": {
+   "symbol": "<smros::kernel_objects::channel::Channel>::write",
+   "bytes": 388,
+   "insns": 97,
+   "direct_calls": 7,
+   "indirect_calls": 0,
+   "frame_bytes": 144,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "futex_wait": {
+   "symbol": "smros::syscall::syscall::sys_futex_wait",
+   "bytes": 208,
+   "insns": 52,
+   "direct_calls": 2,
+   "indirect_calls": 0,
+   "frame_bytes": 48,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "futex_wake": {
+   "symbol": "smros::syscall::syscall::sys_futex_wake",
+   "bytes": 124,
+   "insns": 31,
+   "direct_calls": 0,
+   "indirect_calls": 0,
+   "frame_bytes": 0,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "futex_requeue": {
+   "symbol": "smros::syscall::syscall::sys_futex_requeue",
+   "bytes": 344,
+   "insns": 86,
+   "direct_calls": 2,
+   "indirect_calls": 0,
+   "frame_bytes": 80,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "linux_futex_wait": {
+   "symbol": "smros::syscall::linux_futex::wait",
+   "bytes": 1180,
+   "insns": 295,
+   "direct_calls": 19,
+   "indirect_calls": 0,
+   "frame_bytes": 336,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "handle_duplicate": {
+   "symbol": "smros::syscall::syscall::sys_handle_duplicate",
+   "bytes": 488,
+   "insns": 122,
+   "direct_calls": 11,
+   "indirect_calls": 0,
+   "frame_bytes": 112,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "handle_close": {
+   "symbol": "smros::syscall::syscall::sys_handle_close",
+   "bytes": 208,
+   "insns": 52,
+   "direct_calls": 12,
+   "indirect_calls": 0,
+   "frame_bytes": 0,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "vmo_set_size": {
+   "symbol": "smros::syscall::syscall::sys_vmo_set_size",
+   "bytes": 596,
+   "insns": 149,
+   "direct_calls": 10,
+   "indirect_calls": 0,
+   "frame_bytes": 112,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "Vmo::set_len": {
+   "symbol": "<smros::kernel_objects::vmo::Vmo>::set_len",
+   "bytes": 500,
+   "insns": 125,
+   "direct_calls": 9,
+   "indirect_calls": 0,
+   "frame_bytes": 0,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "page_alloc": {
+   "symbol": "<smros::kernel_lowlevel::memory::PageFrameAllocator>::alloc",
+   "bytes": 116,
+   "insns": 29,
+   "direct_calls": 1,
+   "indirect_calls": 0,
+   "frame_bytes": 32,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "page_free": {
+   "symbol": "<smros::kernel_lowlevel::memory::PageFrameAllocator>::free",
+   "bytes": 200,
+   "insns": 50,
+   "direct_calls": 3,
+   "indirect_calls": 0,
+   "frame_bytes": 32,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "sched_schedule_on_cpu": {
+   "symbol": "smros::kernel_objects::scheduler::schedule_on_cpu",
+   "bytes": 2624,
+   "insns": 656,
+   "direct_calls": 23,
+   "indirect_calls": 0,
+   "frame_bytes": 240,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "sched_yield_now": {
+   "symbol": "smros::kernel_objects::scheduler::yield_now",
+   "bytes": 416,
+   "insns": 104,
+   "direct_calls": 12,
+   "indirect_calls": 0,
+   "frame_bytes": 32,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "sched_highest_ready_prio": {
+   "symbol": "<smros::kernel_objects::scheduler::Scheduler>::highest_ready_priority",
+   "bytes": 332,
+   "insns": 83,
+   "direct_calls": 1,
+   "indirect_calls": 0,
+   "frame_bytes": 176,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "sched_set_ready_bit": null,
+  "sched_block_thread": {
+   "symbol": "<smros::kernel_objects::scheduler::Scheduler>::block_thread",
+   "bytes": 452,
+   "insns": 113,
+   "direct_calls": 1,
+   "indirect_calls": 0,
+   "frame_bytes": 32,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "sched_wake_step": {
+   "symbol": "<smros::kernel_objects::scheduler::Scheduler>::wake_step",
+   "bytes": 484,
+   "insns": 121,
+   "direct_calls": 3,
+   "indirect_calls": 0,
+   "frame_bytes": 64,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "context_switch": {
+   "symbol": "context_switch",
+   "bytes": 360,
+   "insns": 90,
+   "direct_calls": 0,
+   "indirect_calls": 0,
+   "frame_bytes": 0,
+   "dynamic_frame": false,
+   "duplicates": 1
+  },
+  "irq_handler": {
+   "symbol": "irq_interrupt_handler",
+   "bytes": 1768,
+   "insns": 442,
+   "direct_calls": 27,
+   "indirect_calls": 0,
+   "frame_bytes": 96,
+   "dynamic_frame": false,
+   "duplicates": 1
+  }
+ },
+ "function_count": 2529,
+ "largest_frames": [
+  {
+   "symbol": "smros::user_level::services::lvgl::render_scheduler_trace",
+   "frame_bytes": 3760
+  },
+  {
+   "symbol": "smros::syscall::linux_task::on_timer_tick",
+   "frame_bytes": 3760
+  },
+  {
+   "symbol": "smros::syscall::linux_task::on_precision_timer",
+   "frame_bytes": 3760
+  },
+  {
+   "symbol": "<smros::user_level::services::component::ComponentManager>::start_component_by_moniker",
+   "frame_bytes": 3744
+  },
+  {
+   "symbol": "smros::syscall::linux_task::retire_tasks",
+   "frame_bytes": 3568
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::run_hermes_test_all_inner",
+   "frame_bytes": 3248
+  },
+  {
+   "symbol": "smros::user_level::services::net::resolve_mac",
+   "frame_bytes": 3168
+  },
+  {
+   "symbol": "smros::syscall::linux_task::note_timer_notify_deferrals",
+   "frame_bytes": 3168
+  },
+  {
+   "symbol": "smros::syscall::linux_task::complete_due_realtime_sleeps_gated",
+   "frame_bytes": 3136
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::cmd_dhcp",
+   "frame_bytes": 3120
+  },
+  {
+   "symbol": "smros::syscall::linux_record_lock::set_nonblocking",
+   "frame_bytes": 2720
+  },
+  {
+   "symbol": "<smros::syscall::linux_record_lock::LinuxRecordLockTable<64>>::set",
+   "frame_bytes": 2704
+  },
+  {
+   "symbol": "<smros::syscall::linux_record_lock::LinuxRecordLockTable<64>>::sort_and_coalesce",
+   "frame_bytes": 2688
+  },
+  {
+   "symbol": "smros::syscall::linux_record_lock::release_owner_file",
+   "frame_bytes": 2640
+  },
+  {
+   "symbol": "smros::syscall::linux_record_lock::release_owner",
+   "frame_bytes": 2640
+  },
+  {
+   "symbol": "smros::user_level::services::docker_compat::load_container_record",
+   "frame_bytes": 2624
+  },
+  {
+   "symbol": "smros::user_level::services::vm_host::run_hermes_test",
+   "frame_bytes": 2608
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::run_hermes_random_inner",
+   "frame_bytes": 2608
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::cmd_dhrystone",
+   "frame_bytes": 2448
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::cmd_reboot",
+   "frame_bytes": 2416
+  },
+  {
+   "symbol": "smros::user_level::services::docker_compat::load_image_record_from_dir",
+   "frame_bytes": 2352
+  },
+  {
+   "symbol": "smros::user_level::services::user_shell::cmd_test_syscall",
+   "frame_bytes": 2144
+  },
+  {
+   "symbol": "core::slice::sort::shared::smallsort::small_sort_general::<smros::user_level::services::fxfs::FxfsDirectoryEntry, <[smros::user_level::services::fxfs::FxfsDirectoryEntry]>::sort_unstable_by<<smros::user_level::services::fxfs::FxfsState>::sort_dirents::{closure#0}>::{closure#0}>",
+   "frame_bytes": 2080
+  },
+  {
+   "symbol": "<smros::user_level::services::user_shell::UserShell>::run",
+   "frame_bytes": 2048
+  },
+  {
+   "symbol": "smros::kernel_lowlevel::arch::drivers::init_from_fdt",
+   "frame_bytes": 1968
+  }
+ ],
+ "stack_worst_case": {
+  "syscall_path": {
+   "bytes": 4816,
+   "path": [
+    [
+     "handle_syscall_simple",
+     208
+    ],
+    [
+     "smros::syscall::syscall::abort_armed_posix_timeout",
+     48
+    ],
+    [
+     "smros::syscall::syscall::exit_current_linux_process",
+     208
+    ],
+    [
+     "smros::syscall::linux_task::retire_process_tasks",
+     112
+    ],
+    [
+     "smros::syscall::linux_task::retire_tasks",
+     3568
+    ],
+    [
+     "smros::kernel_objects::log::log_fmt",
+     0
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::init",
+     240
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::platform_resources",
+     432
+    ]
+   ],
+   "recursion": [
+    "core::panicking::panic_fmt",
+    "smros::kernel_objects::campaign_watch::expire_and_reset"
+   ],
+   "recursion_count": 2,
+   "indirect_calls_in_path": 0,
+   "dynamic_frames": []
+  },
+  "irq_path": {
+   "bytes": 7712,
+   "path": [
+    [
+     "irq_interrupt_handler",
+     96
+    ],
+    [
+     "smros::syscall::linux_task::on_precision_timer",
+     3760
+    ],
+    [
+     "smros::syscall::linux_task::note_timer_notify_deferrals",
+     3168
+    ],
+    [
+     "smros::kernel_objects::log::log_fmt",
+     0
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::init",
+     240
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::select_platform_index",
+     48
+    ],
+    [
+     "core::panicking::panic_bounds_check",
+     64
+    ],
+    [
+     "core::panicking::panic_fmt",
+     64
+    ],
+    [
+     "__rustc::rust_begin_unwind",
+     80
+    ],
+    [
+     "smros::halt_forever",
+     48
+    ],
+    [
+     "smros::kernel_objects::campaign_watch::expire_and_reset",
+     32
+    ],
+    [
+     "smros::kernel_lowlevel::arch::smp::system_reset",
+     48
+    ],
+    [
+     "smros::kernel_lowlevel::arch::timer::get_nanoseconds",
+     16
+    ],
+    [
+     "__udivti3",
+     48
+    ]
+   ],
+   "recursion": [
+    "core::panicking::panic_bounds_check",
+    "smros::kernel_objects::campaign_watch::expire_and_reset",
+    "smros::syscall::syscall::queue_process_linux_signal_and_wake_at"
+   ],
+   "recursion_count": 3,
+   "indirect_calls_in_path": 0,
+   "dynamic_frames": []
+  },
+  "schedule_path": {
+   "bytes": 960,
+   "path": [
+    [
+     "smros::kernel_objects::scheduler::schedule_on_cpu",
+     240
+    ],
+    [
+     "smros::kernel_lowlevel::arch::interrupt::send_resched_ipi",
+     32
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::init",
+     240
+    ],
+    [
+     "smros::kernel_lowlevel::arch::drivers::select_platform_index",
+     48
+    ],
+    [
+     "core::panicking::panic_bounds_check",
+     64
+    ],
+    [
+     "core::panicking::panic_fmt",
+     64
+    ],
+    [
+     "__rustc::rust_begin_unwind",
+     80
+    ],
+    [
+     "smros::halt_forever",
+     48
+    ],
+    [
+     "smros::kernel_objects::campaign_watch::expire_and_reset",
+     32
+    ],
+    [
+     "smros::kernel_lowlevel::arch::smp::system_reset",
+     48
+    ],
+    [
+     "smros::kernel_lowlevel::arch::timer::get_nanoseconds",
+     16
+    ],
+    [
+     "__udivti3",
+     48
+    ]
+   ],
+   "recursion": [
+    "core::panicking::panic_bounds_check",
+    "smros::kernel_objects::campaign_watch::expire_and_reset"
+   ],
+   "recursion_count": 2,
+   "indirect_calls_in_path": 0,
+   "dynamic_frames": []
+  }
+ },
+ "kernel_stack_bytes": 262144,
+ "types": {
+  "kernel_objects::scheduler::Scheduler": {
+   "size": 2063680,
+   "align": 16
+  },
+  "kernel_lowlevel::arch::thread::ThreadControlBlock": {
+   "size": 960,
+   "align": 16
+  },
+  "kernel_objects::scheduler::ThreadScheduleInfo": {
+   "size": 40,
+   "align": 8
+  },
+  "kernel_lowlevel::memory::PageFrameAllocator": {
+   "size": 65568,
+   "align": 8
+  },
+  "kernel_lowlevel::lowlevel_logic::PageFrameAllocatorCore<8192>": {
+   "size": 65568,
+   "align": 8
+  },
+  "kernel_objects::futex::FutexTable": {
+   "size": 768,
+   "align": 8
+  },
+  "syscall::linux_futex::FutexQueue<2048>": {
+   "size": 147472,
+   "align": 8
+  },
+  "kernel_objects::channel::Channel": {
+   "size": 96,
+   "align": 8
+  },
+  "kernel_objects::channel::ChannelMessage": {
+   "size": 56,
+   "align": 8
+  },
+  "alloc::collections::VecDeque<kernel_objects::channel::ChannelMessage>": {
+   "size": 32,
+   "align": 8
+  },
+  "kernel_objects::channel::ChannelTable": {
+   "size": 32,
+   "align": 8
+  },
+  "kernel_objects::vmo::Vmo": {
+   "size": 80,
+   "align": 8
+  },
+  "syscall::syscall::MemorySyscallState": {
+   "size": 328,
+   "align": 8
+  },
+  "syscall::syscall::HandleNamespace<syscall::syscall::ProcessHandleObject>": {
+   "size": 32,
+   "align": 8
+  },
+  "syscall::syscall::HandleNamespace<u32>": {
+   "size": 32,
+   "align": 8
+  },
+  "kernel_lowlevel::kernel_budget::Budget": {
+   "size": 57344,
+   "align": 8
+  }
+ }
+}

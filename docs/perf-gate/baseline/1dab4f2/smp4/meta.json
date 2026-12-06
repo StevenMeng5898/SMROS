@@ -1,0 +1,13 @@
+{
+ "commit": "1dab4f2fd11f97e3c8fcbdc2a20be424828fb34d",
+ "short": "1dab4f2",
+ "commit_time": "2026-12-06 21:46:39 +0900",
+ "subject": "fix: find llvm-size from rustup llvm-tools-preview",
+ "dirty_kernel_files": 0,
+ "collected_at": "2026-12-06T21:50:49+09:00",
+ "rustc": "rustc 1.102.0-nightly (ac8310ba6 2026-11-09)",
+ "qemu": "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)",
+ "smp": 4,
+ "cpu": "cortex-a710",
+ "machine": "virt,gic-version=4,virtualization=on"
+}

@@ -1,0 +1,186 @@
+{
+ "label": "1dab4f2",
+ "mode": "icount",
+ "boots": 3,
+ "complete_boots": 3,
+ "logs": [
+  "verification/logs/perf-gate/1dab4f2/smp4/logs/guest-icount-1.log",
+  "verification/logs/perf-gate/1dab4f2/smp4/logs/guest-icount-2.log",
+  "verification/logs/perf-gate/1dab4f2/smp4/logs/guest-icount-3.log"
+ ],
+ "cases": {
+  "null_syscall_zx": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 2068.0,
+   "p99_ns": 2068.0,
+   "max_ns": 466688.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.5
+  },
+  "null_syscall_linux_getpid": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 2526.0,
+   "p99_ns": 2526.0,
+   "max_ns": 467146.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.53
+  },
+  "handle_dup_close": {
+   "batch": 4,
+   "runs": 3,
+   "median_ns": 8256.0,
+   "p99_ns": 8256.0,
+   "max_ns": 757972.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.67
+  },
+  "handle_lookup_vmo_get_size": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 3010.0,
+   "p99_ns": 3010.0,
+   "max_ns": 333142.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.67
+  },
+  "channel_write_read_64B": {
+   "batch": 4,
+   "runs": 3,
+   "median_ns": 7016.0,
+   "p99_ns": 7016.0,
+   "max_ns": 936252.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.63
+  },
+  "channel_write_read_1KiB": {
+   "batch": 4,
+   "runs": 3,
+   "median_ns": 8300.0,
+   "p99_ns": 8300.0,
+   "max_ns": 2667556.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.77
+  },
+  "channel_write_read_1handle": {
+   "batch": 2,
+   "runs": 3,
+   "median_ns": 9992.0,
+   "p99_ns": 10000.0,
+   "max_ns": 9689200.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.57
+  },
+  "channel_create_close": {
+   "batch": 2,
+   "runs": 3,
+   "median_ns": 14928.0,
+   "p99_ns": 102544.0,
+   "max_ns": 6575280.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.97
+  },
+  "futex_wake_no_waiter": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 2208.0,
+   "p99_ns": 2208.0,
+   "max_ns": 1637302.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.6
+  },
+  "futex_wait_value_mismatch": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 2052.0,
+   "p99_ns": 2052.0,
+   "max_ns": 466672.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.57
+  },
+  "futex_requeue_no_waiter": {
+   "batch": 8,
+   "runs": 3,
+   "median_ns": 2234.0,
+   "p99_ns": 2236.0,
+   "max_ns": 1491848.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.47
+  },
+  "sched_yield_tick_bound": {
+   "batch": 4,
+   "runs": 3,
+   "median_ns": 10236360.0,
+   "p99_ns": 10962032.0,
+   "max_ns": 10962032.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.0
+  },
+  "vmo_set_size_4k_8k": {
+   "batch": 4,
+   "runs": 3,
+   "median_ns": 5348.0,
+   "p99_ns": 5352.0,
+   "max_ns": 934588.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 0.57
+  },
+  "page_alloc_free_vmo_commit": {
+   "batch": 2,
+   "runs": 3,
+   "median_ns": 18632.0,
+   "p99_ns": 106496.0,
+   "max_ns": 1877112.0,
+   "spread_pct": 0.0,
+   "errors": 0,
+   "outlier_pct": 1.03
+  }
+ },
+ "memory": {
+  "after_bench": {
+   "accounted": 0,
+   "alloc_calls": 59700,
+   "heap_allocated": 701168,
+   "heap_peak": 1370488,
+   "pages_free": 387764,
+   "pages_total": 387776,
+   "pages_used": 12,
+   "boots": 3
+  },
+  "after_testsc": {
+   "accounted": 16384,
+   "alloc_calls": 103564,
+   "heap_allocated": 2443464,
+   "heap_peak": 3660896,
+   "pages_free": 387682,
+   "pages_total": 387776,
+   "pages_used": 94,
+   "boots": 3
+  },
+  "boot": {
+   "accounted": 0,
+   "alloc_calls": 37399,
+   "heap_allocated": 698416,
+   "heap_peak": 882344,
+   "pages_free": 387764,
+   "pages_total": 387776,
+   "pages_used": 12,
+   "boots": 3
+  }
+ },
+ "clock_pair_ns_median": 2080
+}
