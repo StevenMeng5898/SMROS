@@ -288,8 +288,9 @@ struct Tally {
     xpass: usize,
 }
 
-/// Probes in `cases()`. `sectest all` also runs heap-fork and elf-memsz.
-pub const LISTED_CASE_COUNT: usize = 90;
+/// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz, and
+/// vmo-physical-guard.
+pub const LISTED_CASE_COUNT: usize = 92;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 3;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -507,7 +508,7 @@ pub fn run(serial: &mut Serial, which: &str) {
         "elf-memsz" => run_elf_memsz(serial),
         "vmo-physical-guard" => run_vmo_physical(serial),
         "list" => {
-            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | <id>\n");
+            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | vmo-koid-collision | handle-gen-wrap | <id>\n");
             for case in cases() {
                 serial.write_str(case.id);
                 serial.write_str("\n");
@@ -906,6 +907,12 @@ enum Judge {
     ClosedFd,
     /// EL0 getpid with no Linux process returns ESRCH.
     GetpidAbsent,
+    /// Two process tables (fork-clone) mint the same object id. M0 expects
+    /// the collision; M1 flips this case to require isolation.
+    VmoKoidCollision,
+    /// Closing one slot `GEN_MAX` times revives the original handle. M0
+    /// expects the revival; M2 flips this case to require retirement.
+    HandleGenWrap,
     /// EL0 copies follow the saved SPSR. A user pointer is translated. A kernel
     /// address or an illegal range returns EFAULT, including after another
     /// thread has entered and left its own syscall.
@@ -1473,6 +1480,28 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a2: 0,
             judge: Judge::NotifyGateSleep,
         },
+        Case {
+            id: "vmo-koid-collision",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::VmoKoidCollision,
+        },
+        Case {
+            id: "handle-gen-wrap",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::HandleGenWrap,
+        },
     ]
 }
 
@@ -1498,6 +1527,8 @@ fn execute(case: Case) -> FinishedCase {
         Judge::GetpidAbsent => judge_getpid_absent(),
         Judge::El0Uaccess => judge_el0_uaccess(),
         Judge::NoLinuxTask => run_no_linux_task(),
+        Judge::VmoKoidCollision => judge_vmo_koid_collision(),
+        Judge::HandleGenWrap => judge_handle_gen_wrap(),
         Judge::Trap
         | Judge::Syscall(_)
         | Judge::OtherProcess
@@ -1652,6 +1683,7 @@ fn judge(case: Case) -> FinishedCase {
         Judge::NoLinuxTask => finished(Verdict::Fail, "wrong-path"),
         Judge::ClockDenied => judge_clock_denied(),
         Judge::ClockPrivileged => judge_clock_privileged(),
+        Judge::VmoKoidCollision | Judge::HandleGenWrap => finished(Verdict::Fail, "wrong-path"),
     }
 }
 
@@ -1801,6 +1833,24 @@ fn judge_status(expected_result: u64, detail: &'static str) -> FinishedCase {
         finished(Verdict::Pass, detail)
     } else {
         finished(Verdict::Fail, "unexpected-return")
+    }
+}
+
+fn judge_vmo_koid_collision() -> FinishedCase {
+    match crate::syscall::security_probe_vmo_koid_collision() {
+        Some(probe) if !probe.object_ids_equal && !probe.child_read_saw_parent => {
+            finished(Verdict::Pass, "isolated")
+        }
+        Some(_) => finished(Verdict::Fail, "f1-reproduced"),
+        None => finished(Verdict::Fail, "probe-error"),
+    }
+}
+
+fn judge_handle_gen_wrap() -> FinishedCase {
+    if crate::syscall::security_probe_handle_generation_wrap() {
+        finished(Verdict::Fail, "f2-reproduced")
+    } else {
+        finished(Verdict::Pass, "retired")
     }
 }
 

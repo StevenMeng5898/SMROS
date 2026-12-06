@@ -10,6 +10,7 @@ mod vmo_runtime_shared {
 verus! {
 
 include!("../../../src/kernel_objects/object_logic_shared.rs");
+include!("../../../src/kernel_objects/cap_logic_shared.rs");
 include!("../../../src/kernel_objects/fifo_logic_shared.rs");
 include!("../../../src/kernel_objects/futex_logic_shared.rs");
 include!("../../../src/kernel_objects/port_logic_shared.rs");
@@ -1149,6 +1150,16 @@ fn ko_json_process_right_config_install_allowed(
         && trusted_profile_valid
         && sandbox_profile_valid
         && sandbox_profile_restricted
+}
+
+fn verified_koid_step(next: u64) -> (out: Option<u64>)
+    ensures
+        match out {
+            Some(koid) => koid == next && koid >= 0x8000_0000 && koid < 0xFFFF_FFFF,
+            None => next < 0x8000_0000 || next >= 0xFFFF_FFFF,
+        },
+{
+    smros_cap_koid_step_body!(next)
 }
 
 fn ko_duplicate_rights_allowed(

@@ -101,10 +101,10 @@ pub(crate) mod syscall {
     }
 
     pub(crate) fn publish_created_handle(
-        _handle: u32,
+        handle: u32,
         _obj_type: super::ObjectType,
-    ) -> super::ZxResult<()> {
-        Ok(())
+    ) -> super::ZxResult<u32> {
+        Ok(handle)
     }
 
     pub(crate) fn revoke_created_handle(_handle: u32) {}

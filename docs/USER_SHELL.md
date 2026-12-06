@@ -564,7 +564,7 @@ bounded safe test and status operations deterministically. The default ops
 catalog used by `hermes test-all` includes product APIs across layers: `lvgl`
 info/render/sched/test, `qml` info/render/test, `hermes` info/test/skills/web,
 `testsc`, POSIX canaries, DDK hello, Docker status, `ipi ping`, `smp -cores 0 -round 64`,
-`sigstress all`, and `sched sample 8` as its own catalog/SKT command, and the
+`sigstress all`, `sched sample 8`, `sectest vmo-koid-collision`, `sectest handle-gen-wrap`, and the
 existing ops/status commands. `mode=syscall` keeps a focused syscall/POSIX
 catalog (`testsc`, `fuzzsc` with the campaign seed, `iterations=50`, and `time=5`,
 `hermes test`, and the POSIX canary).

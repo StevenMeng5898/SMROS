@@ -451,17 +451,29 @@ pub fn sys_channel_create(
     let Some((h0, h1)) = channel_table().create_channel() else {
         return Err(ZxError::ErrNoMemory);
     };
-    if crate::syscall::publish_created_handle(h0.0, ObjectType::Channel).is_err()
-        || crate::syscall::publish_created_handle(h1.0, ObjectType::Channel).is_err()
-    {
-        crate::syscall::revoke_created_handle(h0.0);
-        crate::syscall::revoke_created_handle(h1.0);
-        let _ = channel_table().remove_channel(h0);
-        let _ = channel_table().remove_channel(h1);
-        return Err(ZxError::ErrNoMemory);
-    }
-    *out_handle0 = h0.0;
-    *out_handle1 = h1.0;
+    let user0 = match crate::syscall::publish_created_handle(h0.0, ObjectType::Channel) {
+        Ok(user) => user,
+        Err(error) => {
+            let _ = crate::syscall::with_raw_object_close(|| {
+                let _ = channel_table().remove_channel(h0);
+                let _ = channel_table().remove_channel(h1);
+            });
+            return Err(error);
+        }
+    };
+    let user1 = match crate::syscall::publish_created_handle(h1.0, ObjectType::Channel) {
+        Ok(user) => user,
+        Err(error) => {
+            crate::syscall::revoke_created_handle(user0);
+            let _ = crate::syscall::with_raw_object_close(|| {
+                let _ = channel_table().remove_channel(h0);
+                let _ = channel_table().remove_channel(h1);
+            });
+            return Err(error);
+        }
+    };
+    *out_handle0 = user0;
+    *out_handle1 = user1;
     Ok(())
 }
 

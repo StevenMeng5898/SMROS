@@ -13105,8 +13105,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
     assert!(!hermes_shell_logic::resume_should_drop_for_host_session(
         &state, 0
     ));
-    assert!(!hermes_shell_logic::resume_should_drop_without_host_reboot(true));
-    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(false));
+    assert!(!hermes_shell_logic::resume_should_drop_without_host_reboot(
+        true
+    ));
+    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(
+        false
+    ));
     let finished = HermesResumeState {
         next_round: 8,
         host_jobs_pending: false,
@@ -13134,7 +13138,9 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         &parsed_legacy,
         0
     ));
-    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(false));
+    assert!(hermes_shell_logic::resume_should_drop_without_host_reboot(
+        false
+    ));
     assert!(!parsed_legacy.op_running);
     assert_eq!(parsed_legacy.op_timeouts, 0);
     assert_eq!(parsed_legacy.pending_op_str(), "");
@@ -13174,7 +13180,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
-    assert_eq!(HERMES_SECTEST_ALL_CASES, 93);
+    assert_eq!(HERMES_SECTEST_ALL_CASES, 95);
     assert_eq!(
         parse_campaign_options(&["seed=1", "iterations=100"]),
         Some(hermes_shell_logic::HermesCampaignOptions {
@@ -13686,6 +13692,16 @@ fn hermes_campaign_covers_product_api_levels() {
         &["-cores", "0", "-round", "64"]
     ));
     assert!(catalog_has(HermesCampaignMode::Ops, "sigstress", &["all", "32"]));
+    assert!(catalog_has(
+        HermesCampaignMode::Ops,
+        "sectest",
+        &["vmo-koid-collision"]
+    ));
+    assert!(catalog_has(
+        HermesCampaignMode::Syscall,
+        "sectest",
+        &["handle-gen-wrap"]
+    ));
     assert!(!catalog_has(HermesCampaignMode::Ops, "top", &[]));
     assert!(!catalog_has(HermesCampaignMode::Ops, "sched", &["trace"]));
     assert!(!catalog_has(HermesCampaignMode::Syscall, "lvgl", &["test"]));
@@ -15104,6 +15120,211 @@ mod handle_namespace {
         assert!(!fd_slot_available(4, 4, false));
         assert!(fd_slot_available(4, 4, true));
         assert!(fd_slot_available(3, 4, false));
+    }
+
+    #[test]
+    fn fd_stored_object_id_keeps_the_raw_kernel_id() {
+        let encoded = 0x4000_0400u32;
+        let raw = 0x8000_0001u32;
+        assert_eq!(fd_stored_object_id(encoded, raw), raw);
+        assert_ne!(fd_stored_object_id(encoded, raw), encoded);
+    }
+
+    /// Encoded handles still match across tables. M0 recorded that using them
+    /// as object ids collides. Object identity is now the koid step below.
+    #[test]
+    fn encoded_handles_still_match_across_fork_clones() {
+        let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
+        let _seeded = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let mut child = parent.try_clone().unwrap();
+        let parent_handle = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let child_handle = child
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        assert_eq!(parent_handle, child_handle);
+    }
+
+    /// F2: a slot retires at GEN_MAX. The original handle stays dead, and the
+    /// slot is not issued again.
+    #[test]
+    fn f2_generation_retires_instead_of_reviving_a_closed_handle() {
+        let mut table = HandleNamespace::new(1);
+        let original = table
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 0b111,
+            })
+            .unwrap();
+        let mut current = original;
+        for _ in 1..PROCESS_HANDLE_GENERATION_MAX {
+            table.close(current, object_id).unwrap();
+            current = table
+                .insert_encoded(|user| Object {
+                    object: user,
+                    obj_type: 1,
+                    rights: 0b111,
+                })
+                .unwrap();
+            assert_ne!(current, original);
+        }
+        table.close(current, object_id).unwrap();
+        assert!(table.lookup(original, object_id).is_none());
+        assert!(table.lookup(current, object_id).is_none());
+        assert_eq!(
+            table
+                .insert_encoded(|user| Object {
+                    object: user,
+                    obj_type: 1,
+                    rights: 0b111,
+                })
+                .unwrap_err(),
+            HandleNamespaceError::Full
+        );
+    }
+
+    /// A fork-cloned table mints the same encoded value for the next slot.
+    /// That value is not a globally unique message-queue key.
+    #[test]
+    fn fork_clone_mints_the_same_encoded_handle_for_the_next_slot() {
+        let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
+        let _seed = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let mut child = parent.try_clone().unwrap();
+        let parent_next = parent
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let child_next = child
+            .insert_encoded(|user| Object {
+                object: user,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        assert_eq!(parent_next, child_next);
+        assert!(decode_process_handle(parent_next).is_some());
+        assert_ne!(parent_next, 0x8000_0000);
+        assert_ne!(child_next, 0x8000_0001);
+    }
+}
+
+mod cap_koid {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/cap_logic_shared.rs"
+    ));
+
+    #[test]
+    fn f1_koid_keys_do_not_collide_or_alias_encoded_handles() {
+        let parent = smros_cap_koid_step_body!(KOID_FIRST).unwrap();
+        let child = smros_cap_koid_step_body!(parent + 1).unwrap();
+        assert_ne!(parent, child);
+        let encoded = 0x4000_0400u32;
+        assert_ne!(parent as u32, encoded);
+        assert_ne!(child as u32, encoded);
+        assert!(parent >= KOID_FIRST && child < KOID_EXHAUSTED);
+        let vmos = [(parent, 0xA1u8), (child, 0xB2u8)];
+        let observed = vmos.iter().find(|record| record.0 == child).unwrap().1;
+        assert_eq!(observed, 0xB2);
+    }
+
+    #[test]
+    fn koid_step_refuses_zero_and_the_exhausted_sentinel() {
+        assert!(smros_cap_koid_step_body!(0u64).is_none());
+        assert!(smros_cap_koid_step_body!(KOID_EXHAUSTED).is_none());
+        assert_eq!(
+            smros_cap_koid_step_body!(KOID_EXHAUSTED - 1),
+            Some(KOID_EXHAUSTED - 1)
+        );
+    }
+}
+
+mod mqueue_fork_keys {
+    extern crate alloc;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_mqueue_logic_shared.rs"
+    ));
+
+    fn attr() -> LinuxMqueueAttr {
+        LinuxMqueueAttr {
+            flags: 0,
+            maxmsg: 4,
+            msgsize: 8,
+            curmsgs: 0,
+        }
+    }
+
+    #[test]
+    fn duplicate_encoded_handle_cannot_attach_a_second_process() {
+        let mut queues = LinuxMqueueState::<4, 8, 1>::new();
+        let encoded = 0x4000_0400u32;
+        queues
+            .open("/mq", encoded, true, false, Some(attr()))
+            .unwrap();
+        assert!(queues.open("/mq", encoded, false, false, None).is_err());
+    }
+
+    #[test]
+    fn distinct_kernel_ids_share_one_named_queue() {
+        let mut queues = LinuxMqueueState::<4, 8, 1>::new();
+        let parent = 0x8000_0000u32;
+        let child = 0x8000_0001u32;
+        queues
+            .open("/mq", parent, true, false, Some(attr()))
+            .unwrap();
+        queues.open("/mq", child, false, false, None).unwrap();
+        queues.send(parent, b"hello\0", 1).unwrap();
+        let received = queues.receive(child, 8).unwrap();
+        assert_eq!(received.message.bytes, b"hello\0");
+    }
+}
+
+mod pipe_exit_close {
+    /// Process exit removes the handle table before it closes fds, and
+    /// `RawObjectCloseGuard` makes `el0_resolve_handle` return the stored fd
+    /// id unchanged. `compat::close` then requires that id to equal the raw
+    /// compatibility object. An encoded process handle does not, so the pipe
+    /// peer stays open and a blocking read never observes EOF.
+    fn exit_close_matches(stored_fd_handle: u32, raw_object: u32) -> bool {
+        stored_fd_handle == raw_object
+    }
+
+    #[test]
+    fn pipe_fd_must_store_the_raw_id_not_the_encoded_user_handle() {
+        let raw_read = 0x8000_0000u32;
+        let raw_write = 0x8000_0001u32;
+        let encoded = 0x4000_0400u32;
+        assert!(exit_close_matches(raw_read, raw_read));
+        assert!(exit_close_matches(raw_write, raw_write));
+        assert!(!exit_close_matches(encoded, raw_read));
+        assert!(!exit_close_matches(encoded, raw_write));
     }
 }
 

@@ -166,8 +166,8 @@ pub enum HermesExtraStage {
 
 pub const HERMES_EXTRA_STAGE_COUNT: usize = 17;
 pub const HERMES_GUEST_CASE_COUNT: usize = 7;
-/// `sectest all` listed probes plus the heap-fork and elf-memsz kernel cases.
-pub const HERMES_SECTEST_ALL_CASES: usize = 93;
+/// `sectest all` listed probes plus heap-fork, elf-memsz, and vmo-physical-guard.
+pub const HERMES_SECTEST_ALL_CASES: usize = 95;
 pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
     "/shared/f1_seccomp.elf",
     "/shared/f2_landlock.elf",
@@ -329,7 +329,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("ipi", "ping", "1", 2),
     campaign_case_const("vm", "-s", "", 1),
     campaign_case_const("vm", "-c", "/shared/vm-demo.xml", 2),
-    campaign_case_const("uptime", "", "", 0),
+    campaign_case_const("sectest", "vmo-koid-collision", "", 1),
     campaign_case_const("docker", "images", "", 1),
     campaign_case_const("docker", "ps", "", 1),
     campaign_case_const("fuzzsc", "iterations=50", "", 1),
@@ -365,7 +365,7 @@ const SYSCALL_CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_SYSCALL_CAMPAIGN_CAS
     campaign_case_const("fxfs", "", "", 0),
     campaign_case_const("svc", "", "", 0),
     campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
-    campaign_case_const("drivers", "", "", 0),
+    campaign_case_const("sectest", "handle-gen-wrap", "", 1),
     campaign_case_const("ifconfig", "", "", 0),
     campaign_case_const("posixtest", "status", "", 1),
     campaign_case_const("posixtest", "test", "getpid/1-1.c", 2),
@@ -427,6 +427,7 @@ pub fn classify(command: &str, args: &[&str]) -> HermesShellPolicy {
         "docker" => docker_policy(args),
         "hermes" => hermes_policy(args),
         "posixtest" => posix_policy(args),
+        "sectest" => sectest_policy(args),
         "lvgl" => lvgl_policy(args),
         "qml" => qml_policy(args),
         _ => HermesShellPolicy::Forbidden,
@@ -468,6 +469,15 @@ fn sched_policy(args: &[&str]) -> HermesShellPolicy {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden
+    }
+}
+
+fn sectest_policy(args: &[&str]) -> HermesShellPolicy {
+    match args {
+        ["vmo-koid-collision"]
+        | ["handle-gen-wrap"]
+        | ["vmo-physical-guard"] => HermesShellPolicy::Allowed,
+        _ => HermesShellPolicy::Forbidden,
     }
 }
 

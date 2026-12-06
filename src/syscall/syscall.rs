@@ -112,6 +112,9 @@ const LINUX_MAX_PROCESS_FDS: usize = 1024;
 
 #[derive(Clone, Copy)]
 struct ProcessHandleObject {
+    /// Never-reused object identity. Owned objects use `alloc_koid`.
+    /// Adopted endpoints keep `object as u64` so the endpoint id stays the koid.
+    koid: u64,
     object: u32,
     obj_type: ObjectType,
     rights: u32,
@@ -766,6 +769,7 @@ struct LinuxSharedMemoryRecord {
 struct KernelHandleRecord {
     handle: u32,
     object_handle: u32,
+    koid: u64,
     obj_type: ObjectType,
     rights: u32,
 }
@@ -2092,6 +2096,7 @@ impl MemorySyscallState {
         handles.push(KernelHandleRecord {
             handle: root_vmar_handle,
             object_handle: root_vmar_handle,
+            koid: root_vmar_handle as u64,
             obj_type: ObjectType::Vmar,
             rights: crate::kernel_objects::default_rights_for_object(ObjectType::Vmar),
         });
@@ -2120,7 +2125,12 @@ impl MemorySyscallState {
 
     fn alloc_handle(&mut self) -> u32 {
         let handle = self.next_handle;
-        self.next_handle = self.next_handle.wrapping_add(1);
+        // Encoded process handles live at `0x4000_0000`. Stop before that
+        // prefix and never wrap back to a live id.
+        if handle == 0 || handle >= 0x4000_0000 {
+            panic!("kernel handle space exhausted");
+        }
+        self.next_handle = handle + 1;
         handle
     }
 
@@ -2128,6 +2138,7 @@ impl MemorySyscallState {
         &mut self,
         handle: u32,
         object_handle: u32,
+        koid: u64,
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
@@ -2141,6 +2152,7 @@ impl MemorySyscallState {
         self.handles.push(KernelHandleRecord {
             handle,
             object_handle,
+            koid,
             obj_type,
             rights,
         });
@@ -2151,6 +2163,7 @@ impl MemorySyscallState {
         self.register_handle(
             handle,
             handle,
+            handle as u64,
             obj_type,
             default_rights_for_object(obj_type),
         )
@@ -2162,7 +2175,7 @@ impl MemorySyscallState {
         obj_type: ObjectType,
         rights: u32,
     ) -> bool {
-        self.register_handle(handle, handle, obj_type, rights)
+        self.register_handle(handle, handle, handle as u64, obj_type, rights)
     }
 
     fn alloc_object_handle(&mut self, obj_type: ObjectType) -> u32 {
@@ -2185,6 +2198,7 @@ impl MemorySyscallState {
         self.handles.push(KernelHandleRecord {
             handle: self.root_vmar_handle,
             object_handle: self.root_vmar_handle,
+            koid: self.root_vmar_handle as u64,
             obj_type: ObjectType::Vmar,
             rights: default_rights_for_object(ObjectType::Vmar),
         });
@@ -2256,8 +2270,11 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|user| ProcessHandleObject {
-            object: user,
+        let koid = crate::kernel_objects::cap::alloc_koid();
+        let object = crate::kernel_objects::cap::object_key_for_koid(koid);
+        handles.insert_encoded(|_user| ProcessHandleObject {
+            koid,
+            object,
             obj_type,
             rights,
             owns_object: true,
@@ -2267,6 +2284,7 @@ impl MemorySyscallState {
     fn insert_process_alias(
         &mut self,
         pid: usize,
+        koid: u64,
         object: u32,
         obj_type: ObjectType,
         rights: u32,
@@ -2276,6 +2294,7 @@ impl MemorySyscallState {
             return Err(HandleNamespaceError::Missing);
         };
         handles.insert_encoded(|_user| ProcessHandleObject {
+            koid,
             object,
             obj_type,
             rights,
@@ -2291,17 +2310,49 @@ impl MemorySyscallState {
         rights: u32,
         owns_object: bool,
     ) -> Result<(), HandleNamespaceError> {
-        if self.lookup_process_handle(pid, object).is_some() {
+        if self.process_resources(pid).is_some_and(|resources| {
+            resources
+                .handles
+                .find_by_object(object, process_object_id)
+                .is_some()
+        }) {
             return Ok(());
         }
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
         handles.insert_external(ProcessHandleObject {
+            koid: object as u64,
             object,
             obj_type,
             rights,
             owns_object,
+        })
+    }
+
+    fn publish_encoded_object(
+        &mut self,
+        pid: usize,
+        object: u32,
+        obj_type: ObjectType,
+        rights: u32,
+    ) -> Result<u32, HandleNamespaceError> {
+        if let Some(existing) = self.process_resources(pid).and_then(|resources| {
+            resources
+                .handles
+                .encoded_handle_for_object(object, process_object_id)
+        }) {
+            return Ok(existing);
+        }
+        let Some(handles) = self.process_handles_mut(pid) else {
+            return Err(HandleNamespaceError::Missing);
+        };
+        handles.insert_encoded(|_user| ProcessHandleObject {
+            koid: object as u64,
+            object,
+            obj_type,
+            rights,
+            owns_object: false,
         })
     }
 
@@ -2394,6 +2445,7 @@ impl MemorySyscallState {
             return Some(KernelHandleRecord {
                 handle,
                 object_handle: object.object,
+                koid: object.koid,
                 obj_type: object.obj_type,
                 rights: object.rights,
             });
@@ -2444,11 +2496,24 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
             return self
-                .insert_process_alias(pid, record.object_handle, record.obj_type, rights, false)
+                .insert_process_alias(
+                    pid,
+                    record.koid,
+                    record.object_handle,
+                    record.obj_type,
+                    rights,
+                    false,
+                )
                 .map_err(|_| ZxError::ErrNoMemory);
         }
         let new_handle = self.alloc_handle();
-        if self.register_handle(new_handle, record.object_handle, record.obj_type, rights) {
+        if self.register_handle(
+            new_handle,
+            record.object_handle,
+            record.koid,
+            record.obj_type,
+            rights,
+        ) {
             Ok(new_handle)
         } else {
             Err(ZxError::ErrNoMemory)
@@ -2474,7 +2539,14 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
             let new_handle = self
-                .insert_process_alias(pid, record.object_handle, record.obj_type, rights, false)
+                .insert_process_alias(
+                    pid,
+                    record.koid,
+                    record.object_handle,
+                    record.obj_type,
+                    rights,
+                    false,
+                )
                 .map_err(|_| ZxError::ErrNoMemory)?;
             if self.forget_process_handle(pid, handle) {
                 return Ok(new_handle);
@@ -2483,7 +2555,13 @@ impl MemorySyscallState {
             return Err(ZxError::ErrBadHandle);
         }
         let new_handle = self.alloc_handle();
-        if !self.register_handle(new_handle, record.object_handle, record.obj_type, rights) {
+        if !self.register_handle(
+            new_handle,
+            record.object_handle,
+            record.koid,
+            record.obj_type,
+            rights,
+        ) {
             return Err(ZxError::ErrNoMemory);
         }
         if self.release_single_handle_record(handle) {
@@ -2500,11 +2578,26 @@ impl MemorySyscallState {
         handles.close(handle, process_object_id).is_ok()
     }
 
+    /// Drop the encoded process slot that `publish_created_handle` installed
+    /// for a compatibility object whose fd stores the raw kernel id.
+    fn forget_encoded_publish_alias(&mut self, pid: usize, kernel_id: u32) {
+        let encoded = self.process_resources(pid).and_then(|resources| {
+            resources
+                .handles
+                .encoded_handle_for_object(kernel_id, process_object_id)
+        });
+        if let Some(encoded) = encoded {
+            if encoded != kernel_id {
+                let _ = self.forget_process_handle(pid, encoded);
+            }
+        }
+    }
+
     fn pid_owning_object(&self, object: u32) -> Option<usize> {
         self.linux_process_resources.iter().find_map(|resources| {
             resources
                 .handles
-                .lookup(object, process_object_id)
+                .find_by_object(object, process_object_id)
                 .map(|_| resources.pid)
         })
     }
@@ -2548,6 +2641,7 @@ impl MemorySyscallState {
 
     fn reborn_process_object(value: &ProcessHandleObject, _user: u32) -> ProcessHandleObject {
         ProcessHandleObject {
+            koid: value.koid,
             object: value.object,
             obj_type: value.obj_type,
             rights: value.rights,
@@ -4377,6 +4471,11 @@ impl Drop for RawObjectCloseGuard {
     }
 }
 
+fn fd_handle_from_published(published: u32) -> Result<u32, SysError> {
+    let kernel = el0_resolve_handle(published).ok_or(SysError::ENOMEM)?;
+    Ok(fd_stored_object_id(published, kernel))
+}
+
 pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
     if !crate::syscall::uaccess::el0_syscall_active()
         || EL0_RAW_OBJECT_CLOSE.load(Ordering::Relaxed)
@@ -4384,19 +4483,29 @@ pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
         return Some(handle);
     }
     let pid = linux_process::current_pid().ok()?;
-    memory_state()
-        .lookup_process_handle(pid, handle)
+    let state = memory_state();
+    if let Some(object) = state.lookup_process_handle(pid, handle) {
+        return Some(object.object);
+    }
+    // An encoded value that missed its generation is dead. Do not scan.
+    if decode_process_handle(handle).is_some() {
+        return None;
+    }
+    state
+        .process_resources(pid)?
+        .handles
+        .find_by_object(handle, process_object_id)
         .map(|object| object.object)
 }
 
-pub(crate) fn publish_created_handle(handle: u32, obj_type: ObjectType) -> ZxResult<()> {
+pub(crate) fn publish_created_handle(handle: u32, obj_type: ObjectType) -> ZxResult<u32> {
     if !crate::syscall::uaccess::el0_syscall_active() {
-        return Ok(());
+        return Ok(handle);
     }
     let pid = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
     let rights = default_rights_for_object(obj_type);
     memory_state()
-        .adopt_process_object(pid, handle, obj_type, rights, false)
+        .publish_encoded_object(pid, handle, obj_type, rights)
         .map_err(|_| ZxError::ErrNoMemory)
 }
 
@@ -4432,22 +4541,142 @@ pub(crate) fn revoke_created_handle(handle: u32) {
     }
 }
 
+pub(crate) struct SecurityVmoCollision {
+    pub object_ids_equal: bool,
+    pub child_read_saw_parent: bool,
+}
+
+/// M0 probe. Two fresh process tables, one of them a fork-clone of the other,
+/// each create a VMO the way `insert_owned_process_handle` does today (object
+/// id = encoded creator handle). Returns whether those ids collided and
+/// whether a global `vmos` lookup of the child id observed the parent's byte.
+pub(crate) fn security_probe_vmo_koid_collision() -> Option<SecurityVmoCollision> {
+    const PID_A: usize = 0x00c0_f1a1;
+    const PID_B: usize = 0x00c0_f1b2;
+    let state = memory_state();
+    if state.process_resources(PID_A).is_some() || state.process_resources(PID_B).is_some() {
+        return None;
+    }
+    let _ = state.process_resources_mut(PID_A);
+    let _ = state.process_resources_mut(PID_B);
+    let rights = default_rights_for_object(ObjectType::Vmo);
+    let mut created_ids: Option<(u32, u32)> = None;
+    let outcome = (|| {
+        let _seeded = state
+            .insert_owned_process_handle(PID_A, ObjectType::Vmo, rights)
+            .ok()?;
+        let cloned = state.process_resources(PID_A)?.handles.try_clone().ok()?;
+        state.process_resources_mut(PID_B).handles = cloned;
+        let user_a = state
+            .insert_owned_process_handle(PID_A, ObjectType::Vmo, rights)
+            .ok()?;
+        let user_b = state
+            .insert_owned_process_handle(PID_B, ObjectType::Vmo, rights)
+            .ok()?;
+        let id_a = state.lookup_process_handle(PID_A, user_a)?.object;
+        let id_b = state.lookup_process_handle(PID_B, user_b)?.object;
+        let mut vmo_a = Vmo::new_paged_with_resizable(false, 1)?;
+        vmo_a.write(0, &[0xA1]).ok()?;
+        let mut vmo_b = Vmo::new_paged_with_resizable(false, 1)?;
+        vmo_b.write(0, &[0xB2]).ok()?;
+        state.vmos.try_reserve(2).ok()?;
+        created_ids = Some((id_a, id_b));
+        state.vmos.push(VmoRecord {
+            handle: id_a,
+            vmo: vmo_a,
+            accounted_pid: 0,
+            accounted_bytes: 0,
+        });
+        state.vmos.push(VmoRecord {
+            handle: id_b,
+            vmo: vmo_b,
+            accounted_pid: 0,
+            accounted_bytes: 0,
+        });
+        let mut buf = [0u8; 1];
+        let child_read_saw_parent = state
+            .vmos
+            .iter()
+            .find(|record| record.handle == id_b)
+            .and_then(|record| {
+                record.vmo.read(0, &mut buf).ok()?;
+                Some(buf[0] == 0xA1)
+            })?;
+        Some((id_a == id_b, child_read_saw_parent))
+    })();
+    if let Some((id_a, id_b)) = created_ids {
+        security_probe_vmo_cleanup(state, PID_A, PID_B, Some(id_a), Some(id_b));
+    } else {
+        security_probe_vmo_cleanup(state, PID_A, PID_B, None, None);
+    }
+    outcome.map(
+        |(object_ids_equal, child_read_saw_parent)| SecurityVmoCollision {
+            object_ids_equal,
+            child_read_saw_parent,
+        },
+    )
+}
+
+fn security_probe_vmo_cleanup(
+    state: &mut MemorySyscallState,
+    pid_a: usize,
+    pid_b: usize,
+    id_a: Option<u32>,
+    id_b: Option<u32>,
+) {
+    state
+        .vmos
+        .retain(|record| Some(record.handle) != id_a && Some(record.handle) != id_b);
+    state
+        .linux_process_resources
+        .retain(|resources| resources.pid != pid_a && resources.pid != pid_b);
+}
+
+/// M0 probe. Close and reopen one slot until the generation space is exhausted.
+/// Returns true when the original encoded handle resolves again.
+pub(crate) fn security_probe_handle_generation_wrap() -> bool {
+    let mut table = HandleNamespace::<u32>::new(1);
+    let Ok(original) = table.insert_encoded(|user| user) else {
+        return false;
+    };
+    let mut current = original;
+    for _ in 0..PROCESS_HANDLE_GENERATION_MAX {
+        if table.close(current, |value| *value).is_err() {
+            return false;
+        }
+        current = match table.insert_encoded(|user| user) {
+            Ok(handle) => handle,
+            Err(_) => return false,
+        };
+        if current == original {
+            return table.lookup(original, |value| *value).is_some();
+        }
+    }
+    table.lookup(original, |value| *value).is_some()
+}
+
 pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32, ()> {
     let state = memory_state();
     let _ = state.process_resources_mut(pid);
-    let handle = state
+    let user = state
         .insert_owned_process_handle(pid, ObjectType::Vmo, rights)
         .map_err(|_| ())?;
+    let object = state
+        .lookup_process_handle(pid, user)
+        .map(|entry| entry.object)
+        .ok_or(())?;
     let mut vmo = Vmo::new_paged_with_resizable(false, 1).ok_or(())?;
     // Boot/kernel helper VMO: not charged to a guest process.
-    vmo.handle = HandleValue(handle);
+    // The record key is the raw object id. The returned value is the encoded
+    // user handle from insert_owned_process_handle.
+    vmo.handle = HandleValue(object);
     state.vmos.push(VmoRecord {
-        handle,
+        handle: object,
         vmo,
         accounted_pid: 0,
         accounted_bytes: 0,
     });
-    Ok(handle)
+    Ok(user)
 }
 
 #[derive(Clone, Copy)]
@@ -7792,15 +8021,36 @@ pub fn sys_pipe2(fds_ptr: usize, flags: usize) -> SysResult {
         return Err(SysError::ENOMEM);
     }
 
-    let (read_handle, write_handle) =
+    let (read_user, write_user) =
         compat::create_pair(ObjectType::LinuxPipe).map_err(|_| SysError::ENOMEM)?;
+    // Process exit drops the handle table, then closes fds under
+    // RawObjectCloseGuard. That guard returns the stored id unchanged, and
+    // compat::close matches it to the raw object. The encoded user handle
+    // from create_pair does not match, so the peer stays open and a blocking
+    // read never sees EOF. sched_setparam/2-1 waits on that pipe.
+    let read_kernel = match fd_handle_from_published(read_user.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(read_user.0);
+            let _ = sys_handle_close(write_user.0);
+            return Err(error);
+        }
+    };
+    let write_kernel = match fd_handle_from_published(write_user.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(read_user.0);
+            let _ = sys_handle_close(write_user.0);
+            return Err(error);
+        }
+    };
     let read_fd = memory_state().alloc_fd_with_flags(
-        read_handle.0,
+        read_kernel,
         LINUX_O_RDONLY | (flags & LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     )?;
     let write_fd = match memory_state().alloc_fd_with_flags(
-        write_handle.0,
+        write_kernel,
         LINUX_O_WRONLY | (flags & LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     ) {
@@ -7856,8 +8106,23 @@ fn close_linux_fd_for_current_process(fd: usize) -> bool {
         // fills, the next library open returns ENOMEM and ld.so exits 127.
         // Named POSIX queues stay in the mqueue table until mq_unlink;
         // only the fd's compatibility object is released here.
+        // `handle` is the raw compatibility id. The encoded slot, when it
+        // differs, is removed after the object close so find_by_object
+        // still works for that close.
+        let encoded_alias = owner.and_then(|pid| {
+            memory_state().process_resources(pid).and_then(|resources| {
+                resources
+                    .handles
+                    .encoded_handle_for_object(handle, process_object_id)
+            })
+        });
         let _ = sys_handle_close(handle);
         if let Some(owner) = owner {
+            if let Some(encoded) = encoded_alias {
+                if encoded != handle {
+                    let _ = memory_state().forget_process_handle(owner, encoded);
+                }
+            }
             let _ = memory_state().forget_process_handle(owner, handle);
         }
     }
@@ -8806,8 +9071,9 @@ pub fn sys_eventfd2(_initval: usize, flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_EVENTFD_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::EventFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::EventFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 const LINUX_EPOLL_CTL_ADD: usize = 1;
@@ -8952,8 +9218,9 @@ pub fn sys_epoll_create1(flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_EPOLL_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::Port).map_err(|_| SysError::ENOMEM)?;
-    let epfd = memory_state().alloc_fd(handle.0, true, true)?;
+    let published = compat::create_object(ObjectType::Port).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    let epfd = memory_state().alloc_fd(stored, true, true)?;
     linux_epoll_alloc_set(epfd)?;
     Ok(epfd)
 }
@@ -9161,7 +9428,16 @@ pub fn sys_openat(dirfd: usize, path: usize, flags: usize, mode: usize) -> SysRe
     }
     let handle = match cached_handle {
         Some((handle, _, _)) => HandleValue(handle),
-        None => compat::create_object(object_type).map_err(|_| SysError::ENOMEM)?,
+        None => {
+            let published = compat::create_object(object_type).map_err(|_| SysError::ENOMEM)?;
+            match fd_handle_from_published(published.0) {
+                Ok(stored) => HandleValue(stored),
+                Err(error) => {
+                    let _ = sys_handle_close(published.0);
+                    return Err(error);
+                }
+            }
+        }
     };
     let state = memory_state();
     let status_flags = flags & (LINUX_O_ACCMODE | LINUX_FCNTL_STATUS_ALLOWED_FLAGS);
@@ -9994,13 +10270,15 @@ pub fn sys_signalfd4(_fd: usize, mask: usize, sizemask: usize, flags: usize) -> 
     if !syscall_logic::user_buffer_valid(mask, sizemask) {
         return Err(SysError::EFAULT);
     }
-    let handle = compat::create_object(ObjectType::SignalFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, false)
+    let published = compat::create_object(ObjectType::SignalFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, false)
 }
 
 pub fn sys_inotify_init1(_flags: usize) -> SysResult {
-    let handle = compat::create_object(ObjectType::Inotify).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, false)
+    let published = compat::create_object(ObjectType::Inotify).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, false)
 }
 
 pub fn sys_inotify_add_watch(fd: usize, path: usize, _mask: usize) -> SysResult {
@@ -10663,9 +10941,10 @@ pub fn sys_socket(domain: usize, socket_type: usize, protocol: usize) -> SysResu
     ) {
         return Err(SysError::ENOMEM);
     }
-    let handle = compat::create_object(linux_socket_object_type(domain, socket_type, protocol))
+    let published = compat::create_object(linux_socket_object_type(domain, socket_type, protocol))
         .map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_socketpair(
@@ -10702,8 +10981,24 @@ pub fn sys_socketpair(
         compat::create_pair(linux_socket_object_type(domain, socket_type, protocol))
             .map_err(|_| SysError::ENOMEM)?
     };
-    let left_fd = memory_state().alloc_fd(left.0, true, true)?;
-    let right_fd = match memory_state().alloc_fd(right.0, true, true) {
+    let left_stored = match fd_handle_from_published(left.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(left.0);
+            let _ = sys_handle_close(right.0);
+            return Err(error);
+        }
+    };
+    let right_stored = match fd_handle_from_published(right.0) {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = sys_handle_close(left.0);
+            let _ = sys_handle_close(right.0);
+            return Err(error);
+        }
+    };
+    let left_fd = memory_state().alloc_fd(left_stored, true, true)?;
+    let right_fd = match memory_state().alloc_fd(right_stored, true, true) {
         Ok(fd) => fd,
         Err(error) => {
             let _ = sys_close(left_fd);
@@ -11015,26 +11310,36 @@ pub fn sys_mq_open(name: usize, flags: usize, _mode: usize, attr: usize) -> SysR
         None
     };
 
-    let handle = compat::create_object(ObjectType::MessageQueue).map_err(|_| SysError::ENOMEM)?;
-    let opened = match linux_mqueue::open_named(&name, handle.0, create, exclusive, requested_attr)
-    {
+    let published =
+        compat::create_object(ObjectType::MessageQueue).map_err(|_| SysError::ENOMEM)?;
+    // `create_object` returns the per-process encoded handle. A fork-cloned
+    // table mints that same encoding for the next slot, so the global mqueue
+    // table must be keyed by the raw compatibility id instead.
+    let kernel = fd_handle_from_published(published.0)?;
+    let opened = match linux_mqueue::open_named(&name, kernel, create, exclusive, requested_attr) {
         Ok(opened) => opened,
         Err(error) => {
-            let _ = sys_handle_close(handle.0);
+            let _ = sys_handle_close(kernel);
+            if let Ok(pid) = linux_process::current_pid() {
+                memory_state().forget_encoded_publish_alias(pid, kernel);
+            }
             return Err(error);
         }
     };
     let _ = (opened.created, opened.attr);
 
     let fd = match memory_state().alloc_fd_with_flags(
-        handle.0,
+        kernel,
         flags & (LINUX_O_ACCMODE | LINUX_O_NONBLOCK),
         flags & LINUX_O_CLOEXEC != 0,
     ) {
         Ok(fd) => fd,
         Err(error) => {
-            linux_mqueue::close_handle(handle.0);
-            let _ = sys_handle_close(handle.0);
+            linux_mqueue::close_handle(kernel);
+            let _ = sys_handle_close(kernel);
+            if let Ok(pid) = linux_process::current_pid() {
+                memory_state().forget_encoded_publish_alias(pid, kernel);
+            }
             return Err(error);
         }
     };
@@ -12244,8 +12549,9 @@ pub fn sys_setitimer(which: usize, new_value: usize, old_value: usize) -> SysRes
 }
 
 pub fn sys_timerfd_create(_clockid: usize, _flags: usize) -> SysResult {
-    let handle = compat::create_object(ObjectType::TimerFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::TimerFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_timerfd_settime(
@@ -13258,9 +13564,14 @@ pub fn sys_vmo_replace_as_executable(handle: u32, _vmex: u32, out_handle: &mut u
         .resolve_handle(handle, ObjectType::Vmo)
         .ok_or(ZxError::ErrNotFound)?;
     let executable_handle = state.alloc_handle();
+    let koid = state
+        .handle_record(handle)
+        .map(|record| record.koid)
+        .unwrap_or(object_handle as u64);
     if !state.register_handle(
         executable_handle,
         object_handle,
+        koid,
         ObjectType::Vmo,
         executable_rights,
     ) {
@@ -14671,8 +14982,9 @@ pub fn sys_memfd_create(name: usize, flags: usize) -> SysResult {
     if !syscall_logic::linux_memfd_flags_valid(flags, LINUX_MEMFD_ALLOWED_FLAGS) {
         return Err(SysError::EINVAL);
     }
-    let handle = compat::create_object(ObjectType::MemFd).map_err(|_| SysError::ENOMEM)?;
-    memory_state().alloc_fd(handle.0, true, true)
+    let published = compat::create_object(ObjectType::MemFd).map_err(|_| SysError::ENOMEM)?;
+    let stored = fd_handle_from_published(published.0)?;
+    memory_state().alloc_fd(stored, true, true)
 }
 
 pub fn sys_membarrier(_cmd: usize, flags: usize, _cpu_id: usize) -> SysResult {

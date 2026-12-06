@@ -157,6 +157,15 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/kernel_objects/campaign_watch_logic_shared.rs`
   - 已证明
     Armed deadline comparison. Serial output and system_reset are not in this file.
+- `src/kernel_objects/cap.rs`
+  - 待证明
+    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step.
+- `src/kernel_objects/cap_lock.rs`
+  - 公理或可信计算基
+    Spinlock trusted computing base for capability globals. SMP replaces this module.
+- `src/kernel_objects/cap_logic_shared.rs`
+  - 待证明
+    Included for `smros_cap_koid_step_body`. The harness function is `verified_koid_step`.
 - `src/kernel_objects/channel.rs`
   - 待证明
 - `src/kernel_objects/compat.rs`
@@ -246,10 +255,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/syscall/handle_namespace_logic_shared.rs`
   - 待证明
-    The Vec slot table is not in the Verus AST. `verified_handle_next_generation` ensures the bumped generation differs from the old one while `gen_max > 1`. `handle_encode_decode_round_trip` checks the prefix `0x4000_0000`, the index, and the generation. `handle_encode_injective` is the injectivity lemma. `lookup` and `close` call `smros_handle_generation_matches_body`.
+    The Vec slot table is not in the Verus AST. `verified_handle_next_generation` returns `None` exactly at `gen_max` and otherwise `generation + 1`. `handle_encode_decode_round_trip` checks the prefix `0x4000_0000`, the index, and the generation. `handle_encode_injective` is the injectivity lemma. `lookup` and `close` call `smros_handle_generation_matches_body` and do not scan by object id.
 - `src/syscall/handle_namespace_logic_shared.rs generation wrap`
   - 规范假设
-    `next_generation` returns 1 once the value exceeds `0x000f_ffff`. A stale handle can match a later occupant of the same slot after that wrap. Single-step inequality is proved; the wrap alias is not.
+    Reaching `PROCESS_HANDLE_GENERATION_MAX` retires the slot. The old wrap to 1 is gone. `el0_resolve_handle` still resolves a non-encoded kernel object id that is already in the caller's table; an encoded value never takes that path.
 - `src/syscall/linux_fork_logic_shared.rs`
   - 待证明
     Included as ordinary Rust for the fork ledger. It is not a Verus proof.
