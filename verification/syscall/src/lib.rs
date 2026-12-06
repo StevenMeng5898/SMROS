@@ -2765,10 +2765,10 @@ fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
         next == 0 ==> !out,
         (next & next.wrapping_sub(1)) != 0 ==> !out,
         held & next != 0 ==> !out,
-        held & 8u8 != 0 ==> !out,
-        next == 8u8 && out ==> held == 0,
-        next == 8u8 && held != 0 ==> !out,
-        out && next != 8u8 ==> held < next,
+        held & 16u8 != 0 ==> !out,
+        next == 16u8 && out ==> held == 0,
+        next == 16u8 && held != 0 ==> !out,
+        out && next != 16u8 ==> held < next,
 {
     smros_lock_order_allows_body!(held, next)
 }

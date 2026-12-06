@@ -15573,15 +15573,31 @@ mod lock_order_logic {
     ));
 
     #[test]
-    fn lock_order_allows_only_task_then_process_then_sched() {
+    fn lock_order_allows_only_kobj_then_task_then_process_then_sched() {
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_TASK));
         assert!(lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_PROCESS));
         assert!(lock_order_allows(LOCK_RANK_TASK | LOCK_RANK_PROCESS, LOCK_RANK_SCHED));
+        // N-6 hotfix F1: kobj is outermost. el0_resolve_handle under a kobj
+        // guard takes task_rt then process_rt; a waiter wake takes sched.
+        assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_KOBJ));
+        assert!(lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_TASK));
+        assert!(lock_order_allows(LOCK_RANK_KOBJ | LOCK_RANK_TASK, LOCK_RANK_PROCESS));
         assert!(lock_order_allows(
+            LOCK_RANK_KOBJ | LOCK_RANK_TASK | LOCK_RANK_PROCESS,
+            LOCK_RANK_SCHED
+        ));
+        assert!(lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_SCHED));
+        // The 07e414b order (kobj innermost) is now rejected in every form.
+        assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_KOBJ));
+        assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_KOBJ));
+        assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_KOBJ));
+        assert!(!lock_order_allows(
             LOCK_RANK_TASK | LOCK_RANK_PROCESS | LOCK_RANK_SCHED,
             LOCK_RANK_KOBJ
         ));
-        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_SCHED));
+        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_KOBJ));
+        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_CAP));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_KOBJ));
         assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_TASK));
@@ -15592,16 +15608,31 @@ mod lock_order_logic {
 
     #[test]
     fn tracker_transitions_count_violations_and_keep_acquire_release_balanced() {
-        let (held, violated) = lock_order_after_acquire(LOCK_RANK_NONE, LOCK_RANK_TASK);
+        let (held, violated) = lock_order_after_acquire(LOCK_RANK_NONE, LOCK_RANK_KOBJ);
         assert!(!violated);
-        assert_eq!(held, LOCK_RANK_TASK);
+        assert_eq!(held, LOCK_RANK_KOBJ);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_TASK);
+        assert!(!violated);
         let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_PROCESS);
         assert!(!violated);
         let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_SCHED);
         assert!(!violated);
-        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_KOBJ);
-        assert!(!violated);
+        let held = lock_order_after_release(held, LOCK_RANK_SCHED);
+        let held = lock_order_after_release(held, LOCK_RANK_PROCESS);
+        let held = lock_order_after_release(held, LOCK_RANK_TASK);
         let held = lock_order_after_release(held, LOCK_RANK_KOBJ);
+        assert_eq!(held, LOCK_RANK_NONE);
+
+        // Taking kobj under task_rt (the 07e414b nesting, reversed ranks) is a violation.
+        let (_, inverted) = lock_order_after_acquire(LOCK_RANK_TASK, LOCK_RANK_KOBJ);
+        assert!(inverted);
+
+        let (held, violated) = lock_order_after_acquire(LOCK_RANK_NONE, LOCK_RANK_TASK);
+        assert!(!violated);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_PROCESS);
+        assert!(!violated);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_SCHED);
+        assert!(!violated);
         let held = lock_order_after_release(held, LOCK_RANK_SCHED);
         let held = lock_order_after_release(held, LOCK_RANK_PROCESS);
         let held = lock_order_after_release(held, LOCK_RANK_TASK);

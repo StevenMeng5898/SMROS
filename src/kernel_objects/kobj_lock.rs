@@ -2,8 +2,11 @@
 //!
 //! Channel, futex, socket, fifo, port, and compat tables are process-global
 //! mutables. SMP may run syscalls on several CPUs; this lock serializes them.
-//! Rank is after SCHED (`LOCK_RANK_KOBJ` = 16): take sched first if both are
-//! needed. Cap stays exclusive and does not nest with this lock.
+//! Rank is OUTERMOST (`LOCK_RANK_KOBJ` = 1, N-6 hotfix F1): table methods may
+//! take task_rt / process_rt (`el0_resolve_handle`) under it; nothing takes
+//! kobj while holding those or sched. Never hold a guard across wake, block or
+//! schedule (F2; checked by `lock_order::assert_not_held`). Cap stays
+//! exclusive and does not nest with this lock.
 
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
