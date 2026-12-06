@@ -1494,6 +1494,29 @@ mod syscall_logic {
     }
 
     #[test]
+    fn one_shot_timer_eagain_slides_the_deadline_forward() {
+        let mut timer = LinuxPosixTimerCore::new(23, LinuxPosixClock::Monotonic, 14, 0);
+        timer
+            .arm(
+                false,
+                100,
+                LinuxPosixTimerSpec {
+                    interval: 0,
+                    value: 10,
+                },
+            )
+            .unwrap();
+        assert_eq!(timer.snapshot(100, 0).value, 10);
+        timer.catch_up_overrun(150, 0);
+        assert_eq!(timer.overrun(), 1);
+        let snapshot = timer.snapshot(150, 0);
+        assert_eq!(snapshot.interval, 0);
+        assert_eq!(snapshot.value, 1);
+        assert!(!timer.expire(150, 0));
+        assert!(timer.expire(151, 0));
+    }
+
+    #[test]
     fn posix_timer_remaining_rounds_up_to_effective_resolution() {
         assert_eq!(
             linux_posix_timer_remaining_rounded(35_202_800, 10_000_000),

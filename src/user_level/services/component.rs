@@ -400,9 +400,18 @@ impl ComponentManager {
     }
 
     fn drain_component_launchers() {
-        // Launchers are created blocked on CPU0. Do not yield the shell into
-        // a Ready EL0 trampoline: exit under preemption never returns.
-        let _ = MAX_PENDING_COMPONENT_LAUNCHES;
+        // Run each Ready launcher until it ERETs and exits. poll_runnable
+        // never WFIs, so a trampoline that does not return cannot park the
+        // shell; the deadline is a backstop if CNTPCT is moving.
+        let deadline = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(20_000_000);
+        let mut spins = 0;
+        while spins < MAX_PENDING_COMPONENT_LAUNCHES.saturating_mul(4) {
+            if crate::kernel_lowlevel::timer::get_nanoseconds() >= deadline {
+                break;
+            }
+            crate::kernel_objects::scheduler::poll_runnable();
+            spins += 1;
+        }
     }
 }
 

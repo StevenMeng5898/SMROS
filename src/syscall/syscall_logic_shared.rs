@@ -870,14 +870,21 @@ impl LinuxPosixTimerCore {
     /// signal clears `notification_pending` before `timer_getoverrun`, so the
     /// read must account for that gap without arming another notification.
     pub(crate) fn catch_up_overrun(&mut self, now_monotonic: u64, now_realtime: u64) {
-        if self.interval == 0 || (!self.notification_pending && !self.precision_deadline_consumed) {
-            return;
-        }
         let Some(deadline) = self.deadline else {
             return;
         };
         let now = Self::now_for(self.deadline_clock, now_monotonic, now_realtime);
         if now < deadline {
+            return;
+        }
+        if self.interval == 0 {
+            // One-shot EAGAIN must not leave the deadline in the past or the
+            // IRQ path retries the same due timer until the delivery cap.
+            self.overrun = self.overrun.saturating_add(1);
+            self.deadline = Some(now.saturating_add(1));
+            return;
+        }
+        if !self.notification_pending && !self.precision_deadline_consumed {
             return;
         }
         let Some(expirations) = now

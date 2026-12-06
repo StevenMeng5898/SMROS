@@ -13277,7 +13277,7 @@ fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
 
 fn wait_guest_progress(deadline_ns: u64, done: impl Fn() -> bool) {
     while !done() && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline_ns {
-        crate::kernel_objects::scheduler::poll_runnable();
+        crate::kernel_objects::scheduler::wait_for_progress();
     }
 }
 

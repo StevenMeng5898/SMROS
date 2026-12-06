@@ -9405,6 +9405,16 @@ fn testsc_component_launchers_keep_a_live_arm64_page_table() {
         start_body.contains("Self::drain_component_launchers()"),
         "Memory Syscall Test must drain leftover EL0 launchers before later host jobs"
     );
+    let drain = braced_body(
+        &component[component
+            .find("fn drain_component_launchers(")
+            .expect("drain_component_launchers")..],
+    );
+    assert!(
+        drain.contains("poll_runnable()"),
+        "component drain must run leftover launchers without parking the shell in WFI"
+    );
+    assert!(!drain.contains("yield_now()"));
 
     let testsc_start = shell.find("fn cmd_test_syscall(").expect("testsc command");
     let testsc = braced_body(&shell[testsc_start..]);

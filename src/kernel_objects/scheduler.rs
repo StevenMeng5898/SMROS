@@ -520,7 +520,7 @@ extern "C" fn sched_sample_worker() -> ! {
             core::hint::spin_loop();
             spin += 1;
         }
-        yield_now();
+        poll_runnable();
         burst += 1;
     }
 
@@ -975,6 +975,17 @@ impl Scheduler {
         initial_state: ThreadState,
     ) -> Option<ThreadId> {
         let _guard = SCHED_LOCK.lock_global();
+        self.create_thread_with_state_locked(entry, name, cpu_affinity, initial_state)
+    }
+
+    fn create_thread_with_state_locked(
+        &mut self,
+        entry: extern "C" fn() -> !,
+        name: &'static str,
+        cpu_affinity: Option<usize>,
+        initial_state: ThreadState,
+    ) -> Option<ThreadId> {
+        debug_assert_sched_held();
         let current_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
         self.reap_deferred_thread_for_cpu(current_cpu);
 
@@ -1026,7 +1037,9 @@ impl Scheduler {
 
                 self.active_threads += 1;
 
-                return Some(ThreadId(i));
+                let id = ThreadId(i);
+                self.kick_ready_thread(id);
+                return Some(id);
             }
         }
 
@@ -1074,6 +1087,7 @@ impl Scheduler {
         self.threads[id.0].wake_pending = false;
         self.set_ready_bit(id.0, true);
         self.suspended_threads[id.0] = false;
+        self.kick_ready_thread(id);
         true
     }
 
@@ -1243,6 +1257,7 @@ impl Scheduler {
                     request_cpu_resched(cpu);
                 }
             }
+            kick_other_cpus();
             return true;
         }
 
@@ -1262,6 +1277,7 @@ impl Scheduler {
                 }
             }
         }
+        kick_other_cpus();
         true
     }
 
@@ -1346,6 +1362,11 @@ impl Scheduler {
 
     pub fn set_thread_priority(&mut self, id: ThreadId, priority: u8) -> bool {
         let _guard = SCHED_LOCK.lock_global();
+        self.set_thread_priority_locked(id, priority)
+    }
+
+    fn set_thread_priority_locked(&mut self, id: ThreadId, priority: u8) -> bool {
+        debug_assert_sched_held();
         if id.0 == 0 || id.0 >= MAX_THREADS || priority == 0 {
             return false;
         }
@@ -1398,6 +1419,7 @@ impl Scheduler {
                 thread.time_slice = 0;
             }
         }
+        self.kick_ready_thread(id);
         true
     }
 
@@ -1460,6 +1482,7 @@ impl Scheduler {
 
     pub fn start_sample_workers(&mut self, requested: usize) -> SchedulerSampleResult {
         SAMPLE_DONE.store(0, core::sync::atomic::Ordering::Release);
+        let _guard = SCHED_LOCK.lock_global();
         let current_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
         self.reap_deferred_thread_for_cpu(current_cpu);
         self.clear_trace();
@@ -1471,23 +1494,25 @@ impl Scheduler {
         let mut created = 0usize;
 
         for slot in 0..wanted {
-            if let Some(id) = self.create_thread_on_cpu(
+            let cpu = slot % online_cpus;
+            if let Some(id) = self.create_thread_with_state_locked(
                 sched_sample_worker,
                 "sched_sample",
-                Some(current_cpu),
+                Some(cpu),
+                ThreadState::Ready,
             ) {
                 let weight = 1 + ((slot / online_cpus) as u32 % 4);
                 let priority = sample_priority_from_weight(weight);
                 let cap = DEFAULT_CREDIT.saturating_mul(weight as i32);
                 let _ = self.set_thread_credit(id, cap, cap, weight);
-                let _ = self.set_thread_priority(id, priority);
+                let _ = self.set_thread_priority_locked(id, priority);
                 let deadline = self
                     .tick_count
                     .saturating_add(DEFAULT_EDF_PERIOD_TICKS as u64)
                     .saturating_sub(u64::from(priority))
                     .saturating_add(slot as u64);
                 let _ = self.set_thread_deadline(id, deadline, DEFAULT_EDF_PERIOD_TICKS);
-                self.push_trace_entry(current_cpu, id.0);
+                self.push_trace_entry(cpu, id.0);
                 created += 1;
             }
         }
@@ -1828,6 +1853,22 @@ impl Scheduler {
 
     fn set_current_on(&mut self, cpu_id: usize, id: ThreadId) {
         crate::kernel_lowlevel::cpu_local::set_current_thread_id_on(cpu_id, id.0);
+    }
+
+    fn kick_ready_thread(&self, id: ThreadId) {
+        if id.0 >= MAX_THREADS {
+            return;
+        }
+        let thread = &self.threads[id.0];
+        if thread.state != ThreadState::Ready {
+            return;
+        }
+        let local = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+        if let Some(cpu) = thread.cpu_affinity {
+            if cpu != local {
+                request_cpu_resched(cpu);
+            }
+        }
     }
 
     /// Reconcile the current-thread marker with a trap frame that interrupted
@@ -2652,6 +2693,47 @@ pub fn poll_runnable() {
     crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
 }
 
+/// Wait for local ready work or a remote progress IPI.
+///
+/// Secondary idle already uses unmasked WFI because `wait_for_interrupt`
+/// masks DAIF and QEMU TCG drops GICv3 SGIs. The shell waiter must do the
+/// same, or a worker that finishes on another CPU never wakes CPU0.
+pub fn wait_for_progress() {
+    crate::user_level::services::posix_test::enforce_timeout();
+    if crate::kernel_objects::campaign_watch::exceeded(
+        crate::kernel_lowlevel::timer::get_nanoseconds(),
+    ) {
+        crate::kernel_objects::campaign_watch::expire_and_reset();
+    }
+    let interrupt_state = crate::kernel_lowlevel::cpu::mask_interrupts();
+    if !yield_should_wfi(current_logical_cpu()) {
+        schedule();
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        return;
+    }
+    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+    #[cfg(target_arch = "aarch64")]
+    {
+        let wake_ns = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
+        crate::kernel_lowlevel::cpu::unmask_timer_interrupts();
+        if crate::kernel_lowlevel::cpu_local::take_need_resched() {
+            return;
+        }
+        unsafe {
+            core::arch::asm!(
+                "dsb sy",
+                "isb",
+                "wfi",
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        let _ = crate::kernel_lowlevel::cpu_local::take_need_resched();
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    crate::kernel_lowlevel::cpu::wait_for_interrupt();
+}
+
 /// Yield the current thread's time slice voluntarily
 pub fn yield_now() {
     // Bound a POSIX test before this thread WFIs. The shell is not the launch
@@ -2723,6 +2805,16 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
 fn request_cpu_resched(cpu_id: usize) {
     crate::kernel_lowlevel::cpu_local::set_need_resched_on(cpu_id);
     crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu_id as u32);
+}
+
+fn kick_other_cpus() {
+    let local = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    let online = core::cmp::max(crate::kernel_lowlevel::smp::online_cpu_count() as usize, 1);
+    for cpu in 0..online.min(MAX_CPUS) {
+        if cpu != local {
+            request_cpu_resched(cpu);
+        }
+    }
 }
 
 /// Perform a context switch to the next thread on a specific CPU

@@ -143,6 +143,7 @@ fn scheduler_writers_take_sched_lock() {
         "pub fn reconcile_current_thread(",
         "pub fn block_current(",
         "pub fn sleep_ticks(",
+        "pub fn start_sample_workers(",
     ] {
         let body = braced_body(&scheduler[scheduler.find(marker).expect(marker)..]);
         assert!(
@@ -193,6 +194,8 @@ fn smoke_and_summarizer_require_sigstress() {
             .expect("summarizer");
     assert!(summary.contains("def _smp_problems("));
     assert!(summary.contains("missing-smp"));
+    let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
+        .expect("scheduler");
     let shell = std::fs::read_to_string(repository.join("src/user_level/services/user_shell.rs"))
         .expect("shell");
     assert!(!shell.contains("fn run_xcpu_signal_cases("));
@@ -203,6 +206,24 @@ fn smoke_and_summarizer_require_sigstress() {
         "testsc must not run sched sample; SKT owns that command"
     );
     assert!(shell.contains("fn run_sched_sample_command("));
+    let wait_progress = braced_body(
+        &shell[shell
+            .find("fn wait_guest_progress(")
+            .expect("wait_guest_progress")..],
+    );
+    assert!(wait_progress.contains("wait_for_progress()"));
+    assert!(!wait_progress.contains("poll_runnable()"));
+    let sample = braced_body(
+        &scheduler[scheduler
+            .find("pub fn start_sample_workers(")
+            .expect("start_sample_workers")..],
+    );
+    assert!(sample.contains("SCHED_LOCK.lock_global()"));
+    assert!(sample.contains("let cpu = slot % online_cpus"));
+    assert!(sample.contains("Some(cpu)"));
+    assert!(!sample.contains("Some(current_cpu)"));
+    assert!(scheduler.contains("fn kick_other_cpus()"));
+    assert!(scheduler.contains("kick_ready_thread("));
     let smp_test = braced_body(
         &shell[shell.find("fn run_smp_test(").expect("run_smp_test")..],
     );
@@ -249,6 +270,27 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(broken.contains("FXFS_DISK=target/smoke/signal-wake-broken-fxfs.img"));
     assert!(broken.contains("SMROS_HERMES_ISOLATED=1"));
     assert!(!broken.contains("FXFS_DISK=smros-fxfs.img"));
+}
+
+#[test]
+fn signal_i2_proof_is_not_a_tautology() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let proof = std::fs::read_to_string(
+        repository.join("verification/kernel_objects/src/lib.rs"),
+    )
+    .expect("kernel object proofs");
+    let start = proof
+        .find("fn verified_signal_i2_holds(")
+        .expect("verified_signal_i2_holds");
+    let spec = proof[start..]
+        .split("fn verified_sched_pick_allowed(")
+        .next()
+        .expect("I2 spec");
+    assert!(
+        spec.contains("!(sched_blocked && !linux_blocked && !token && !complete && !wait_on)"),
+        "I2 ensures must state the invariant, not quote the body macro"
+    );
+    assert!(!spec.contains("out == smros_signal_i2_holds_body!"));
 }
 
 #[test]
