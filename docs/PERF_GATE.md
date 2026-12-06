@@ -3,7 +3,7 @@
 与 `make verus` 并列的第二道门禁。`make verus` 回答“证明对不对”，perf-gate 回答“为了可证明而改写的实现，有没有让系统变慢、变大、变吃内存”。
 它**只比较测量值**，从不改变任何证明分类（已证明 / 待证明 / 公理/可信计算基 / 规范假设 / 超出范围 / 未覆盖）。
 
-- 入口：`make perf-gate`（采集 + 对比 `docs/perf-gate/baseline/CURRENT`），`make perf-gate-baseline`（在 master 上建基线），`make perf-gate-self-test`（只查绝对上限）。
+- 入口：`make perf-gate`（采集 + 对比 `docs/perf-gate/baseline/CURRENT`），`make perf-gate-baseline`（在 master 上建基线），`make perf-gate-self-test`（只查绝对上限）。静态报告需要 `llvm-size`/`llvm-nm`/`llvm-objdump`；`scripts/perf-gate/static_report.py` 先查 PATH，再查 `rustc --print sysroot` 下的 `llvm-tools-preview`（`rustup component add llvm-tools-preview`）。也可用 `LLVM_SIZE`/`LLVM_NM`/`LLVM_OBJDUMP` 覆盖。
 - 采集脚本：`scripts/perf-gate/run.sh`；判定：`scripts/perf-gate/gate.py`；预算：`docs/perf-gate/budgets.json`；豁免：`docs/perf-gate/waivers.json`；固定容量登记：`docs/perf-gate/capacity-registry.json`。
 - 结果写到 `verification/logs/perf-gate/<sha>/`（已被 .gitignore），含 `static.json`、`guest-icount.json`、`guest-mttcg.json`、`meta.json`、`gate/gate.{json,csv,md}` 和全部原始串口日志。
 - 两个剖面（profile），各自构建、各自比较，任何一个 FAIL 即整体 FAIL：

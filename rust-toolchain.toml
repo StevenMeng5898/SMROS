@@ -5,7 +5,7 @@
 # .cargo/config.toml needs nightly and rust-src. Verus does not use this
 # file; it stays on verification/verus-toolchain.env.
 channel = "nightly-2026-03-27"
-components = ["rust-src", "rustfmt"]
+components = ["rust-src", "rustfmt", "llvm-tools-preview"]
 targets = [
     "aarch64-unknown-none",
     "riscv64gc-unknown-none-elf",

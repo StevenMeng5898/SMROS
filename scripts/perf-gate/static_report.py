@@ -15,8 +15,11 @@ Collects (all from real tool output, no estimates except where marked):
 Usage: static_report.py --elf smros.elf [--types types.txt] --out report.json
 """
 import argparse
+import glob
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -79,13 +82,48 @@ KEY_TYPES = [
 SUFFIX = re.compile(r"\s*\(\.llvm\.\d+\)$|\.llvm\.\d+$")
 
 
+def rustc_sysroot():
+    return subprocess.run(
+        ["rustc", "--print", "sysroot"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def llvm_tool(name):
+    """Resolve llvm-size / llvm-nm / llvm-objdump.
+
+    Debian often has no `llvm-size` on PATH. rustup's `llvm-tools-preview`
+    puts them under `$(rustc --print sysroot)/lib/rustlib/*/bin/`.
+    """
+    env_key = name.upper().replace("-", "_")
+    override = os.environ.get(env_key)
+    if override:
+        return override
+    found = shutil.which(name)
+    if found:
+        return found
+    try:
+        matches = glob.glob(os.path.join(rustc_sysroot(), "lib", "rustlib", "*", "bin", name))
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        matches = []
+    if matches:
+        return sorted(matches)[-1]
+    raise FileNotFoundError(
+        f"{name} not found on PATH or in rustc sysroot; "
+        "install llvm-tools-preview (`rustup component add llvm-tools-preview`) "
+        f"or set {env_key}"
+    )
+
+
 def run(cmd):
     return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
 
 
 def sections(elf):
     out = {}
-    for line in run(["llvm-size", "-A", "-d", elf]).splitlines():
+    for line in run([llvm_tool("llvm-size"), "-A", "-d", elf]).splitlines():
         parts = line.split()
         if len(parts) >= 3 and parts[0].startswith(".") and parts[1].isdigit():
             out[parts[0]] = int(parts[1])
@@ -94,7 +132,7 @@ def sections(elf):
 
 def symbols(elf):
     syms = []
-    for line in run(["llvm-nm", "-C", "-S", "--size-sort", elf]).splitlines():
+    for line in run([llvm_tool("llvm-nm"), "-C", "-S", "--size-sort", elf]).splitlines():
         m = re.match(r"^([0-9a-f]+) ([0-9a-f]+) (\w) (.*)$", line)
         if m:
             syms.append({"addr": int(m.group(1), 16), "size": int(m.group(2), 16),
@@ -111,7 +149,7 @@ def parse_disasm(elf):
     """Return {func: {"insns": n, "calls": set, "tail": set, "indirect": n, "frame": n, "dyn": bool}}"""
     funcs = {}
     cur = None
-    text = run(["llvm-objdump", "-d", "-C", "--no-show-raw-insn", "--section=.text", elf])
+    text = run([llvm_tool("llvm-objdump"), "-d", "-C", "--no-show-raw-insn", "--section=.text", elf])
     for line in text.splitlines():
         h = FUNC_HDR.match(line)
         if h:
