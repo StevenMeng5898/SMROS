@@ -115,6 +115,9 @@ static ALLOC_STATE: SyncUnsafeCell<KernelAllocatorState> =
 static ALLOC_LOCK: AtomicBool = AtomicBool::new(false);
 static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
 static HEAP_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+// perf-gate: heap high-water mark (bytes). Updated under ALLOC_LOCK, read-only
+// elsewhere; used by `meminfo` so the memory gate can report peak heap use.
+static HEAP_PEAK: AtomicUsize = AtomicUsize::new(0);
 static ALLOC_SCAN_STEPS: AtomicUsize = AtomicUsize::new(0);
 static ALLOC_LOCK_CONTENTION_REPORTS: AtomicUsize = AtomicUsize::new(0);
 static ALLOC_SCAN_REPORTS: AtomicUsize = AtomicUsize::new(0);
@@ -478,13 +481,27 @@ pub(crate) fn kernel_heap_allocated() -> usize {
     HEAP_ALLOCATED.load(Ordering::Relaxed)
 }
 
+/// perf-gate: highest `kernel_heap_allocated()` value seen since boot.
+pub(crate) fn kernel_heap_peak() -> usize {
+    HEAP_PEAK.load(Ordering::Relaxed)
+}
+
+/// perf-gate: number of kernel heap allocation calls since boot.
+pub(crate) fn kernel_alloc_calls() -> usize {
+    ALLOC_CALLS.load(Ordering::Relaxed)
+}
+
 unsafe impl alloc::alloc::GlobalAlloc for KernelAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let _guard = allocator_lock();
         let ptr = alloc_from_free_list(&mut *ALLOC_STATE.get(), layout);
         if !ptr.is_null() {
             let header = (ptr as usize - size_of::<AllocationHeader>()) as *const AllocationHeader;
-            HEAP_ALLOCATED.fetch_add((*header).block_size, Ordering::Relaxed);
+            let block_size = (*header).block_size;
+            let live = HEAP_ALLOCATED
+                .fetch_add(block_size, Ordering::Relaxed)
+                .saturating_add(block_size);
+            HEAP_PEAK.fetch_max(live, Ordering::Relaxed);
         }
         ptr
     }

@@ -12358,6 +12358,16 @@ fn cmd_meminfo(ctx: &mut ShellContext, _args: &[&str]) {
         &mut ctx.serial,
         crate::kernel_lowlevel::kernel_budget::accounted_total() as u32,
     );
+    ctx.serial.write_str(" peak=");
+    print_number(
+        &mut ctx.serial,
+        crate::kernel_lowlevel::kernel_budget::heap_peak() as u32,
+    );
+    ctx.serial.write_str(" alloc_calls=");
+    print_number(
+        &mut ctx.serial,
+        crate::kernel_lowlevel::kernel_budget::alloc_calls() as u32,
+    );
     ctx.serial.write_str("\n");
 
     ctx.serial.write_str("  Linux VM: maps=");

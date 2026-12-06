@@ -70,6 +70,16 @@ pub fn heap_allocated() -> usize {
     crate::kernel_heap_allocated()
 }
 
+/// perf-gate: kernel heap high-water mark in bytes since boot.
+pub fn heap_peak() -> usize {
+    crate::kernel_heap_peak()
+}
+
+/// perf-gate: kernel heap allocation calls since boot.
+pub fn alloc_calls() -> usize {
+    crate::kernel_alloc_calls()
+}
+
 pub fn reserve_bytes() -> usize {
     KERNEL_BUDGET_RESERVE_BYTES
 }
