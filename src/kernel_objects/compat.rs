@@ -509,6 +509,12 @@ impl CompatObjectTable {
 
 static mut COMPAT_OBJECT_TABLE: CompatObjectTable = CompatObjectTable::new();
 
+#[cfg(not(test))]
+pub fn table() -> super::kobj_lock::KobjTableGuard<CompatObjectTable> {
+    super::kobj_lock::lock_table(unsafe { &mut COMPAT_OBJECT_TABLE })
+}
+
+#[cfg(test)]
 pub fn table() -> &'static mut CompatObjectTable {
     unsafe { &mut COMPAT_OBJECT_TABLE }
 }

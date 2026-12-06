@@ -1,5 +1,5 @@
 //! Runtime lock-order tracker. Panic on inverted ranks
-//! (`task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
+//! (`task_rt → process_rt → SCHED_LOCK → kobj`; cap is exclusive).
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 

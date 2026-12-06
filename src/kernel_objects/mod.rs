@@ -28,6 +28,7 @@ pub(crate) mod futex_logic;
 pub mod handle;
 pub mod hypervisor;
 pub mod job;
+pub mod kobj_lock;
 pub mod log;
 pub(crate) mod object_logic;
 pub mod port;

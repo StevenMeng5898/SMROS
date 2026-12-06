@@ -439,6 +439,12 @@ impl FifoTable {
 
 static mut FIFO_TABLE: FifoTable = FifoTable::new();
 
+#[cfg(not(test))]
+pub fn fifo_table() -> super::kobj_lock::KobjTableGuard<FifoTable> {
+    super::kobj_lock::lock_table(unsafe { &mut FIFO_TABLE })
+}
+
+#[cfg(test)]
 pub fn fifo_table() -> &'static mut FifoTable {
     unsafe { &mut FIFO_TABLE }
 }

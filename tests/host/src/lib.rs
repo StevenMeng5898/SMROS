@@ -15554,6 +15554,11 @@ mod lock_order_logic {
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_TASK));
         assert!(lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_PROCESS));
         assert!(lock_order_allows(LOCK_RANK_TASK | LOCK_RANK_PROCESS, LOCK_RANK_SCHED));
+        assert!(lock_order_allows(
+            LOCK_RANK_TASK | LOCK_RANK_PROCESS | LOCK_RANK_SCHED,
+            LOCK_RANK_KOBJ
+        ));
+        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_SCHED));
         assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_TASK));
@@ -15571,6 +15576,9 @@ mod lock_order_logic {
         assert!(!violated);
         let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_SCHED);
         assert!(!violated);
+        let (held, violated) = lock_order_after_acquire(held, LOCK_RANK_KOBJ);
+        assert!(!violated);
+        let held = lock_order_after_release(held, LOCK_RANK_KOBJ);
         let held = lock_order_after_release(held, LOCK_RANK_SCHED);
         let held = lock_order_after_release(held, LOCK_RANK_PROCESS);
         let held = lock_order_after_release(held, LOCK_RANK_TASK);

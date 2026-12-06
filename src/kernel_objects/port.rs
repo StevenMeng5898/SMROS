@@ -432,6 +432,12 @@ impl PortTable {
 
 static mut PORT_TABLE: PortTable = PortTable::new();
 
+#[cfg(not(test))]
+pub fn port_table() -> super::kobj_lock::KobjTableGuard<PortTable> {
+    super::kobj_lock::lock_table(unsafe { &mut PORT_TABLE })
+}
+
+#[cfg(test)]
 pub fn port_table() -> &'static mut PortTable {
     unsafe { &mut PORT_TABLE }
 }

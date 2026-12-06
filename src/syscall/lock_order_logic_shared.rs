@@ -1,5 +1,5 @@
-// Unique global lock rank: task_rt → process_rt → sched.
-// Cap is a separate class and must not nest with these three.
+// Unique global lock rank: task_rt → process_rt → sched → kobj.
+// Cap is a separate class and must not nest with these four.
 
 pub const LOCK_RANK_NONE: u8 = 0;
 pub const LOCK_RANK_TASK: u8 = 1 << 0;
@@ -7,6 +7,8 @@ pub const LOCK_RANK_PROCESS: u8 = 1 << 1;
 pub const LOCK_RANK_SCHED: u8 = 1 << 2;
 #[allow(dead_code)]
 pub const LOCK_RANK_CAP: u8 = 1 << 3;
+#[allow(dead_code)]
+pub const LOCK_RANK_KOBJ: u8 = 1 << 4;
 
 /// `held` is a bitmask of ranks already owned on this CPU. `next` is one rank.
 /// Held ranks must all be strictly less than `next`. Cap is exclusive. The

@@ -197,6 +197,12 @@ impl FutexTable {
 
 static mut FUTEX_TABLE: FutexTable = FutexTable::new();
 
+#[cfg(not(test))]
+pub fn futex_table() -> super::kobj_lock::KobjTableGuard<FutexTable> {
+    super::kobj_lock::lock_table(unsafe { &mut FUTEX_TABLE })
+}
+
+#[cfg(test)]
 pub fn futex_table() -> &'static mut FutexTable {
     unsafe { &mut FUTEX_TABLE }
 }

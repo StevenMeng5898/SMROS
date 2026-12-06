@@ -430,6 +430,12 @@ pub fn init() {
 }
 
 /// Get global channel table
+#[cfg(not(test))]
+pub fn channel_table() -> super::kobj_lock::KobjTableGuard<ChannelTable> {
+    super::kobj_lock::lock_table(unsafe { &mut CHANNEL_TABLE })
+}
+
+#[cfg(test)]
 pub fn channel_table() -> &'static mut ChannelTable {
     unsafe { &mut CHANNEL_TABLE }
 }

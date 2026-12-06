@@ -759,6 +759,12 @@ impl SocketTable {
 
 static mut SOCKET_TABLE: SocketTable = SocketTable::new();
 
+#[cfg(not(test))]
+pub fn socket_table() -> super::kobj_lock::KobjTableGuard<SocketTable> {
+    super::kobj_lock::lock_table(unsafe { &mut SOCKET_TABLE })
+}
+
+#[cfg(test)]
 pub fn socket_table() -> &'static mut SocketTable {
     unsafe { &mut SOCKET_TABLE }
 }

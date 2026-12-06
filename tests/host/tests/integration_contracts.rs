@@ -6979,6 +6979,17 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .expect("read Linux process runtime");
     assert!(process.contains("note_acquire(super::lock_order::LOCK_RANK_PROCESS)"));
     assert!(lock_body.contains("note_acquire(") && lock_body.contains("LOCK_RANK_SCHED"));
+    let kobj = std::fs::read_to_string(repository.join("src/kernel_objects/kobj_lock.rs"))
+        .expect("kobj lock");
+    assert!(kobj.contains("LOCK_RANK_KOBJ"));
+    assert!(kobj.contains("mask_interrupts()"));
+    assert!(kobj.contains("owner_cpu"));
+    let channel = std::fs::read_to_string(repository.join("src/kernel_objects/channel.rs"))
+        .expect("channel");
+    assert!(channel.contains("kobj_lock::lock_table"));
+    let futex = std::fs::read_to_string(repository.join("src/kernel_objects/futex.rs"))
+        .expect("futex");
+    assert!(futex.contains("kobj_lock::lock_table"));
     let timer = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/timer.rs"))
         .expect("read ARM64 timer");
     let arm_start = timer
