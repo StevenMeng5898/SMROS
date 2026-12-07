@@ -12,7 +12,12 @@
 #include <time.h>
 
 static int p[2], q[2];
-static void msg(const char *s) { (void)write(1, s, strlen(s)); }
+static void msg(const char *s) {
+  size_t n = strlen(s);
+  if (write(1, s, n) != (ssize_t)n) {
+    _exit(1);
+  }
+}
 static void nap(long ms) { struct timespec t = {0, ms * 1000000L}; nanosleep(&t, 0); }
 
 static void *reader(void *arg) {
@@ -61,7 +66,7 @@ int main(void) {
   pthread_create(&tr, 0, reader, &res);
   nap(50);
   c = 'w';
-  (void)write(p[1], &c, 1);
+  if (write(p[1], &c, 1) != 1) { msg("PIPESMOKE P2 write failed\n"); return 6; }
   pthread_join(tr, 0);
   if (res != 1) { msg("PIPESMOKE FAIL P2\n"); return 6; }
   msg("PIPESMOKE P2 ok\n");
