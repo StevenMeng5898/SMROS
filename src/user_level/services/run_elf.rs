@@ -172,20 +172,6 @@ fn with_run_state<R>(operation: impl FnOnce(&mut RunState) -> R) -> R {
     result
 }
 
-fn start_launch(
-    request: user_logic::RunElfActiveRequest<RunLaunchInputs, fxfs::FxfsPersistGuard>,
-) -> Result<user_logic::RunElfLaunchId, RunElfError> {
-    match with_run_state(|state| {
-        user_logic::run_elf_start_transition(state, request, || {
-            syscall::reset_linux_process_state()
-        })
-    }) {
-        user_logic::RunElfStart::Started(launch_id) => Ok(launch_id),
-        user_logic::RunElfStart::Busy(_) => Err(RunElfError::Busy),
-        user_logic::RunElfStart::Exhausted(_) => Err(RunElfError::Busy),
-    }
-}
-
 pub fn spawn(path: String, argv: Vec<String>) -> Result<(), RunElfError> {
     spawn_observed(path, argv, Vec::new(), RunObserver::Shell)
 }
@@ -200,29 +186,32 @@ pub fn spawn_observed(
         return Err(RunElfError::InvalidEnvironment);
     }
 
-    let request = user_logic::RunElfActiveRequest::new(RunLaunchInputs {
-        path: path.clone(),
-        argv: argv.clone(),
-        env: env.clone(),
+    let mut request = user_logic::RunElfActiveRequest::new(RunLaunchInputs {
+        path,
+        argv,
+        env,
         observer,
         start_tick: timer::get_tick_count(),
     });
-    let launch_id = match start_launch(request) {
-        Ok(launch_id) => launch_id,
-        Err(RunElfError::Busy) => {
-            // A timed-out POSIX/guest launch can leave the slot occupied on
-            // CPU0 while idle on another CPU records the timeout. Drop it
-            // once and retry so the rest of the suite is not Busy.
-            abandon_active_launch();
-            start_launch(user_logic::RunElfActiveRequest::new(RunLaunchInputs {
-                path,
-                argv,
-                env,
-                observer,
-                start_tick: timer::get_tick_count(),
-            }))?
+    let mut retried_busy = false;
+    let launch_id = loop {
+        match with_run_state(|state| {
+            user_logic::run_elf_start_transition(state, request, || {
+                syscall::reset_linux_process_state()
+            })
+        }) {
+            user_logic::RunElfStart::Started(launch_id) => break launch_id,
+            user_logic::RunElfStart::Busy(returned) if !retried_busy => {
+                // A timed-out POSIX/guest launch can leave the CPU0 slot
+                // occupied. Drop it once and retry so later tests are not Busy.
+                abandon_active_launch();
+                retried_busy = true;
+                request = returned;
+            }
+            user_logic::RunElfStart::Busy(_) | user_logic::RunElfStart::Exhausted(_) => {
+                return Err(RunElfError::Busy);
+            }
         }
-        Err(err) => return Err(err),
     };
 
     let persist_guard = fxfs::suspend_persist();
