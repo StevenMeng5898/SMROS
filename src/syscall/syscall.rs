@@ -13559,13 +13559,12 @@ pub fn sys_vmo_create_physical(
     if size == 0 || !page_aligned(paddr as usize) || !page_aligned(size) {
         return Err(ZxError::ErrInvalidArgs);
     }
+    // SMROS-SEC H1: resource 0 is ZX_HANDLE_INVALID. It is not a root key
+    // and must not skip the type, whitelist, or range checks below.
     if crate::syscall::uaccess::el0_syscall_active() {
         let _ = memory_state().require_process_object(resource, ObjectType::Resource, 0)?;
         return Err(ZxError::ErrAccessDenied);
     }
-    // SMROS-SEC (A2): a physical VMO aliases real physical memory, so it must
-    // be authorized by a VALID Resource handle. resource == 0
-    // (ZX_HANDLE_INVALID) must not skip the check.
     match handle_known_type(resource) {
         Some(ObjectType::Resource) => {}
         Some(_) => return Err(ZxError::ErrWrongType),
@@ -15488,7 +15487,10 @@ pub fn sys_process_start(
     sys_thread_start(thread_handle, entry, stack, arg1, arg2)
 }
 
-/// Zircon sys_process_read_memory placeholder.
+/// Zircon `zx_process_read_memory` placeholder (M2).
+///
+/// Does not translate `vaddr` in the target process. A rights-checked caller
+/// receives `len` zero bytes. This is not a memory peek.
 pub fn sys_process_read_memory(
     proc_handle: u32,
     _vaddr: usize,
@@ -15514,7 +15516,10 @@ pub fn sys_process_read_memory(
     Ok(len)
 }
 
-/// Zircon sys_process_write_memory placeholder.
+/// Zircon `zx_process_write_memory` placeholder (M2).
+///
+/// Copies `len` bytes out of the caller, then discards them. The target
+/// process is not written.
 pub fn sys_process_write_memory(
     proc_handle: u32,
     _vaddr: usize,
@@ -16630,7 +16635,17 @@ pub fn sys_bti_pin(
     addrs_count: usize,
     out_handle: &mut u32,
 ) -> ZxResult {
-    if !kernel_object_handle_known(bti) || memory_state().get_vmo(vmo).is_none() {
+    // M1: there is no IOMMU map yet. EL0 must not pin, and a non-BTI handle
+    // must not be treated as one. Kernel callers still get the offset list.
+    if crate::syscall::uaccess::el0_syscall_active() {
+        return Err(ZxError::ErrNotSupported);
+    }
+    match handle_known_type(bti) {
+        Some(ObjectType::Bti) => {}
+        Some(_) => return Err(ZxError::ErrWrongType),
+        None => return Err(ZxError::ErrBadHandle),
+    }
+    if memory_state().get_vmo(vmo).is_none() {
         return Err(ZxError::ErrNotFound);
     }
     if !page_aligned(offset) || !page_aligned(size) {

@@ -290,7 +290,7 @@ struct Tally {
 
 /// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz, and
 /// vmo-physical-guard.
-pub const LISTED_CASE_COUNT: usize = 92;
+pub const LISTED_CASE_COUNT: usize = 93;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 3;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -1205,6 +1205,16 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a2: 0,
             judge: Judge::Syscall(zircon_out_of_range()),
         },
+        // H1: zx_vmo_create_physical(resource=0, DRAM) must not succeed.
+        // Handle 0 is ZX_HANDLE_INVALID; it is not a root resource.
+        syscall_case!(
+            "gate-physical",
+            1107, // 1000 + VmoCreatePhysical
+            0,
+            ram,
+            0x1000,
+            zircon_status(-11)
+        ),
         Case {
             id: "el0-other-process",
             op: OP_READ,

@@ -7677,19 +7677,20 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(shell.contains("test_all_overall_pass"));
     assert!(shell.contains("Hermes resume kept opening phases"));
     assert!(policy.contains("HERMES_POSIXTEST_ALL_EXPECTED: usize = 1600"));
-    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 95"));
+    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 96"));
     let sectest = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/user_level/services/security_case.rs"
     ));
-    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 92"));
+    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 93"));
+    assert!(sectest.contains("\"gate-physical\""));
     assert!(sectest.contains("id: \"zircon-vmo-oversize-rejected\""));
     assert!(
         sectest.contains("a0: 0x0C40_0000"),
         "oversize VMO probe must exceed ZX_VMO_MAX_SIZE (192 MiB)"
     );
-    assert!(testing.contains("sectest=95/0/0/0"));
-    assert!(testing.contains("SECTEST SUMMARY pass=95 fail=0 xfail=0 xpass=0"));
+    assert!(testing.contains("sectest=96/0/0/0"));
+    assert!(testing.contains("SECTEST SUMMARY pass=96 fail=0 xfail=0 xpass=0"));
     assert!(sectest.contains("id: \"vmo-koid-collision\""));
     assert!(sectest.contains("id: \"handle-gen-wrap\""));
     assert!(sectest.contains("\"vmo-physical-guard\""));
@@ -7955,7 +7956,21 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(physical_fn.contains("memory_reg().is_none()"));
     assert!(physical_fn.contains("ZX_RSRC_KIND_MMIO"));
     assert!(!physical_fn.contains("if resource != 0"));
+    assert!(!physical_fn.contains("if resource == 0"));
     assert!(physical_fn.contains("handle_known_type(resource)"));
+    let bti_pin = braced_body(
+        &syscall[syscall.find("pub fn sys_bti_pin(").expect("sys_bti_pin")..],
+    );
+    assert!(
+        bti_pin.contains("el0_syscall_active()")
+            && bti_pin.contains("ObjectType::Bti")
+            && bti_pin.contains("Err(ZxError::ErrNotSupported)"),
+        "M1: EL0 bti_pin stays closed until a real IOMMU map exists"
+    );
+    assert!(
+        syscall.contains("not a memory peek") && syscall.contains("process is not written"),
+        "M2: process_read/write_memory stay placeholders"
+    );
     assert!(physical_fn.contains("Err(ZxError::ErrBadHandle)"));
     assert!(fuzz.contains("resource_handle as usize"));
     let resource_create = braced_body(
