@@ -190,6 +190,9 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 已证明
 - `src/kernel_objects/job.rs`
   - 待证明
+- `src/kernel_objects/kobj_lock.rs`
+  - 公理或可信计算基
+    Unverified IRQ-masking reentrant spinlock for the Zircon object tables (N-6). Trusted, not proved: mutual exclusion, the reentrant `&'static mut` guard aliasing (N-6 F4, open), and the CPU-id read before IRQ masking (N-6 F5, open). Rank order is checked at runtime by `lock_order` only.
 - `src/kernel_objects/log.rs`
   - 待证明
 - `src/kernel_objects/log_logic_shared.rs`
