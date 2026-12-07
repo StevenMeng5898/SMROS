@@ -7659,6 +7659,15 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(sectest.contains("id: \"vmo-koid-collision\""));
     assert!(sectest.contains("id: \"handle-gen-wrap\""));
     assert!(sectest.contains("id: \"vmo-physical-guard\"") || sectest.contains("\"vmo-physical-guard\""));
+    let physical_guard = braced_body(
+        &sectest[sectest
+            .find("fn run_vmo_physical_case(")
+            .expect("run_vmo_physical_case")..],
+    );
+    assert!(physical_guard.contains("sys_resource_create("));
+    assert!(physical_guard.contains("must_fail(0,"));
+    assert!(physical_guard.contains("gicd_base()"));
+    assert!(physical_guard.contains("virtio_mmio_reg(0)"));
     assert!(policy.contains("\"skip\" => false"));
     assert!(
         policy.contains("[\"test\", \"getpid/1-1.c\"] => HermesShellPolicy::Allowed"),
@@ -7907,14 +7916,39 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(physical_fn.contains("Err(ZxError::ErrInvalidArgs)"));
     assert!(physical_fn.contains("el0_syscall_active()"));
     assert!(physical_fn.contains("physical_vmo_range_allowed(paddr, size)"));
+    assert!(physical_fn.contains("physical_resource_authorizes(resource, paddr, size)"));
+    assert!(physical_fn.contains("memory_reg().is_none()"));
+    assert!(physical_fn.contains("ZX_RSRC_KIND_MMIO"));
     assert!(!physical_fn.contains("if resource != 0"));
     assert!(physical_fn.contains("handle_known_type(resource)"));
     assert!(physical_fn.contains("Err(ZxError::ErrBadHandle)"));
     assert!(fuzz.contains("resource_handle as usize"));
+    let resource_create = braced_body(
+        &syscall[syscall
+            .find("pub fn sys_resource_create(")
+            .expect("sys_resource_create")..],
+    );
+    assert!(resource_create.contains("set_property(handle, base)"));
+    assert!(resource_create.contains("set_state_value(handle, size as u64)"));
+    assert!(!resource_create.contains("options != 0"));
 
     let vmo = std::fs::read_to_string(repository.join("src/kernel_objects/vmo.rs"))
         .expect("read VMO implementation");
     assert!(vmo.contains("fn physical_range_allowed("));
+    let allowed = braced_body(
+        &vmo[vmo
+            .find("pub(crate) fn physical_range_allowed(")
+            .expect("physical_range_allowed")..],
+    );
+    assert!(
+        allowed.contains("memory_reg()") && allowed.contains("return false"),
+        "empty memory_reg must fail closed instead of skipping DRAM"
+    );
+    assert!(
+        !allowed.contains("gicd_base()") || allowed.contains("return false"),
+        "GIC windows are kernel-owned and must not be grantable MMIO"
+    );
+    assert!(allowed.contains("range_within(start, size, uart, uart_len)"));
     assert!(braced_body(
         &vmo[vmo.find("pub fn new_physical(").expect("new_physical")..]
     )

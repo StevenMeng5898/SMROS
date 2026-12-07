@@ -2047,8 +2047,14 @@ fn seed_fuzz_state(state: &mut FuzzState) {
     {
         state.seed_handle(handle);
     }
-    if sys_resource_create(0, 0, 0, 0, state.arena.name_ptr(), 10, &mut handle).is_ok() {
-        state.seed_handle(handle);
+    {
+        let uart = crate::kernel_lowlevel::drivers::uart_base() as u64;
+        let uart_size = crate::kernel_lowlevel::drivers::uart_size();
+        if sys_resource_create(0, 0, uart, uart_size, state.arena.name_ptr(), 10, &mut handle)
+            .is_ok()
+        {
+            state.seed_handle(handle);
+        }
     }
     if sys_pci_get_nth_device(0, 0, state.arena.scratch_ptr(), &mut handle).is_ok() {
         state.seed_handle(handle);

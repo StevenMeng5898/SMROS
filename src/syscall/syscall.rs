@@ -13489,23 +13489,47 @@ pub fn sys_vmo_create_child(
 ///
 /// Kernel/fuzz dispatch may name a page-aligned physical range. EL0 still
 /// needs a live resource handle; an unprivileged caller is denied.
-/// Reject physical-VMO source ranges that overflow or overlap kernel-managed
-/// RAM. Physical VMOs are only meant to map device MMIO, which lives outside
-/// the DRAM window the platform reports; mapping RAM would let the VMO alias
-/// kernel or other-guest memory. See sys_vmo_create_physical (SMROS-SEC A2).
+/// Reject physical-VMO source ranges that overflow, overlap DRAM, or hit
+/// kernel-owned MMIO (GIC, virtio). A missing `memory_reg()` fails closed.
+/// A Resource handle must be MMIO (or ROOT) and its recorded range must
+/// cover the request, like Zircon. See sys_vmo_create_physical (SMROS-SEC A2).
+const ZX_RSRC_KIND_MMIO: u32 = 0;
+const ZX_RSRC_KIND_ROOT: u32 = 3;
+const ZX_RSRC_KIND_COUNT: u32 = 6;
+const ZX_RSRC_KIND_MASK: u32 = 0xFFFF;
+
 fn physical_vmo_range_allowed(paddr: u64, size: usize) -> ZxResult {
     let start = paddr as usize;
-    let end = start.checked_add(size).ok_or(ZxError::ErrOutOfRange)?;
-    if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
-        let ram_end = ram
-            .base
-            .checked_add(ram.size)
-            .ok_or(ZxError::ErrOutOfRange)?;
-        if start < ram_end && ram.base < end {
-            return Err(ZxError::ErrAccessDenied);
-        }
+    let _end = start.checked_add(size).ok_or(ZxError::ErrOutOfRange)?;
+    if crate::kernel_lowlevel::drivers::memory_reg().is_none() {
+        return Err(ZxError::ErrAccessDenied);
     }
-    Ok(())
+    if Vmo::physical_range_allowed(paddr, size) {
+        Ok(())
+    } else {
+        Err(ZxError::ErrAccessDenied)
+    }
+}
+
+fn physical_resource_authorizes(resource: u32, paddr: u64, size: usize) -> ZxResult {
+    let handle = HandleValue(resource);
+    let kind = compat::table()
+        .options(handle)
+        .unwrap_or(0)
+        & ZX_RSRC_KIND_MASK;
+    if kind == ZX_RSRC_KIND_ROOT {
+        return Ok(());
+    }
+    if kind != ZX_RSRC_KIND_MMIO {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    let base = compat::table().property(handle).unwrap_or(0) as usize;
+    let span = compat::table().state_value(handle).unwrap_or(0) as usize;
+    if crate::kernel_objects::object_logic::range_within(paddr as usize, size, base, span) {
+        Ok(())
+    } else {
+        Err(ZxError::ErrAccessDenied)
+    }
 }
 
 pub fn sys_vmo_create_physical(
@@ -13531,6 +13555,10 @@ pub fn sys_vmo_create_physical(
     }
     let size = vmo_create_size(size as u64)?;
     physical_vmo_range_allowed(paddr, size)?;
+    physical_resource_authorizes(resource, paddr, size)?;
+    if !Vmo::physical_range_allowed(paddr, size) {
+        return Err(ZxError::ErrAccessDenied);
+    }
     let accounted = vmo_account_create(size)?;
     let vmo = match Vmo::new_physical(paddr, size) {
         Some(vmo) => vmo,
@@ -16349,19 +16377,55 @@ pub fn sys_debuglog_read(handle: u32, options: u32, buffer: usize, len: usize) -
 pub fn sys_resource_create(
     parent: u32,
     options: u32,
-    _base: u64,
-    _size: usize,
+    base: u64,
+    size: usize,
     _name: usize,
     name_len: usize,
     out_handle: &mut u32,
 ) -> ZxResult {
-    if options != 0 || (parent != 0 && !kernel_object_handle_known(parent)) {
+    let kind = options & ZX_RSRC_KIND_MASK;
+    if kind >= ZX_RSRC_KIND_COUNT {
         return Err(ZxError::ErrInvalidArgs);
+    }
+    if kind == ZX_RSRC_KIND_ROOT {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    if parent != 0 {
+        match handle_known_type(parent) {
+            Some(ObjectType::Resource) => {
+                let parent_handle = HandleValue(parent);
+                let parent_kind = compat::table()
+                    .options(parent_handle)
+                    .unwrap_or(0)
+                    & ZX_RSRC_KIND_MASK;
+                if parent_kind != ZX_RSRC_KIND_ROOT && parent_kind != kind {
+                    return Err(ZxError::ErrAccessDenied);
+                }
+                if parent_kind == ZX_RSRC_KIND_MMIO {
+                    let parent_base = compat::table().property(parent_handle).unwrap_or(0) as usize;
+                    let parent_size =
+                        compat::table().state_value(parent_handle).unwrap_or(0) as usize;
+                    if !crate::kernel_objects::object_logic::range_within(
+                        base as usize,
+                        size,
+                        parent_base,
+                        parent_size,
+                    ) {
+                        return Err(ZxError::ErrAccessDenied);
+                    }
+                }
+            }
+            Some(_) => return Err(ZxError::ErrWrongType),
+            None => return Err(ZxError::ErrBadHandle),
+        }
     }
     if name_len > 32 {
         return Err(ZxError::ErrOutOfRange);
     }
-    *out_handle = compat::create_object(ObjectType::Resource)?.0;
+    let handle = compat::create_object_with_options(ObjectType::Resource, kind)?;
+    let _ = compat::table().set_property(handle, base);
+    let _ = compat::table().set_state_value(handle, size as u64);
+    *out_handle = handle.0;
     Ok(())
 }
 

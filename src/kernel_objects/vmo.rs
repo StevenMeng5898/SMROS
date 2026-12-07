@@ -71,54 +71,46 @@ impl Vmo {
         Some(pfns)
     }
 
-    fn physical_range_allowed(paddr: u64, size: usize) -> bool {
-        let Some(last) = (size as u64)
-            .checked_sub(1)
-            .and_then(|offset| paddr.checked_add(offset))
-        else {
+    /// Grantable physical-VMO sources: UART MMIO only. DRAM, GIC, and virtio
+    /// are kernel-owned; an empty `memory_reg()` fails closed.
+    pub(crate) fn physical_range_allowed(paddr: u64, size: usize) -> bool {
+        if size == 0 {
+            return false;
+        }
+        let start = paddr as usize;
+        let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() else {
             return false;
         };
-        if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
-            let ram_start = ram.base as u64;
-            let ram_end = ram_start.saturating_add(ram.size as u64);
-            if paddr < ram_end && ram_start <= last {
-                return false;
-            }
+        if object_logic::ranges_overlap(start, size, ram.base, ram.size) {
+            return false;
         }
-        let window = |base: usize, len: usize| {
-            if base == 0 || len == 0 {
-                return false;
-            }
-            let start = base as u64;
-            let end = start.saturating_add(len as u64);
-            paddr >= start && last < end
+        let overlaps = |base: usize, len: usize| {
+            base != 0 && len != 0 && object_logic::ranges_overlap(start, size, base, len)
         };
-        if window(
-            crate::kernel_lowlevel::drivers::uart_base(),
-            crate::kernel_lowlevel::drivers::uart_size(),
-        ) {
-            return true;
-        }
         #[cfg(target_arch = "aarch64")]
         {
-            if window(
+            if overlaps(
                 crate::kernel_lowlevel::drivers::gicd_base(),
                 crate::kernel_lowlevel::drivers::gicd_size(),
-            ) || window(
+            ) || overlaps(
                 crate::kernel_lowlevel::drivers::gicr_base(),
                 crate::kernel_lowlevel::drivers::gicr_size(),
             ) {
-                return true;
+                return false;
             }
         }
         for index in 0..32 {
             if let Some(reg) = crate::kernel_lowlevel::drivers::virtio_mmio_reg(index) {
-                if window(reg.base, reg.size) {
-                    return true;
+                if overlaps(reg.base, reg.size) {
+                    return false;
                 }
             }
         }
-        false
+        let uart = crate::kernel_lowlevel::drivers::uart_base();
+        let uart_len = crate::kernel_lowlevel::drivers::uart_size();
+        uart != 0
+            && uart_len != 0
+            && object_logic::range_within(start, size, uart, uart_len)
     }
 
     fn alloc_physical_pfns(paddr: u64, page_count: usize) -> Option<Vec<Option<u64>>> {

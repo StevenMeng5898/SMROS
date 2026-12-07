@@ -588,24 +588,100 @@ fn run_vmo_physical(serial: &mut Serial) {
 }
 
 /// Kernel-context regression guard: `sys_vmo_create_physical` is EL0-rejected,
-/// so these probes call it directly. Both must fail when `resource == 0`.
+/// so these probes call it directly. `resource == 0` must fail, and a live
+/// Resource handle must not authorize DRAM, GIC, or virtio. Kind/range must
+/// cover the request (Zircon-style); a dummy Resource is not a root key.
 fn run_vmo_physical_case() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
-        use crate::syscall::syscall::{sys_handle_close, sys_vmo_create_physical};
+        use crate::kernel_lowlevel::drivers;
+        use crate::syscall::syscall::{
+            sys_handle_close, sys_resource_create, sys_vmo_create_physical,
+        };
         let page = PAGE_SIZE as usize;
-        let mut h1: u32 = 0;
-        if sys_vmo_create_physical(0, 0x0900_0000, page, &mut h1).is_ok() {
-            let _ = sys_handle_close(h1);
+        let must_fail = |resource: u32, paddr: u64| {
+            let mut handle = 0u32;
+            if sys_vmo_create_physical(resource, paddr, page, &mut handle).is_ok() {
+                let _ = sys_handle_close(handle);
+                false
+            } else {
+                true
+            }
+        };
+        if !must_fail(0, 0x0900_0000) {
             return false;
         }
-        if let Some(ram) = crate::kernel_lowlevel::drivers::memory_reg() {
-            let mut h2: u32 = 0;
-            if sys_vmo_create_physical(0, ram.base as u64, page, &mut h2).is_ok() {
-                let _ = sys_handle_close(h2);
+        let Some(ram) = drivers::memory_reg() else {
+            return false;
+        };
+        if !must_fail(0, ram.base as u64) {
+            return false;
+        }
+
+        let mut dummy = 0u32;
+        if sys_resource_create(0, 0, 0, 0, 0, 0, &mut dummy).is_err() {
+            return false;
+        }
+        if !must_fail(dummy, 0x0900_0000)
+            || !must_fail(dummy, ram.base as u64)
+            || !must_fail(dummy, drivers::uart_base() as u64)
+        {
+            let _ = sys_handle_close(dummy);
+            return false;
+        }
+        let gicd = drivers::gicd_base();
+        if gicd != 0 && !must_fail(dummy, gicd as u64) {
+            let _ = sys_handle_close(dummy);
+            return false;
+        }
+        if let Some(virtio) = drivers::virtio_mmio_reg(0) {
+            if !must_fail(dummy, virtio.base as u64) {
+                let _ = sys_handle_close(dummy);
+                return false;
+            }
+            let mut virtio_rsrc = 0u32;
+            if sys_resource_create(
+                0,
+                0,
+                virtio.base as u64,
+                virtio.size,
+                0,
+                0,
+                &mut virtio_rsrc,
+            )
+            .is_ok()
+            {
+                let ok = must_fail(virtio_rsrc, virtio.base as u64);
+                let _ = sys_handle_close(virtio_rsrc);
+                if !ok {
+                    let _ = sys_handle_close(dummy);
+                    return false;
+                }
+            }
+        }
+        if gicd != 0 {
+            let mut gic_rsrc = 0u32;
+            if sys_resource_create(0, 0, gicd as u64, drivers::gicd_size(), 0, 0, &mut gic_rsrc)
+                .is_ok()
+            {
+                let ok = must_fail(gic_rsrc, gicd as u64);
+                let _ = sys_handle_close(gic_rsrc);
+                if !ok {
+                    let _ = sys_handle_close(dummy);
+                    return false;
+                }
+            }
+        }
+        let mut irq = 0u32;
+        if sys_resource_create(0, 1, 0, 0, 0, 0, &mut irq).is_ok() {
+            let ok = must_fail(irq, drivers::uart_base() as u64);
+            let _ = sys_handle_close(irq);
+            if !ok {
+                let _ = sys_handle_close(dummy);
                 return false;
             }
         }
+        let _ = sys_handle_close(dummy);
         true
     }
     #[cfg(not(target_arch = "aarch64"))]
