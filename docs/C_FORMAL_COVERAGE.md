@@ -243,6 +243,12 @@ cannot state. No C proof is discharged in this change, so nothing is 已证明.
 - `tests/guest/g1b_stop.c`
   - 待证明
     SMROS guest test, not the upstream POSIX suite. Not yet discharged.
+- `tests/guest/n6_pipe_smoke.c`
+  - 待证明
+    SMROS skt gate (N-6): glibc pthread pipe smoke. A test, not a proof. Not yet discharged.
+- `tests/guest/n6_zx_smoke.c`
+  - 待证明
+    SMROS skt gate (N-6): freestanding EL0 Zircon object-syscall smoke. A test, not a proof. Not yet discharged.
 - `tests/guest/poc_common.h`
   - 待证明
     SMROS guest test, not the upstream POSIX suite. Not yet discharged.

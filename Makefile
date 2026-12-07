@@ -76,6 +76,8 @@ export POSIX_QUALITY_EVIDENCE
 GUEST_CC ?= aarch64-linux-gnu-gcc
 GUEST_CFLAGS ?= -O2 -Wall -Wextra -fPIE
 GUEST_LDFLAGS ?= -pie -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now
+# N-6 skt gate: freestanding EL0 Zircon object-syscall smoke (no libc).
+GUEST_ZX_CFLAGS ?= -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-stack-protector -fno-builtin -fPIE -nostdlib -nodefaultlibs -pie -Wl,-e,_start -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now -Wl,--build-id=none
 GUEST_CASE_SRCS := tests/guest/f1_seccomp.c tests/guest/f2_landlock.c tests/guest/f3_pkey.c tests/guest/f4_iouring.c tests/guest/f5_ptrace.c tests/guest/g1_stopcont.c tests/guest/g1b_stop.c
 
 .PHONY: perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
@@ -260,6 +262,10 @@ guest-cases:
 		echo "guest-cases: $$base.elf"; \
 		$(GUEST_CC) $(GUEST_CFLAGS) -I tests/guest $(GUEST_LDFLAGS) -o "host_shared/$$base.elf" "$$src"; \
 	done
+	@echo "guest-cases: n6_pipe_smoke.elf"
+	@$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o host_shared/n6_pipe_smoke.elf tests/guest/n6_pipe_smoke.c
+	@echo "guest-cases: n6_zx_smoke.elf"
+	@$(GUEST_CC) $(GUEST_ZX_CFLAGS) -o host_shared/n6_zx_smoke.elf tests/guest/n6_zx_smoke.c
 
 # Run with QEMU (simple mode)
 run: build $(FXFS_DISK) qemu-icmp vm-launcher
