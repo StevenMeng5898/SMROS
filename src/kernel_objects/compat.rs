@@ -557,10 +557,7 @@ pub fn handle_known(handle: HandleValue) -> bool {
 }
 
 pub fn close_handle(handle: HandleValue) -> bool {
-<<<<<<< HEAD
     // N-6 F2: take the waiters under the kobj guard, wake them after it drops.
-=======
->>>>>>> 31e082c99190b6d4650a00dd9d36756edf68e5a2
     let (closed, waiters, peer_waiters) = table().close_and_take_waiters(handle);
     for thread in waiters.into_iter().chain(peer_waiters) {
         wake_compat_waiter(thread);

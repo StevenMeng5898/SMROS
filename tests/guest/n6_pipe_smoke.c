@@ -12,7 +12,7 @@
 #include <time.h>
 
 static int p[2], q[2];
-static void msg(const char *s) { write(1, s, strlen(s)); }
+static void msg(const char *s) { (void)write(1, s, strlen(s)); }
 static void nap(long ms) { struct timespec t = {0, ms * 1000000L}; nanosleep(&t, 0); }
 
 static void *reader(void *arg) {
@@ -61,7 +61,7 @@ int main(void) {
   pthread_create(&tr, 0, reader, &res);
   nap(50);
   c = 'w';
-  write(p[1], &c, 1);
+  (void)write(p[1], &c, 1);
   pthread_join(tr, 0);
   if (res != 1) { msg("PIPESMOKE FAIL P2\n"); return 6; }
   msg("PIPESMOKE P2 ok\n");
@@ -82,7 +82,7 @@ int main(void) {
   struct pp ping[PAIRS], pong[PAIRS];
   pthread_t th[PAIRS * 2];
   for (int i = 0; i < PAIRS; i++) {
-    pipe(a2b[i]); pipe(b2a[i]);
+    if (pipe(a2b[i]) != 0 || pipe(b2a[i]) != 0) { msg("PIPESMOKE P4 pipe failed\n"); return 8; }
     ping[i] = (struct pp){b2a[i][0], a2b[i][1], ROUNDS, 0};
     pong[i] = (struct pp){a2b[i][0], b2a[i][1], ROUNDS, 0};
     pthread_create(&th[2 * i], 0, pinger, &ping[i]);

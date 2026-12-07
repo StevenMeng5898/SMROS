@@ -172,6 +172,20 @@ fn with_run_state<R>(operation: impl FnOnce(&mut RunState) -> R) -> R {
     result
 }
 
+fn start_launch(
+    request: user_logic::RunElfActiveRequest<RunLaunchInputs, fxfs::FxfsPersistGuard>,
+) -> Result<user_logic::RunElfLaunchId, RunElfError> {
+    match with_run_state(|state| {
+        user_logic::run_elf_start_transition(state, request, || {
+            syscall::reset_linux_process_state()
+        })
+    }) {
+        user_logic::RunElfStart::Started(launch_id) => Ok(launch_id),
+        user_logic::RunElfStart::Busy(_) => Err(RunElfError::Busy),
+        user_logic::RunElfStart::Exhausted(_) => Err(RunElfError::Busy),
+    }
+}
+
 pub fn spawn(path: String, argv: Vec<String>) -> Result<(), RunElfError> {
     spawn_observed(path, argv, Vec::new(), RunObserver::Shell)
 }
@@ -187,21 +201,28 @@ pub fn spawn_observed(
     }
 
     let request = user_logic::RunElfActiveRequest::new(RunLaunchInputs {
-        path,
-        argv,
-        env,
+        path: path.clone(),
+        argv: argv.clone(),
+        env: env.clone(),
         observer,
         start_tick: timer::get_tick_count(),
     });
-    let launch_id = match with_run_state(|state| {
-        user_logic::run_elf_start_transition(state, request, || {
-            syscall::reset_linux_process_state()
-        })
-    }) {
-        user_logic::RunElfStart::Started(launch_id) => launch_id,
-        user_logic::RunElfStart::Busy(_) | user_logic::RunElfStart::Exhausted(_) => {
-            return Err(RunElfError::Busy);
+    let launch_id = match start_launch(request) {
+        Ok(launch_id) => launch_id,
+        Err(RunElfError::Busy) => {
+            // A timed-out POSIX/guest launch can leave the slot occupied on
+            // CPU0 while idle on another CPU records the timeout. Drop it
+            // once and retry so the rest of the suite is not Busy.
+            abandon_active_launch();
+            start_launch(user_logic::RunElfActiveRequest::new(RunLaunchInputs {
+                path,
+                argv,
+                env,
+                observer,
+                start_tick: timer::get_tick_count(),
+            }))?
         }
+        Err(err) => return Err(err),
     };
 
     let persist_guard = fxfs::suspend_persist();
@@ -215,8 +236,11 @@ pub fn spawn_observed(
 
     let cpu = LINUX_RUNTIME_CPU;
     if RUN_CPU_BINDINGS.bind(cpu, launch_id).is_err() {
-        clear_launch_state_without_outcome(cpu, launch_id);
-        return Err(RunElfError::Thread);
+        RUN_CPU_BINDINGS.force_clear(cpu);
+        if RUN_CPU_BINDINGS.bind(cpu, launch_id).is_err() {
+            clear_launch_state_without_outcome(cpu, launch_id);
+            return Err(RunElfError::Thread);
+        }
     }
 
     scheduler::scheduler()
@@ -366,10 +390,16 @@ fn take_active_request(
 }
 
 pub fn abandon_active_launch() {
+    // Launchers are bound to CPU0 even when a secondary idle thread times
+    // them out. Clear both the runtime CPU and the caller.
+    RUN_CPU_BINDINGS.force_clear(LINUX_RUNTIME_CPU);
     let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
-    RUN_CPU_BINDINGS.force_clear(cpu);
+    if cpu != LINUX_RUNTIME_CPU {
+        RUN_CPU_BINDINGS.force_clear(cpu);
+    }
     with_run_state(|state| state.abandon_active());
     syscall::reset_linux_process_state();
+    scheduler::scheduler().terminate_threads_named("run_elf");
 }
 
 fn clear_launch_state_without_outcome(cpu: usize, launch_id: user_logic::RunElfLaunchId) {

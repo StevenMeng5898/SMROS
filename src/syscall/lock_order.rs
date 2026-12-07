@@ -27,15 +27,6 @@ pub fn note_acquire(rank: u8) {
     let held = HELD[cpu].load(Ordering::Relaxed);
     let (next_held, violated) = lock_order_after_acquire(held, rank);
     if violated {
-        // Object-table methods resolve EL0 identity and wake waiters while
-        // kobj is held. task/process/sched sit below kobj, so the rank
-        // checker would halt POSIX fork/stdio/exit. Keep HELD as kobj;
-        // the lower-rank mutex is still taken by the caller.
-        if held & LOCK_RANK_KOBJ != 0
-            && (rank == LOCK_RANK_TASK || rank == LOCK_RANK_PROCESS || rank == LOCK_RANK_SCHED)
-        {
-            return;
-        }
         VIOLATIONS.fetch_add(1, Ordering::Relaxed);
         if LOCK_ORDER_PANIC {
             panic!("lock-order violation held={held:#x} next={rank:#x} cpu={cpu}");

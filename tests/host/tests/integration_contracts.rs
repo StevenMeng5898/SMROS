@@ -6973,10 +6973,8 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(acquire.contains("if LOCK_ORDER_PANIC"));
     assert!(acquire.contains("panic!("));
     assert!(
-        acquire.contains("held & LOCK_RANK_KOBJ")
-            && acquire.contains("LOCK_RANK_TASK")
-            && acquire.contains("return;"),
-        "kobj then task/process/sched must not halt POSIX fork/stdio/exit"
+        !acquire.contains("held & LOCK_RANK_KOBJ"),
+        "F1 already ranks kobj outermost; do not skip task/process/sched under it"
     );
     let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
         .expect("read Linux task runtime");
@@ -13167,7 +13165,26 @@ fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
     assert!(pipe_read.contains("block_thread") || pipe_read.contains("schedule"));
     assert!(
         !pipe_read.contains("match compat::table()") && !pipe_read.contains("if let Some(_) = compat::table()"),
-        "N-6 F2: pipe read must drop the kobj guard before park/block/schedule"
+        "N-6 F2: pipe read must bind the table result before park/block/schedule"
+    );
+    let run_elf = read("src/user_level/services/run_elf.rs");
+    let abandon = braced_body(
+        &run_elf[run_elf
+            .find("pub fn abandon_active_launch(")
+            .expect("abandon_active_launch")..],
+    );
+    assert!(
+        abandon.contains("LINUX_RUNTIME_CPU") && abandon.contains("force_clear"),
+        "POSIX timeout from a secondary idle must clear the CPU0 run_elf slot"
+    );
+    let spawn = braced_body(
+        &run_elf[run_elf
+            .find("pub fn spawn_observed(")
+            .expect("spawn_observed")..],
+    );
+    assert!(
+        spawn.contains("RunElfError::Busy") && spawn.contains("abandon_active_launch()"),
+        "a leftover Busy launch must be dropped so later POSIX tests can start"
     );
     let compat = read("src/kernel_objects/compat.rs");
     let close = braced_body(
