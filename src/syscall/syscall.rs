@@ -4482,7 +4482,9 @@ pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
     {
         return Some(handle);
     }
-    let pid = linux_process::current_pid().ok()?;
+    // Use the pid cached at EL0 entry. Live task lookup takes task_rt, and
+    // object-table methods call this while kobj is already held.
+    let pid = crate::syscall::uaccess::el0_cached_pid()?;
     let state = memory_state();
     if let Some(object) = state.lookup_process_handle(pid, handle) {
         return Some(object.object);

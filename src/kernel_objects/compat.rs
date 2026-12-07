@@ -562,7 +562,11 @@ pub fn handle_known(handle: HandleValue) -> bool {
 }
 
 pub fn close_handle(handle: HandleValue) -> bool {
-    table().close(handle)
+    let (closed, waiters, peer_waiters) = table().close_and_take_waiters(handle);
+    for thread in waiters.into_iter().chain(peer_waiters) {
+        wake_compat_waiter(thread);
+    }
+    closed
 }
 
 fn wake_compat_waiter(thread: usize) {

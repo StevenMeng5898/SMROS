@@ -96,3 +96,8 @@ pub fn lock_table<T: 'static>(table: &'static mut T) -> KobjTableGuard<T> {
         table,
     }
 }
+
+pub fn held() -> bool {
+    let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    KOBJ_LOCK.owner_cpu.load(Ordering::Acquire) == cpu
+}

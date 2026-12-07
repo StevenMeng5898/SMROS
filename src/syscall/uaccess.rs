@@ -32,11 +32,15 @@ const NO_ENTRY_SPSR: usize = usize::MAX;
 
 static ENTRY_SPSR: [AtomicUsize; MAX_THREADS] =
     [const { AtomicUsize::new(NO_ENTRY_SPSR) }; MAX_THREADS];
+/// Linux pid captured at EL0 entry so handle lookup under kobj does not take
+/// task_rt (lock order is task → process → sched → kobj).
+static ENTRY_PID: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 pub(crate) struct El0SyscallGuard {
     owner: usize,
     previous: usize,
+    previous_pid: usize,
 }
 
 impl El0SyscallGuard {
@@ -62,7 +66,21 @@ impl El0SyscallGuard {
         } else {
             NO_ENTRY_SPSR
         };
-        Self { owner, previous }
+        let pid = if saved_spsr_is_el0(spsr) {
+            crate::syscall::linux_process::current_pid().unwrap_or(0)
+        } else {
+            0
+        };
+        let previous_pid = if let Some(slot) = ENTRY_PID.get(owner) {
+            slot.swap(pid, Ordering::AcqRel)
+        } else {
+            0
+        };
+        Self {
+            owner,
+            previous,
+            previous_pid,
+        }
     }
 }
 
@@ -70,6 +88,9 @@ impl Drop for El0SyscallGuard {
     fn drop(&mut self) {
         if let Some(slot) = ENTRY_SPSR.get(self.owner) {
             slot.store(self.previous, Ordering::Release);
+        }
+        if let Some(slot) = ENTRY_PID.get(self.owner) {
+            slot.store(self.previous_pid, Ordering::Release);
         }
     }
 }
@@ -91,6 +112,21 @@ pub(crate) fn clear_el0_syscall() {
 pub(crate) fn clear_owner(owner: usize) {
     if let Some(slot) = ENTRY_SPSR.get(owner) {
         slot.store(NO_ENTRY_SPSR, Ordering::Release);
+    }
+    if let Some(slot) = ENTRY_PID.get(owner) {
+        slot.store(0, Ordering::Release);
+    }
+}
+
+/// Pid captured when this thread entered EL0. Lock-free so object-table
+/// lookups can resolve user handles without taking task_rt under kobj.
+pub(crate) fn el0_cached_pid() -> Option<usize> {
+    let owner = scheduler::scheduler().current().0;
+    let pid = ENTRY_PID.get(owner)?.load(Ordering::Acquire);
+    if pid == 0 {
+        None
+    } else {
+        Some(pid)
     }
 }
 
