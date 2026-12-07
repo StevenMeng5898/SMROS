@@ -89,19 +89,15 @@ impl FutexTable {
         }
     }
 
-    fn observed_value(value_ptr: usize) -> i32 {
-        unsafe { core::ptr::read_volatile(value_ptr as *const i32) }
-    }
-
-    pub fn wait(
+    pub fn wait_with_observed(
         &mut self,
         value_ptr: usize,
+        observed: i32,
         current_value: i32,
         new_owner: u32,
         deadline: u64,
     ) -> ZxResult {
         Self::validate_ptr(value_ptr)?;
-        let observed = Self::observed_value(value_ptr);
         if !futex_logic::value_matches(observed, current_value) {
             return Err(ZxError::ErrBadState);
         }
@@ -134,9 +130,10 @@ impl FutexTable {
         Ok(actual)
     }
 
-    pub fn requeue(
+    pub fn requeue_with_observed(
         &mut self,
         value_ptr: usize,
+        observed: i32,
         wake_count: u32,
         current_value: i32,
         requeue_ptr: usize,
@@ -149,7 +146,6 @@ impl FutexTable {
             return Err(ZxError::ErrInvalidArgs);
         }
 
-        let observed = Self::observed_value(value_ptr);
         if !futex_logic::value_matches(observed, current_value) {
             return Err(ZxError::ErrBadState);
         }

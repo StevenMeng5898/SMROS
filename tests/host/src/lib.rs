@@ -1508,7 +1508,7 @@ mod syscall_logic {
             .unwrap();
         assert_eq!(timer.snapshot(100, 0).value, 10);
         timer.catch_up_overrun(150, 0);
-        assert_eq!(timer.overrun(), 1);
+        assert_eq!(timer.overrun(), 0);
         let snapshot = timer.snapshot(150, 0);
         assert_eq!(snapshot.interval, 0);
         assert_eq!(snapshot.value, 1);

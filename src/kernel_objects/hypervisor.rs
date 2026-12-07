@@ -417,6 +417,7 @@ impl HypervisorObject {
 fn create_guest_resources(
     memory_bytes: usize,
 ) -> Result<(u32, u32, u32, usize, u32), HypervisorConfigError> {
+    let memory_bytes = memory_bytes.min(crate::kernel_objects::vmo::ZX_VMO_MAX_SIZE);
     let mut guest_handle = 0u32;
     let mut vmar_handle = 0u32;
     let mut memory_vmo_handle = 0u32;

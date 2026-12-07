@@ -100,6 +100,14 @@ echo "Booting SMROS smoke test for up to ${SMROS_ST_TIMEOUT}s..."
 
 qemu_pid=""
 commands_sent=0
+runs_sent=0
+last_command_was_run=0
+smoke_commands=()
+while IFS= read -r smoke_command || [ -n "$smoke_command" ]; do
+    if [ -n "$smoke_command" ]; then
+        smoke_commands+=("$smoke_command")
+    fi
+done <<< "$SMROS_ST_COMMANDS"
 cleanup() {
     if [ -n "$qemu_pid" ] && kill -0 "$qemu_pid" >/dev/null 2>&1; then
         kill "$qemu_pid" >/dev/null 2>&1 || true
@@ -145,9 +153,40 @@ pass_if_smoke_complete() {
         return
     fi
 
+    # One command at a time. `run` reprints the prompt as soon as the guest
+    # starts, so the next `run` must wait for process finished (Busy must not
+    # abandon a live launch).
+    ready_for_next=0
     if [ "$commands_sent" -eq 0 ]; then
-        printf '%s\n' "$SMROS_ST_COMMANDS" >&3
-        commands_sent=1
+        ready_for_next=1
+    elif [ "$last_command_was_run" -eq 1 ]; then
+        finished="$(grep -Fc 'run: process finished' "$SMROS_ST_LOG" || true)"
+        failed="$(grep -Fc 'ELF launch-failed' "$SMROS_ST_LOG" || true)"
+        if [ $((finished + failed)) -ge "$runs_sent" ]; then
+            ready_for_next=1
+        fi
+    else
+        prompt_count="$(grep -Fc "$SMROS_ST_PROMPT" "$SMROS_ST_LOG" || true)"
+        if [ "$prompt_count" -gt "$commands_sent" ]; then
+            ready_for_next=1
+        fi
+    fi
+    if [ "$commands_sent" -lt "${#smoke_commands[@]}" ] && [ "$ready_for_next" -eq 1 ]; then
+        next="${smoke_commands[$commands_sent]}"
+        printf '%s\n' "$next" >&3
+        commands_sent=$((commands_sent + 1))
+        case "$next" in
+            run\ *)
+                last_command_was_run=1
+                runs_sent=$((runs_sent + 1))
+                ;;
+            *)
+                last_command_was_run=0
+                ;;
+        esac
+        return
+    fi
+    if [ "$commands_sent" -lt "${#smoke_commands[@]}" ]; then
         return
     fi
 

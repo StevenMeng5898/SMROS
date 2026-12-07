@@ -312,23 +312,6 @@ pub(crate) fn clone_signal_state_for_fork(
 }
 
 pub(crate) fn current() -> Result<LinuxProcessCore, SysError> {
-    if let Some(pid) = crate::syscall::uaccess::el0_cached_pid() {
-        if crate::kernel_objects::kobj_lock::held() {
-            return Ok(LinuxProcessCore {
-                pid,
-                parent_pid: pid,
-                process_group: pid,
-                root_scheduler_thread: scheduler::scheduler().current().0,
-                state: LinuxProcessState::Running,
-                stopped: false,
-                wait_status: 0,
-                exit_signal: 0,
-            });
-        }
-        return by_pid(pid)
-            .filter(|process| process.state == LinuxProcessState::Running)
-            .ok_or(SysError::ESRCH);
-    }
     let task = linux_task::current_task()?;
     with_runtime(|runtime| {
         runtime
@@ -340,9 +323,6 @@ pub(crate) fn current() -> Result<LinuxProcessCore, SysError> {
 }
 
 pub(crate) fn current_pid() -> Result<usize, SysError> {
-    if let Some(pid) = crate::syscall::uaccess::el0_cached_pid() {
-        return Ok(pid);
-    }
     current().map(|process| process.pid)
 }
 

@@ -362,6 +362,39 @@ impl ChannelTable {
         }
     }
 
+    pub fn take_message(&mut self, handle: HandleValue) -> ZxResult<(Vec<u8>, Vec<u32>)> {
+        let mut data = Vec::new();
+        let mut handles = Vec::new();
+        self.get_channel(handle)
+            .ok_or(ZxError::ErrNotFound)?
+            .read(handle, &mut data, &mut handles)?;
+        Ok((data, handles))
+    }
+
+    pub fn restore_message(
+        &mut self,
+        handle: HandleValue,
+        data: Vec<u8>,
+        handles: Vec<u32>,
+    ) -> ZxResult {
+        let channel = self.get_channel(handle).ok_or(ZxError::ErrNotFound)?;
+        if !channel.has_rights(handle, Rights::Read as u32) {
+            return Err(ZxError::ErrAccessDenied);
+        }
+        let queue = if handle == channel.handle0 {
+            &mut channel.queue0
+        } else if handle == channel.handle1 {
+            &mut channel.queue1
+        } else {
+            return Err(ZxError::ErrInvalidArgs);
+        };
+        if queue.len() >= MAX_CHANNEL_QUEUE_MESSAGES {
+            return Err(ZxError::ErrShouldWait);
+        }
+        queue.push_front(ChannelMessage::new(data, handles));
+        Ok(())
+    }
+
     pub fn rights(&mut self, handle: HandleValue) -> Option<u32> {
         self.get_channel(handle)
             .and_then(|channel| channel.endpoint_rights(handle))
@@ -505,48 +538,52 @@ pub fn sys_channel_read(
         return Err(ZxError::ErrBadHandle);
     };
     let h = HandleValue(resolved);
-
-    match channel_table().get_channel(h) {
-        Some(channel) => {
-            let queue = if h == channel.handle0 {
-                &mut channel.queue0
-            } else if h == channel.handle1 {
-                &mut channel.queue1
-            } else {
-                return Err(ZxError::ErrInvalidArgs);
-            };
-
-            let Some(message) = queue.front() else {
-                return Err(ZxError::ErrShouldWait);
-            };
-
-            *out_bytes_actual = message.data.len();
-            *out_handles_actual = message.handles.len();
-
-            if message.data.len() > bytes_len || message.handles.len() > handles_count {
-                return Err(ZxError::ErrOutOfRange);
-            }
-
-            let message = queue.pop_front().ok_or(ZxError::ErrShouldWait)?;
-
-            if !message.data.is_empty() {
-                let out = unsafe {
-                    core::slice::from_raw_parts_mut(bytes_ptr as *mut u8, message.data.len())
-                };
-                out.copy_from_slice(&message.data);
-            }
-
-            if !message.handles.is_empty() {
-                let out = unsafe {
-                    core::slice::from_raw_parts_mut(handles_ptr as *mut u32, message.handles.len())
-                };
-                out.copy_from_slice(&message.handles);
-            }
-
-            Ok(())
+    let (data, handles) = {
+        let mut table = channel_table();
+        let channel = table.get_channel(h).ok_or(ZxError::ErrNotFound)?;
+        let queue = if h == channel.handle0 {
+            &mut channel.queue0
+        } else if h == channel.handle1 {
+            &mut channel.queue1
+        } else {
+            return Err(ZxError::ErrInvalidArgs);
+        };
+        let Some(message) = queue.front() else {
+            return Err(ZxError::ErrShouldWait);
+        };
+        *out_bytes_actual = message.data.len();
+        *out_handles_actual = message.handles.len();
+        if message.data.len() > bytes_len || message.handles.len() > handles_count {
+            return Err(ZxError::ErrOutOfRange);
         }
-        None => Err(ZxError::ErrNotFound),
+        let message = queue.pop_front().ok_or(ZxError::ErrShouldWait)?;
+        (message.data, message.handles)
+    };
+    let data_len = data.len();
+    let handle_len = handles.len();
+    let copy = (|| {
+        if data_len != 0 {
+            crate::syscall::zx_write_user_bytes(bytes_ptr, &data)?;
+        }
+        if handle_len != 0 {
+            let mut packed = Vec::new();
+            packed
+                .try_reserve_exact(handle_len.saturating_mul(4))
+                .map_err(|_| ZxError::ErrNoMemory)?;
+            for handle in &handles {
+                packed.extend_from_slice(&handle.to_ne_bytes());
+            }
+            crate::syscall::zx_write_user_bytes(handles_ptr, &packed)?;
+        }
+        Ok(())
+    })();
+    if copy.is_err() {
+        let _ = channel_table().restore_message(h, data, handles);
+        return copy;
     }
+    *out_bytes_actual = data_len;
+    *out_handles_actual = handle_len;
+    Ok(())
 }
 
 /// Zircon sys_channel_write implementation
@@ -570,26 +607,35 @@ pub fn sys_channel_write(
     };
     let h = HandleValue(resolved);
     let data = if bytes_count == 0 {
-        &[][..]
+        Vec::new()
     } else {
-        unsafe { core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_count) }
+        crate::syscall::zx_read_user_bytes(bytes_ptr, bytes_count)?
     };
     let handles = if handles_count == 0 {
-        &[][..]
+        Vec::new()
     } else {
-        unsafe { core::slice::from_raw_parts(handles_ptr as *const u32, handles_count) }
+        let packed = crate::syscall::zx_read_user_bytes(
+            handles_ptr,
+            handles_count.saturating_mul(core::mem::size_of::<u32>()),
+        )?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(handles_count)
+            .map_err(|_| ZxError::ErrNoMemory)?;
+        for chunk in packed.chunks_exact(4) {
+            out.push(u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        out
     };
     let transferred = if crate::syscall::uaccess::el0_syscall_active() && !handles.is_empty() {
-        Some(crate::syscall::transfer_channel_handles(handle, handles)?)
+        Some(crate::syscall::transfer_channel_handles(handle, &handles)?)
     } else {
         None
     };
-    let handles = transferred.as_deref().unwrap_or(handles);
-
-    match channel_table().get_channel(h) {
-        Some(channel) => channel.write(h, data, handles),
-        None => Err(ZxError::ErrBadHandle),
-    }
+    let handles = transferred.as_deref().unwrap_or(&handles);
+    channel_table()
+        .get_channel(h)
+        .ok_or(ZxError::ErrBadHandle)?
+        .write(h, &data, handles)
 }
 
 /// Zircon sys_channel_call_noretry implementation

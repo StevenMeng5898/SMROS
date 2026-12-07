@@ -37,6 +37,11 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
+# Rebuilt by `make guest-cases`; do not track the binaries.
+/host_shared/n6_pipe_smoke.elf
+/host_shared/n6_zx_smoke.elf
+/host_shared/n6_smp_stress.elf
+
 # Host-built pthread/futex demo binary
 /src/user_level/apps/pthread_mutex_futex
 

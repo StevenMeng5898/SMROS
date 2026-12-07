@@ -111,6 +111,7 @@ void cbmc_futex_word(void)
     __CPROVER_assert(acquired == (word == 0), "trylock acquires only a free word");
     __CPROVER_assert(acquired ? tried == 1 : tried == word, "failed trylock leaves the word unchanged");
     __CPROVER_assert(tried <= 2, "trylock does not overflow the futex word");
+#ifdef CBMC_COVER
     if (word == 0) {
         __CPROVER_cover(1);
     }
@@ -120,6 +121,7 @@ void cbmc_futex_word(void)
     if (word == 2) {
         __CPROVER_cover(1);
     }
+#endif
 }
 #else
 static atomic_uint mutex_word;

@@ -90,6 +90,10 @@ static void run_round(void) {
   CHECK(7, pair);
   uint32_t ch0 = (uint32_t)(pair >> 32), ch1 = (uint32_t)pair;
   CHECK(8, sc(SYS_CHANNEL_WRITE, ch0, 0, (uint64_t)g_msg, 16, 0, 0));
+  // Unmapped dest: copy happens after the kobj guard drops. Must return an
+  // error (ZX_ERR_INVALID_ARGS from EFAULT), not panic, and leave the message.
+  uint64_t bad = sc(SYS_CHANNEL_READ, ch1, 0, 1, 16, 0, 0);
+  if (!is_err(bad)) fail(21);
   CHECK(9, sc(SYS_CHANNEL_READ, ch1, 0, (uint64_t)g_out, 16, 0, 0));
   for (int i = 0; i < 11; i++) if (g_out[i] != g_msg[i]) fail(10);
 

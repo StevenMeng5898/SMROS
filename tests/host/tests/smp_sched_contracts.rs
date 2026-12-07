@@ -189,6 +189,12 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(smoke.contains("smp cores="));
     assert!(smoke.contains("sched sample workers="));
     assert!(smoke.contains("result=FAIL"));
+    assert!(
+        smoke.contains("run: process finished")
+            && smoke.contains("last_command_was_run")
+            && !smoke.contains("printf '%s\\n' \"$SMROS_ST_COMMANDS\""),
+        "SKT must wait for a live run to finish before the next run command"
+    );
     let summary =
         std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
             .expect("summarizer");
@@ -303,7 +309,20 @@ fn smp_stress_is_wired_through_it_guest_and_skt() {
     );
     assert!(wait.contains("unmask_timer_interrupts()"));
     assert!(wait.contains("\"wfi\""));
+    assert!(
+        wait.contains("restore_interrupts(interrupt_state)"),
+        "wait_for_progress must restore the caller's IRQ mask after WFI"
+    );
     assert!(scheduler.contains("fn kick_other_cpus()"));
+    let terminate = braced_body(
+        &scheduler[scheduler
+            .find("fn terminate_thread_locked(")
+            .expect("terminate_thread_locked")..],
+    );
+    assert!(
+        terminate.contains("request_cpu_resched(cpu)") && !terminate.contains("kick_other_cpus()"),
+        "terminate IPI only the remote owner, not every CPU"
+    );
     let sample = braced_body(
         &scheduler[scheduler
             .find("pub fn start_sample_workers(")

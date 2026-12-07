@@ -32,8 +32,9 @@ const NO_ENTRY_SPSR: usize = usize::MAX;
 
 static ENTRY_SPSR: [AtomicUsize; MAX_THREADS] =
     [const { AtomicUsize::new(NO_ENTRY_SPSR) }; MAX_THREADS];
-/// Linux pid captured at EL0 entry so handle lookup under kobj does not take
-/// task_rt (lock order is task → process → sched → kobj).
+/// Linux pid captured at EL0 entry for `el0_resolve_handle` only. Live
+/// task/process queries take task_rt then process_rt; that order is legal
+/// under kobj (outermost). Lock order is kobj → task_rt → process_rt → sched.
 static ENTRY_PID: [AtomicUsize; MAX_THREADS] = [const { AtomicUsize::new(0) }; MAX_THREADS];
 
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -118,8 +119,9 @@ pub(crate) fn clear_owner(owner: usize) {
     }
 }
 
-/// Pid captured when this thread entered EL0. Lock-free so object-table
-/// lookups can resolve user handles without taking task_rt under kobj.
+/// Pid captured when this thread entered EL0. Used only by
+/// `el0_resolve_handle` so a kobj-held table walk does not look up the
+/// live task. `current_task` / `current` use the real runtimes.
 pub(crate) fn el0_cached_pid() -> Option<usize> {
     let owner = scheduler::scheduler().current().0;
     let pid = ENTRY_PID.get(owner)?.load(Ordering::Acquire);

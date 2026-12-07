@@ -1,6 +1,6 @@
 <vm name="linux-demo">
   <cpu time_slice_us="1000" priority="80"></cpu>
-  <memory bytes="536870912"></memory>
+  <memory bytes="67108864"></memory>
   <restart policy="on-crash" limit="3"></restart>
   <linux
     kernel="host_shared/linux/Image"

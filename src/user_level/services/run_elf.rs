@@ -186,31 +186,21 @@ pub fn spawn_observed(
         return Err(RunElfError::InvalidEnvironment);
     }
 
-    let mut request = user_logic::RunElfActiveRequest::new(RunLaunchInputs {
+    let request = user_logic::RunElfActiveRequest::new(RunLaunchInputs {
         path,
         argv,
         env,
         observer,
         start_tick: timer::get_tick_count(),
     });
-    let mut retried_busy = false;
-    let launch_id = loop {
-        match with_run_state(|state| {
-            user_logic::run_elf_start_transition(state, request, || {
-                syscall::reset_linux_process_state()
-            })
-        }) {
-            user_logic::RunElfStart::Started(launch_id) => break launch_id,
-            user_logic::RunElfStart::Busy(returned) if !retried_busy => {
-                // A timed-out POSIX/guest launch can leave the CPU0 slot
-                // occupied. Drop it once and retry so later tests are not Busy.
-                abandon_active_launch();
-                retried_busy = true;
-                request = returned;
-            }
-            user_logic::RunElfStart::Busy(_) | user_logic::RunElfStart::Exhausted(_) => {
-                return Err(RunElfError::Busy);
-            }
+    let launch_id = match with_run_state(|state| {
+        user_logic::run_elf_start_transition(state, request, || {
+            syscall::reset_linux_process_state()
+        })
+    }) {
+        user_logic::RunElfStart::Started(launch_id) => launch_id,
+        user_logic::RunElfStart::Busy(_) | user_logic::RunElfStart::Exhausted(_) => {
+            return Err(RunElfError::Busy);
         }
     };
 

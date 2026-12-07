@@ -9,19 +9,18 @@
 //! exclusive and does not nest with this lock.
 
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::syscall::lock_order::{note_acquire, note_release, LOCK_RANK_KOBJ};
 
 pub struct KobjLock {
     locked: AtomicBool,
-    owner_cpu: core::sync::atomic::AtomicUsize,
-    depth: core::sync::atomic::AtomicUsize,
+    owner_cpu: AtomicUsize,
+    depth: AtomicUsize,
+    irq: AtomicUsize,
 }
 
-pub struct KobjGuard {
-    irq: Option<crate::kernel_lowlevel::cpu::IrqState>,
-}
+pub struct KobjGuard;
 
 pub struct KobjTableGuard<T: 'static> {
     table: &'static mut T,
@@ -30,8 +29,9 @@ pub struct KobjTableGuard<T: 'static> {
 
 static KOBJ_LOCK: KobjLock = KobjLock {
     locked: AtomicBool::new(false),
-    owner_cpu: core::sync::atomic::AtomicUsize::new(usize::MAX),
-    depth: core::sync::atomic::AtomicUsize::new(0),
+    owner_cpu: AtomicUsize::new(usize::MAX),
+    depth: AtomicUsize::new(0),
+    irq: AtomicUsize::new(0),
 };
 
 impl KobjLock {
@@ -40,7 +40,7 @@ impl KobjLock {
         if self.owner_cpu.load(Ordering::Acquire) == cpu {
             let depth = self.depth.load(Ordering::Relaxed);
             self.depth.store(depth.saturating_add(1), Ordering::Relaxed);
-            return KobjGuard { irq: None };
+            return KobjGuard;
         }
         let irq = crate::kernel_lowlevel::cpu::mask_interrupts();
         note_acquire(LOCK_RANK_KOBJ);
@@ -51,8 +51,9 @@ impl KobjLock {
                 .is_ok()
             {
                 self.owner_cpu.store(cpu, Ordering::Release);
+                self.irq.store(irq, Ordering::Relaxed);
                 self.depth.store(1, Ordering::Relaxed);
-                return KobjGuard { irq: Some(irq) };
+                return KobjGuard;
             }
             core::hint::spin_loop();
         }
@@ -70,11 +71,10 @@ impl Drop for KobjGuard {
         }
         KOBJ_LOCK.depth.store(0, Ordering::Relaxed);
         note_release(LOCK_RANK_KOBJ);
+        let irq = KOBJ_LOCK.irq.load(Ordering::Relaxed);
         KOBJ_LOCK.owner_cpu.store(usize::MAX, Ordering::Release);
         KOBJ_LOCK.locked.store(false, Ordering::Release);
-        if let Some(irq) = self.irq {
-            crate::kernel_lowlevel::cpu::restore_interrupts(irq);
-        }
+        crate::kernel_lowlevel::cpu::restore_interrupts(irq);
     }
 }
 

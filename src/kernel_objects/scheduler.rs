@@ -1265,7 +1265,6 @@ impl Scheduler {
                     request_cpu_resched(cpu);
                 }
             }
-            kick_other_cpus();
             return true;
         }
 
@@ -1285,7 +1284,6 @@ impl Scheduler {
                 }
             }
         }
-        kick_other_cpus();
         true
     }
 
@@ -2723,13 +2721,14 @@ pub fn wait_for_progress() {
         crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
         return;
     }
-    crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     #[cfg(target_arch = "aarch64")]
     {
         let wake_ns = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
         crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
         crate::kernel_lowlevel::cpu::unmask_timer_interrupts();
         if crate::kernel_lowlevel::cpu_local::take_need_resched() {
+            crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return;
         }
         unsafe {
@@ -2741,9 +2740,14 @@ pub fn wait_for_progress() {
             );
         }
         let _ = crate::kernel_lowlevel::cpu_local::take_need_resched();
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
     }
     #[cfg(not(target_arch = "aarch64"))]
-    crate::kernel_lowlevel::cpu::wait_for_interrupt();
+    {
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        crate::kernel_lowlevel::cpu::wait_for_interrupt();
+        crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+    }
 }
 
 /// Yield the current thread's time slice voluntarily

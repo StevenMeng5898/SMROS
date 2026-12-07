@@ -397,16 +397,19 @@ verus-mutation:
 cbmc-futex:
 	@mkdir -p verification/logs
 	@{ \
+		CBMC="$(CURDIR)/.tools/cbmc/current/cbmc"; \
+		if [ ! -x "$$CBMC" ]; then echo "pinned CBMC missing: $$CBMC" >&2; exit 1; fi; \
 		export PATH="$(CURDIR)/.tools/cbmc/current:$$PATH"; \
 		command -v cbmc >/dev/null; \
 		echo "utc=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
 		echo "git_head=$$(git rev-parse HEAD)"; \
 		echo "git_dirty=$$(if git status --porcelain --untracked-files=no -- . ':(exclude)verification/logs' | grep -q .; then echo true; else echo false; fi)"; \
 		echo "This log stays in verification/logs/ and is not committed. A published copy is placed by hand under verification/evidence/<commit>/."; \
-		echo "command=cbmc --cover cover src/user_level/apps/pthread_mutex_futex.c --function cbmc_futex_word -DCBMC --unwind 1 --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check"; \
-		cbmc --cover cover src/user_level/apps/pthread_mutex_futex.c \
+		echo "command=cbmc --cover cover src/user_level/apps/pthread_mutex_futex.c --function cbmc_futex_word -DCBMC -DCBMC_COVER --unwind 1 --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check"; \
+		"$$CBMC" --cover cover src/user_level/apps/pthread_mutex_futex.c \
 			--function cbmc_futex_word \
 			-DCBMC \
+			-DCBMC_COVER \
 			--unwind 1 \
 			--bounds-check \
 			--pointer-check \
@@ -416,7 +419,7 @@ cbmc-futex:
 		echo "cbmc_exit=$$rc"; \
 		echo "----- cbmc assertions -----"; \
 		echo "command=cbmc src/user_level/apps/pthread_mutex_futex.c --function cbmc_futex_word -DCBMC --unwind 1 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check"; \
-		cbmc src/user_level/apps/pthread_mutex_futex.c \
+		"$$CBMC" src/user_level/apps/pthread_mutex_futex.c \
 			--function cbmc_futex_word \
 			-DCBMC \
 			--unwind 1 \

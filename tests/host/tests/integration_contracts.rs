@@ -6988,6 +6988,10 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(kobj.contains("LOCK_RANK_KOBJ"));
     assert!(kobj.contains("mask_interrupts()"));
     assert!(kobj.contains("owner_cpu"));
+    assert!(
+        kobj.contains("irq: AtomicUsize") && !kobj.contains("irq: IrqState"),
+        "m1: saved DAIF lives on the lock so nested KobjGuard drop order cannot leave IRQs masked"
+    );
     let syscall = std::fs::read_to_string(repository.join("src/syscall/syscall.rs"))
         .expect("syscall");
     let resolve = braced_body(
@@ -7004,6 +7008,20 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .expect("uaccess");
     assert!(uaccess.contains("static ENTRY_PID"));
     assert!(uaccess.contains("fn el0_cached_pid("));
+    assert!(
+        !task.contains("kobj_lock::held()"),
+        "F-2: live task lookup is legal under kobj; do not return a fake tid"
+    );
+    let process_current = braced_body(
+        &process[process
+            .find("pub(crate) fn current() -> Result<LinuxProcessCore")
+            .expect("linux_process::current")..],
+    );
+    assert!(
+        !process_current.contains("el0_cached_pid()")
+            && !process.contains("kobj_lock::held()"),
+        "F-2: el0_cached_pid is only for el0_resolve_handle"
+    );
     let compat = std::fs::read_to_string(repository.join("src/kernel_objects/compat.rs"))
         .expect("compat");
     let close_handle = braced_body(
@@ -7021,6 +7039,22 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let futex = std::fs::read_to_string(repository.join("src/kernel_objects/futex.rs"))
         .expect("futex");
     assert!(futex.contains("kobj_lock::lock_table"));
+    let channel_read = braced_body(
+        &channel[channel
+            .find("pub fn sys_channel_read(")
+            .expect("sys_channel_read")..],
+    );
+    assert!(
+        channel_read.contains("zx_write_user_bytes") && channel_read.contains("restore_message"),
+        "F-1: channel_read copies after the kobj guard drops"
+    );
+    assert!(
+        !channel_read.contains("match channel_table()")
+            && !futex.contains("read_volatile")
+            && syscall.contains("wait_with_observed")
+            && syscall.contains("zx_read_user_pod_i32"),
+        "F-1: futex and channel must observe user memory outside the kobj guard"
+    );
     let timer = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/timer.rs"))
         .expect("read ARM64 timer");
     let arm_start = timer
@@ -7658,7 +7692,8 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(testing.contains("SECTEST SUMMARY pass=95 fail=0 xfail=0 xpass=0"));
     assert!(sectest.contains("id: \"vmo-koid-collision\""));
     assert!(sectest.contains("id: \"handle-gen-wrap\""));
-    assert!(sectest.contains("id: \"vmo-physical-guard\"") || sectest.contains("\"vmo-physical-guard\""));
+    assert!(sectest.contains("\"vmo-physical-guard\""));
+    assert!(sectest.contains("fn run_vmo_physical_case("));
     let physical_guard = braced_body(
         &sectest[sectest
             .find("fn run_vmo_physical_case(")
@@ -13217,8 +13252,18 @@ fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
             .expect("spawn_observed")..],
     );
     assert!(
-        spawn.contains("RunElfError::Busy") && spawn.contains("abandon_active_launch()"),
-        "a leftover Busy launch must be dropped so later POSIX tests can start"
+        spawn.contains("RunElfError::Busy") && !spawn.contains("abandon_active_launch()"),
+        "interactive Busy must not abandon a live run; POSIX timeout owns abandon"
+    );
+    let zx = read("tests/guest/n6_zx_smoke.c");
+    assert!(
+        zx.contains("SYS_CHANNEL_READ") && zx.contains("if (!is_err(bad)) fail(21)"),
+        "F-1: unmapped channel_read must return an error, not panic"
+    );
+    let pipe = read("tests/guest/n6_pipe_smoke.c");
+    assert!(
+        pipe.contains("wait_ready") && pipe.contains("pthread_create") && !pipe.contains("nanosleep"),
+        "m10: pipe smoke handshakes instead of sleeping 50ms"
     );
     let compat = read("src/kernel_objects/compat.rs");
     let close = braced_body(

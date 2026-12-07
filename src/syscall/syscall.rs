@@ -4482,8 +4482,8 @@ pub(crate) fn el0_resolve_handle(handle: u32) -> Option<u32> {
     {
         return Some(handle);
     }
-    // Use the pid cached at EL0 entry. Live task lookup takes task_rt, and
-    // object-table methods call this while kobj is already held.
+    // Pid cached at EL0 entry. This is the only caller of el0_cached_pid:
+    // table methods invoke handle resolve while kobj is already held.
     let pid = crate::syscall::uaccess::el0_cached_pid()?;
     let state = memory_state();
     if let Some(object) = state.lookup_process_handle(pid, handle) {
@@ -5179,6 +5179,18 @@ fn zx_read_bytes(ptr: usize, len: usize) -> ZxResult<Vec<u8>> {
 
 fn zx_write_bytes(ptr: usize, bytes: &[u8]) -> ZxResult {
     write_user_bytes(ptr, bytes).map_err(zx_from_sys)
+}
+
+pub(crate) fn zx_write_user_bytes(ptr: usize, bytes: &[u8]) -> ZxResult {
+    zx_write_bytes(ptr, bytes)
+}
+
+pub(crate) fn zx_read_user_bytes(ptr: usize, len: usize) -> ZxResult<Vec<u8>> {
+    zx_read_bytes(ptr, len)
+}
+
+pub(crate) fn zx_read_user_pod_i32(ptr: usize) -> ZxResult<i32> {
+    zx_read_pod::<i32>(ptr)
 }
 
 fn zx_zero(ptr: usize, len: usize) -> ZxResult {
@@ -7778,7 +7790,8 @@ pub(crate) fn linux_fd_read_bytes(fd: usize, out: &mut [u8]) -> SysResult {
     let handle = record.handle;
 
     if socket::socket_table().contains(HandleValue(handle)) {
-        return match socket::socket_table().read(HandleValue(handle), 0, out) {
+        let read_result = socket::socket_table().read(HandleValue(handle), 0, out);
+        return match read_result {
             Ok(read) => Ok(read),
             Err(ZxError::ErrShouldWait) => Ok(0),
             Err(_) => Err(SysError::EIO),
@@ -11561,7 +11574,8 @@ pub fn sys_msgrcv(
         return Err(SysError::EFAULT);
     }
     let mut out = linux_kernel_buffer(msg_size)?;
-    match compat::table().read_bytes(HandleValue(id as u32), &mut out) {
+    let read_result = compat::table().read_bytes(HandleValue(id as u32), &mut out);
+    match read_result {
         Ok(read) => {
             linux_copy_to_user(msg_ptr, &out[..read])?;
             Ok(read)
@@ -13084,11 +13098,14 @@ fn zircon_iov_write_compat(handle: u32, vector: usize, vector_size: usize) -> Zx
                 .checked_add(offset)
                 .ok_or(ZxError::ErrInvalidArgs)?;
             linux_copy_from_user(source, &mut staging[..chunk]).map_err(zx_from_sys)?;
-            let written = match compat::table().write_bytes(HandleValue(handle), &staging[..chunk])
-            {
-                Ok(written) => written,
-                Err(_) if total != 0 => return Ok(total),
-                Err(error) => return Err(error),
+            let written = {
+                let write_result =
+                    compat::table().write_bytes(HandleValue(handle), &staging[..chunk]);
+                match write_result {
+                    Ok(written) => written,
+                    Err(_) if total != 0 => return Ok(total),
+                    Err(error) => return Err(error),
+                }
             };
             total = total.saturating_add(written);
             offset += written;
@@ -13108,7 +13125,8 @@ fn zircon_iov_read_compat(handle: u32, vector: usize, vector_size: usize) -> ZxR
         let mut offset = 0usize;
         while offset < iov.len {
             let chunk = core::cmp::min(staging.len(), iov.len - offset);
-            match compat::table().read_bytes(HandleValue(handle), &mut staging[..chunk]) {
+            let read_result = compat::table().read_bytes(HandleValue(handle), &mut staging[..chunk]);
+            match read_result {
                 Ok(read) => {
                     let destination = iov
                         .base
@@ -17150,7 +17168,15 @@ pub fn sys_futex_wait(
     new_owner: u32,
     deadline: u64,
 ) -> ZxResult {
-    futex::futex_table().wait(value_ptr, current_value, new_owner, deadline)
+    futex::FutexTable::validate_ptr(value_ptr)?;
+    let observed = zx_read_user_pod_i32(value_ptr)?;
+    futex::futex_table().wait_with_observed(
+        value_ptr,
+        observed,
+        current_value,
+        new_owner,
+        deadline,
+    )
 }
 
 pub fn sys_futex_wake(value_ptr: usize, count: u32) -> ZxResult<u32> {
@@ -17169,8 +17195,11 @@ pub fn sys_futex_requeue(
     requeue_count: u32,
     new_requeue_owner: u32,
 ) -> ZxResult<(u32, u32)> {
-    futex::futex_table().requeue(
+    futex::FutexTable::validate_ptr(value_ptr)?;
+    let observed = zx_read_user_pod_i32(value_ptr)?;
+    futex::futex_table().requeue_with_observed(
         value_ptr,
+        observed,
         wake_count,
         current_value,
         requeue_ptr,

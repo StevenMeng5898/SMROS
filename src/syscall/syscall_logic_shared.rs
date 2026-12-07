@@ -880,7 +880,8 @@ impl LinuxPosixTimerCore {
         if self.interval == 0 {
             // One-shot EAGAIN must not leave the deadline in the past or the
             // IRQ path retries the same due timer until the delivery cap.
-            self.overrun = self.overrun.saturating_add(1);
+            // Do not bump overrun here: expire()/timer_getoverrun count the
+            // actual delivery.
             self.deadline = Some(now.saturating_add(1));
             return;
         }
