@@ -208,17 +208,13 @@ pub(crate) fn register_root(scheduler_thread: ThreadId) -> Result<usize, SysErro
 }
 
 pub(crate) fn current_tid() -> Result<usize, SysError> {
-    with_runtime(|runtime| {
-        let scheduler_thread = scheduler::scheduler().current();
-        runtime
-            .tasks
-            .by_scheduler(scheduler_thread.0)
-            .map(|task| task.tid)
-            .ok_or(SysError::ESRCH)
-    })
+    current_task().map(|task| task.tid)
 }
 
 pub(crate) fn current_tgid() -> Result<usize, SysError> {
+    if crate::kernel_objects::kobj_lock::held() {
+        return current_task().map(|task| task.tgid);
+    }
     with_runtime(|runtime| {
         let scheduler_thread = scheduler::scheduler().current();
         runtime
@@ -230,6 +226,20 @@ pub(crate) fn current_tgid() -> Result<usize, SysError> {
 }
 
 pub(crate) fn current_task() -> Result<LinuxTaskCore, SysError> {
+    if crate::kernel_objects::kobj_lock::held() {
+        let scheduler_thread = scheduler::scheduler().current();
+        let tgid = crate::syscall::uaccess::el0_cached_pid().unwrap_or(0);
+        if tgid == 0 {
+            return Err(SysError::ESRCH);
+        }
+        return Ok(LinuxTaskCore {
+            tid: tgid,
+            tgid,
+            scheduler_thread: scheduler_thread.0,
+            state: LinuxTaskState::Runnable,
+            block_reason: LinuxBlockReason::None,
+        });
+    }
     with_runtime(|runtime| {
         let scheduler_thread = scheduler::scheduler().current();
         runtime

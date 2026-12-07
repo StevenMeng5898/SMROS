@@ -6972,6 +6972,12 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     );
     assert!(acquire.contains("if LOCK_ORDER_PANIC"));
     assert!(acquire.contains("panic!("));
+    assert!(
+        acquire.contains("held & LOCK_RANK_KOBJ")
+            && acquire.contains("LOCK_RANK_TASK")
+            && acquire.contains("return;"),
+        "kobj then task/process/sched must not halt POSIX fork/stdio/exit"
+    );
     let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
         .expect("read Linux task runtime");
     assert!(task.contains("note_acquire(super::lock_order::LOCK_RANK_TASK)"));
@@ -6984,6 +6990,33 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(kobj.contains("LOCK_RANK_KOBJ"));
     assert!(kobj.contains("mask_interrupts()"));
     assert!(kobj.contains("owner_cpu"));
+    let syscall = std::fs::read_to_string(repository.join("src/syscall/syscall.rs"))
+        .expect("syscall");
+    let resolve = braced_body(
+        &syscall[syscall
+            .find("pub(crate) fn el0_resolve_handle(")
+            .expect("el0_resolve_handle")..],
+    );
+    assert!(
+        resolve.contains("el0_cached_pid()"),
+        "EL0 handle lookup under kobj must not take task_rt via current_pid"
+    );
+    assert!(!resolve.contains("current_pid()"));
+    let uaccess = std::fs::read_to_string(repository.join("src/syscall/uaccess.rs"))
+        .expect("uaccess");
+    assert!(uaccess.contains("static ENTRY_PID"));
+    assert!(uaccess.contains("fn el0_cached_pid("));
+    let compat = std::fs::read_to_string(repository.join("src/kernel_objects/compat.rs"))
+        .expect("compat");
+    let close_handle = braced_body(
+        &compat[compat.find("pub fn close_handle(").expect("close_handle")..],
+    );
+    assert!(close_handle.contains("close_and_take_waiters("));
+    assert!(close_handle.contains("wake_compat_waiter("));
+    assert!(
+        !close_handle.contains("table().close("),
+        "compat close must drop kobj before SCHED wake"
+    );
     let channel = std::fs::read_to_string(repository.join("src/kernel_objects/channel.rs"))
         .expect("channel");
     assert!(channel.contains("kobj_lock::lock_table"));

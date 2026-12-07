@@ -15595,9 +15595,14 @@ mod lock_order_logic {
             LOCK_RANK_TASK | LOCK_RANK_PROCESS | LOCK_RANK_SCHED,
             LOCK_RANK_KOBJ
         ));
+<<<<<<< HEAD
         assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_KOBJ));
         assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_CAP));
         assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_KOBJ));
+=======
+        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_SCHED));
+        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_TASK));
+>>>>>>> 31e082c99190b6d4650a00dd9d36756edf68e5a2
         assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_TASK));

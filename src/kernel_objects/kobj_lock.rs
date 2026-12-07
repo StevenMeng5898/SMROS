@@ -69,9 +69,9 @@ impl Drop for KobjGuard {
             return;
         }
         KOBJ_LOCK.depth.store(0, Ordering::Relaxed);
+        note_release(LOCK_RANK_KOBJ);
         KOBJ_LOCK.owner_cpu.store(usize::MAX, Ordering::Release);
         KOBJ_LOCK.locked.store(false, Ordering::Release);
-        note_release(LOCK_RANK_KOBJ);
         if let Some(irq) = self.irq {
             crate::kernel_lowlevel::cpu::restore_interrupts(irq);
         }
@@ -98,4 +98,9 @@ pub fn lock_table<T: 'static>(table: &'static mut T) -> KobjTableGuard<T> {
         _guard: KOBJ_LOCK.lock(),
         table,
     }
+}
+
+pub fn held() -> bool {
+    let cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;
+    KOBJ_LOCK.owner_cpu.load(Ordering::Acquire) == cpu
 }
