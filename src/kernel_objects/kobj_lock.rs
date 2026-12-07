@@ -66,9 +66,9 @@ impl Drop for KobjGuard {
             return;
         }
         KOBJ_LOCK.depth.store(0, Ordering::Relaxed);
+        note_release(LOCK_RANK_KOBJ);
         KOBJ_LOCK.owner_cpu.store(usize::MAX, Ordering::Release);
         KOBJ_LOCK.locked.store(false, Ordering::Release);
-        note_release(LOCK_RANK_KOBJ);
         if let Some(irq) = self.irq {
             crate::kernel_lowlevel::cpu::restore_interrupts(irq);
         }

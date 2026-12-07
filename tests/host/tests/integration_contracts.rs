@@ -6972,6 +6972,12 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     );
     assert!(acquire.contains("if LOCK_ORDER_PANIC"));
     assert!(acquire.contains("panic!("));
+    assert!(
+        acquire.contains("held & LOCK_RANK_KOBJ")
+            && acquire.contains("LOCK_RANK_TASK")
+            && acquire.contains("return;"),
+        "kobj then task/process/sched must not halt POSIX fork/stdio/exit"
+    );
     let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
         .expect("read Linux task runtime");
     assert!(task.contains("note_acquire(super::lock_order::LOCK_RANK_TASK)"));
