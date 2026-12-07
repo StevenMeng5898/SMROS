@@ -47,7 +47,7 @@ QEMU_MEMORY="${QEMU_MEMORY:-2G}"
 SMROS_ST_TIMEOUT="${SMROS_ST_TIMEOUT:-180}"
 SMROS_ST_LOG="${SMROS_ST_LOG:-$REPO_ROOT/target/smros-smoke-qemu.log}"
 SMROS_ST_PROMPT="${SMROS_ST_PROMPT:-smros:/>}"
-DEFAULT_SMROS_ST_REQUIRED_PATTERNS="SMROS-A Distributed AI-Native Operating System|[OK] Kernel initialized successfully!|[OK] Serial console initialized|[SYSCALL] Syscall handler initialized|[CHANNEL] Channel subsystem initialized|[INFO] Fast boot complete. Starting shell|[SHELL] Starting shell as scheduled thread...|=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|sigstress case=wake_xcpu|smp cores=|sched sample workers=|ZXSMOKE ok rounds=|PIPESMOKE ok|$SMROS_ST_PROMPT"
+DEFAULT_SMROS_ST_REQUIRED_PATTERNS="SMROS-A Distributed AI-Native Operating System|[OK] Kernel initialized successfully!|[OK] Serial console initialized|[SYSCALL] Syscall handler initialized|[CHANNEL] Channel subsystem initialized|[INFO] Fast boot complete. Starting shell|[SHELL] Starting shell as scheduled thread...|=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|sigstress case=wake_xcpu|smp cores=|sched sample workers=|ZXSMOKE ok rounds=|PIPESMOKE ok|SMPSTRESS ok|$SMROS_ST_PROMPT"
 SMROS_ST_REQUIRED_PATTERNS="${SMROS_ST_REQUIRED_PATTERNS:-$DEFAULT_SMROS_ST_REQUIRED_PATTERNS}"
 SMROS_ST_COMMANDS="${SMROS_ST_COMMANDS:-testsc
 sched sample 8
@@ -55,7 +55,8 @@ fuzzsc seed=1 iterations=1
 hermes random seed=1 iterations=1
 hermes exec kill
 run /shared/n6_zx_smoke.elf
-run /shared/n6_pipe_smoke.elf}"
+run /shared/n6_pipe_smoke.elf
+run /shared/n6_smp_stress.elf}"
 
 if ! command -v "$QEMU_SYSTEM" >/dev/null 2>&1; then
     echo "error: $QEMU_SYSTEM not found" >&2
@@ -153,9 +154,9 @@ pass_if_smoke_complete() {
     # N-6: an EL0 object syscall or glibc program that panics the kernel
     # (lock-order inversion, kobj held across wake/block/schedule) must fail
     # at once instead of waiting out the timeout.
-    if grep -E 'KERNEL PANIC|lock-order violation|lock held across|ZXSMOKE FAIL|PIPESMOKE FAIL' "$SMROS_ST_LOG" >/dev/null 2>&1; then
+    if grep -E 'KERNEL PANIC|lock-order violation|lock held across|ZXSMOKE FAIL|PIPESMOKE FAIL|SMPSTRESS FAIL' "$SMROS_ST_LOG" >/dev/null 2>&1; then
         echo "SMROS QEMU smoke test failed: kernel panic or EL0 smoke FAIL." >&2
-        grep -E -A6 'KERNEL PANIC|lock-order violation|lock held across|ZXSMOKE|PIPESMOKE' "$SMROS_ST_LOG" | tail -n 40 >&2 || true
+        grep -E -A6 'KERNEL PANIC|lock-order violation|lock held across|ZXSMOKE|PIPESMOKE|SMPSTRESS' "$SMROS_ST_LOG" | tail -n 40 >&2 || true
         exit 1
     fi
     if grep -E 'sigstress .* result=FAIL|smp cores=.* result=FAIL|sched sample workers=.* result=FAIL|lost=[1-9]|violations=[1-9]' "$SMROS_ST_LOG" >/dev/null 2>&1; then

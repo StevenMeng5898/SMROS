@@ -208,3 +208,101 @@ fn pick_mutant_without_on_cpu_allows_double_run() {
         "dropping the on_cpu term must find an I3 counterexample"
     );
 }
+
+/// Four CPUs, eight threads: a random walk must never dual-run a tid.
+#[test]
+fn four_cpu_random_walk_never_runs_one_thread_twice() {
+    const NCPU: usize = 4;
+    const NTHR: usize = 8;
+    const STEPS: usize = 50_000;
+    struct T {
+        ready: bool,
+        on_cpu: bool,
+        running: Option<u8>,
+    }
+    struct C {
+        current: Option<u8>,
+        outgoing: Option<u8>,
+    }
+    let mut threads: [T; NTHR] = core::array::from_fn(|i| T {
+        ready: i != 0,
+        on_cpu: false,
+        running: None,
+    });
+    let mut cpus: [C; NCPU] = core::array::from_fn(|_| C {
+        current: None,
+        outgoing: None,
+    });
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(0x5851_f42d_4c95_7f2d)
+            .wrapping_add(0x1405_7b7e_f767_814f);
+        seed
+    };
+    let pick = |threads: &[T; NTHR], cpu: u8| -> Option<u8> {
+        for tid in 1..NTHR as u8 {
+            let t = &threads[tid as usize];
+            if smros_sched_pick_allowed_body!(
+                t.ready,
+                t.on_cpu,
+                true,
+                t.running == Some(cpu)
+            ) {
+                return Some(tid);
+            }
+        }
+        None
+    };
+    for _ in 0..STEPS {
+        let cpu = (next() % NCPU as u64) as u8;
+        match next() % 5 {
+            0 | 1 => {
+                if let Some(tid) = pick(&threads, cpu) {
+                    if cpus[cpu as usize].current != Some(tid) {
+                        if let Some(prev) = cpus[cpu as usize].current {
+                            threads[prev as usize].ready = true;
+                            threads[prev as usize].running = None;
+                            cpus[cpu as usize].outgoing = Some(prev);
+                        }
+                        threads[tid as usize].ready = false;
+                        threads[tid as usize].on_cpu = true;
+                        threads[tid as usize].running = Some(cpu);
+                        cpus[cpu as usize].current = Some(tid);
+                    }
+                }
+            }
+            2 => {
+                if let Some(tid) = cpus[cpu as usize].outgoing.take() {
+                    threads[tid as usize].on_cpu = false;
+                }
+            }
+            3 => {
+                let tid = 1 + (next() as usize % (NTHR - 1));
+                threads[tid].ready = true;
+            }
+            _ => {
+                let tid = 1 + (next() as usize % (NTHR - 1));
+                threads[tid].ready = false;
+                if let Some(c) = threads[tid].running.take() {
+                    cpus[c as usize].current = None;
+                }
+            }
+        }
+        for tid in 1..NTHR {
+            let mut owners = 0u8;
+            for cpu in 0..NCPU {
+                if cpus[cpu].current == Some(tid as u8) {
+                    owners += 1;
+                }
+                if cpus[cpu].outgoing == Some(tid as u8) {
+                    owners += 1;
+                }
+            }
+            assert!(
+                owners <= 1,
+                "tid {tid} owned by {owners} CPUs after SMP stress walk"
+            );
+        }
+    }
+}

@@ -264,6 +264,8 @@ guest-cases:
 	done
 	@echo "guest-cases: n6_pipe_smoke.elf"
 	@$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o host_shared/n6_pipe_smoke.elf tests/guest/n6_pipe_smoke.c
+	@echo "guest-cases: n6_smp_stress.elf"
+	@$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o host_shared/n6_smp_stress.elf tests/guest/n6_smp_stress.c
 	@echo "guest-cases: n6_zx_smoke.elf"
 	@$(GUEST_CC) $(GUEST_ZX_CFLAGS) -o host_shared/n6_zx_smoke.elf tests/guest/n6_zx_smoke.c
 

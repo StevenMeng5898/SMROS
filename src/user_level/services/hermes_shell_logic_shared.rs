@@ -165,7 +165,7 @@ pub enum HermesExtraStage {
 }
 
 pub const HERMES_EXTRA_STAGE_COUNT: usize = 17;
-pub const HERMES_GUEST_CASE_COUNT: usize = 7;
+pub const HERMES_GUEST_CASE_COUNT: usize = 8;
 /// `sectest all` listed probes plus heap-fork, elf-memsz, and vmo-physical-guard.
 pub const HERMES_SECTEST_ALL_CASES: usize = 95;
 pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
@@ -176,6 +176,7 @@ pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
     "/shared/f5_ptrace.elf",
     "/shared/g1_stopcont.elf",
     "/shared/g1b_stop.elf",
+    "/shared/n6_smp_stress.elf",
 ];
 /// Single `sectest <id>` the campaign runs after `sectest all` and `sectest undef`.
 pub const HERMES_SECTEST_ONE_ID: &str = "el0-read-kernel-ram";
@@ -339,7 +340,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("posixtest", "status", "", 1),
     campaign_case_const("hermes", "info", "", 1),
     campaign_case_const("docker", "images", "", 1),
-    campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
+    campaign_case_const4("smp", "-cores", "0", "-round", "256", 4),
     campaign_case_const("testsc", "", "", 0),
     campaign_case_const("hermes", "test", "", 1),
     campaign_case_const("hermes", "skills", "", 1),
@@ -364,7 +365,7 @@ const SYSCALL_CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_SYSCALL_CAMPAIGN_CAS
     campaign_case_const("components", "", "", 0),
     campaign_case_const("fxfs", "", "", 0),
     campaign_case_const("svc", "", "", 0),
-    campaign_case_const4("smp", "-cores", "0", "-round", "64", 4),
+    campaign_case_const4("smp", "-cores", "0", "-round", "256", 4),
     campaign_case_const("sectest", "handle-gen-wrap", "", 1),
     campaign_case_const("ifconfig", "", "", 0),
     campaign_case_const("posixtest", "status", "", 1),

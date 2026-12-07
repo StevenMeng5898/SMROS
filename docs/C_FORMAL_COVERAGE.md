@@ -246,6 +246,9 @@ cannot state. No C proof is discharged in this change, so nothing is 已证明.
 - `tests/guest/n6_pipe_smoke.c`
   - 待证明
     SMROS skt gate (N-6): glibc pthread pipe smoke. A test, not a proof. Not yet discharged.
+- `tests/guest/n6_smp_stress.c`
+  - 待证明
+    SMROS hermes guest + SKT SMP stress: yield, blocking pipe wake, and four pipe ping-pong pairs. A test, not a proof. Not yet discharged.
 - `tests/guest/n6_zx_smoke.c`
   - 待证明
     SMROS skt gate (N-6): freestanding EL0 Zircon object-syscall smoke. A test, not a proof. Not yet discharged.

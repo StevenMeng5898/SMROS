@@ -231,16 +231,21 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(smp_test.contains("finish_current_without_stack_free()"));
     assert!(smp_test.contains("terminate_thread(*id)"));
     assert!(smoke.contains("sched sample 8"));
+    assert!(smoke.contains("run /shared/n6_smp_stress.elf"));
+    assert!(smoke.contains("SMPSTRESS ok"));
+    assert!(smoke.contains("SMPSTRESS FAIL"));
     let hermes = std::fs::read_to_string(
         repository.join("src/user_level/services/hermes_shell_logic_shared.rs"),
     )
     .expect("hermes catalog");
     assert!(hermes.contains(
-        "campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"64\", 4)"
+        "campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"256\", 4)"
     ));
     assert!(hermes.contains("campaign_case_const(\"sigstress\", \"all\", \"32\", 2)"));
     assert!(!hermes.contains("campaign_case_const(\"sched\", \"sample\", \"8\", 2)"));
     assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 35"));
+    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 8"));
+    assert!(hermes.contains("\"/shared/n6_smp_stress.elf\""));
     assert!(!hermes.contains("\"i3\""));
     let token_round = braced_body(
         &shell[shell
@@ -270,6 +275,41 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(broken.contains("FXFS_DISK=target/smoke/signal-wake-broken-fxfs.img"));
     assert!(broken.contains("SMROS_HERMES_ISOLATED=1"));
     assert!(!broken.contains("FXFS_DISK=smros-fxfs.img"));
+}
+
+#[test]
+fn smp_stress_is_wired_through_it_guest_and_skt() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |p: &str| std::fs::read_to_string(repository.join(p)).expect(p);
+    let stress = read("tests/guest/n6_smp_stress.c");
+    assert!(stress.contains("SMPSTRESS ok"));
+    assert!(stress.contains("sched_yield()"));
+    assert!(stress.contains("pthread_create"));
+    assert!(stress.contains("pipe("));
+    let makefile = read("Makefile");
+    assert!(makefile.contains("n6_smp_stress.elf"));
+    assert!(makefile.contains("tests/guest/n6_smp_stress.c"));
+    let coverage = read("docs/C_FORMAL_COVERAGE.md");
+    assert!(coverage.contains("tests/guest/n6_smp_stress.c"));
+    let hermes = read("src/user_level/services/hermes_shell_logic_shared.rs");
+    assert!(hermes.contains("\"/shared/n6_smp_stress.elf\""));
+    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 8"));
+    assert!(hermes.contains("HermesExtraStage::Guest => HERMES_GUEST_CASE_COUNT"));
+    let scheduler = read("src/kernel_objects/scheduler.rs");
+    let wait = braced_body(
+        &scheduler[scheduler
+            .find("pub fn wait_for_progress(")
+            .expect("wait_for_progress")..],
+    );
+    assert!(wait.contains("unmask_timer_interrupts()"));
+    assert!(wait.contains("\"wfi\""));
+    assert!(scheduler.contains("fn kick_other_cpus()"));
+    let sample = braced_body(
+        &scheduler[scheduler
+            .find("pub fn start_sample_workers(")
+            .expect("start_sample_workers")..],
+    );
+    assert!(sample.contains("let cpu = slot % online_cpus"));
 }
 
 #[test]

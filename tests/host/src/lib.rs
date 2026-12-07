@@ -13708,12 +13708,12 @@ fn hermes_campaign_covers_product_api_levels() {
     assert!(catalog_has(
         HermesCampaignMode::Ops,
         "smp",
-        &["-cores", "0", "-round", "64"]
+        &["-cores", "0", "-round", "256"]
     ));
     assert!(catalog_has(
         HermesCampaignMode::Syscall,
         "smp",
-        &["-cores", "0", "-round", "64"]
+        &["-cores", "0", "-round", "256"]
     ));
     assert!(catalog_has(HermesCampaignMode::Ops, "sigstress", &["all", "32"]));
     assert!(catalog_has(
