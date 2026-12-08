@@ -583,6 +583,27 @@ class LaunchRetryTests(unittest.TestCase):
         self.assertIn("terminate_process_group(exc.pid)", src)
         self.assertIn("def terminate_process_group(", src)
 
+    def test_verus_missing_toolchain_is_a_failure_not_unavailable(self) -> None:
+        with mock.patch.object(LAUNCHER, "verus_toolchain_present", return_value=False):
+            response = LAUNCHER.run_test_job({"job": "verus"})
+        self.assertIn("ERR job=verus", response)
+        self.assertNotIn("status=unavailable", response)
+        self.assertIn("VERUS_TOOLCHAIN_MISSING", response)
+        self.assertIsNone(LAUNCHER.job_unavailable_reason("verus"))
+
+    def test_summary_prefers_verus_summary_line(self) -> None:
+        output = (
+            "campaign summary self-test passed\n"
+            "VERUS-SUMMARY verified=1 errors=0 harnesses=5/5 files=1 "
+            "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0 "
+            "mutation=1/1 signed_off=0 status=PASS\n"
+        )
+        summary = LAUNCHER.bounded_test_summary(output)
+        self.assertTrue(summary.startswith("VERUS-SUMMARY_"))
+        self.assertIn("errors=0", summary)
+        self.assertIn("uncovered:0", summary)
+        self.assertIn("status=PASS", summary)
+
     def test_run_test_job_reports_timeout_without_passing(self) -> None:
         def expire(*_args, **kwargs):
             expired = subprocess.TimeoutExpired(

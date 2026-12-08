@@ -10,6 +10,8 @@ pub const HERMES_CAMPAIGN_FUZZSC_TIME_ARG: &str = "time=5";
 pub const HERMES_CAMPAIGN_VM_NAME: &str = "linux-demo";
 pub const HERMES_CAMPAIGN_VM_XML: &str = "/shared/vm-demo.xml";
 
+include!("hermes_stage_verdict_logic_shared.rs");
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HermesShellPolicy {
     Allowed,
@@ -274,10 +276,9 @@ pub fn extra_stage_min_pass(stage: HermesExtraStage) -> usize {
     }
 }
 
-/// Verus is the only stage that may be UNAVAILABLE without failing the campaign.
-/// A missing toolchain is reported. A proof failure is still a hard fail.
-pub fn extra_stage_allows_unavailable(stage: HermesExtraStage) -> bool {
-    matches!(stage, HermesExtraStage::Verus)
+/// No stage may pass as UNAVAILABLE. A missing Verus toolchain is a failure.
+pub fn extra_stage_allows_unavailable(_stage: HermesExtraStage) -> bool {
+    false
 }
 
 /// Retired extra-stage slots stay in the array for resume.cfg index stability.
@@ -1148,15 +1149,13 @@ pub fn counted_phase_pass(
     match phase.disposition {
         HermesSuiteDisposition::Legacy | HermesSuiteDisposition::Skip => true,
         HermesSuiteDisposition::Pending => false,
-        HermesSuiteDisposition::Done => {
-            if phase.fail != 0 {
-                return false;
-            }
-            if phase.unavailable > 0 {
-                return allow_unavailable && phase.pass == 0;
-            }
-            phase.pass >= min_pass
-        }
+        HermesSuiteDisposition::Done => smros_hermes_stage_verdict_body!(
+            phase.pass,
+            phase.fail,
+            phase.unavailable,
+            min_pass,
+            allow_unavailable
+        ),
     }
 }
 

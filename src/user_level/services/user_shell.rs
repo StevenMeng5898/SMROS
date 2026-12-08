@@ -864,6 +864,18 @@ impl KernelSyscallTestGuard {
     }
 }
 
+/// Runs after the test body, including every early `return`, and before the
+/// following `meminfo`. Parked address spaces and spawned process pages go
+/// back to the frame allocator.
+struct KernelTestReclaimGuard;
+
+impl Drop for KernelTestReclaimGuard {
+    fn drop(&mut self) {
+        crate::syscall::linux_process_memory::reclaim_kernel_test_pages();
+        crate::user_level::apps::user_process::reclaim_user_processes();
+    }
+}
+
 impl Drop for KernelSyscallTestGuard {
     fn drop(&mut self) {
         crate::syscall::leave_kernel_service_copy();
@@ -903,6 +915,7 @@ static HERMES_TESTSC_PASSED: core::sync::atomic::AtomicBool =
 /// Command: testsc - Test syscall interface
 fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
     HERMES_TESTSC_PASSED.store(false, core::sync::atomic::Ordering::Relaxed);
+    let _reclaim = KernelTestReclaimGuard;
     let _linux_guard = KernelSyscallTestGuard::enter();
     let mut complete = TestCompleteGuard { printed: false };
     ctx.serial.write_str("\n=== Memory Syscall Test ===\n\n");

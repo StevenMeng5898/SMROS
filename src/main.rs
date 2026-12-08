@@ -715,14 +715,19 @@ fn process_timer_work() -> bool {
         crate::user_level::services::posix_test::poll_timeout(now);
     }
     let now_nanoseconds = kernel_lowlevel::timer::get_nanoseconds();
-    let next_posix_timer_deadline = crate::syscall::next_linux_posix_timer_deadline();
+    // O2-S0: MEMORY_SYSCALL_STATE is unlocked. Only CPU0 may read it. Other
+    // CPUs have nothing to do with the POSIX timer deadline.
+    let next_posix_timer_deadline = if current_cpu_id() == 0 {
+        crate::syscall::next_linux_posix_timer_deadline()
+    } else {
+        None
+    };
     let posix_timer_deadline_due = next_posix_timer_deadline
         .is_some_and(|deadline| deadline <= now_nanoseconds);
     // Deliver an overdue POSIX timer before waking sleepers. A catch-up
     // interrupt can make a 0.5s SIGEV_THREAD timer and a later sleep due
-    // together; the helper must run before that sleep returns. Expiry is
-    // CPU0-only: MEMORY_SYSCALL_STATE is unlocked, and non-boot CPUs return
-    // EINVAL from Linux signal state.
+    // together; the helper must run before that sleep returns. Expiry and
+    // the deadline read are both CPU0-only.
     if posix_timer_deadline_due && current_cpu_id() == 0 {
         crate::syscall::deliver_linux_posix_timer_signals_from_irq();
     }

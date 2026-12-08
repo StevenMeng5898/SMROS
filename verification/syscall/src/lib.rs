@@ -82,6 +82,7 @@ verus! {
 include!("../../../src/syscall/uaccess_logic_shared.rs");
 include!("../../../src/syscall/linux_riscv_syscall_context_logic_shared.rs");
 include!("../../../src/syscall/lock_order_logic_shared.rs");
+include!("../../../src/syscall/memory_state_logic_shared.rs");
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2760,16 +2761,61 @@ fn verified_linux_mmap_fd_access(
     smros_linux_mmap_fd_access_ok_body!(readable, writable, prot_write, map_shared)
 }
 
+fn verified_el0_pid_memo_action(is_el0: bool, memo: usize, memo_epoch: u64, live_epoch: u64) -> (out: u8)
+    ensures
+        !is_el0 ==> out == 0,
+        is_el0 && memo != 0 && memo_epoch == live_epoch ==> out == 1,
+        is_el0 && (memo == 0 || memo_epoch != live_epoch) ==> out == 2,
+        out == 1 ==> memo != 0 && memo_epoch == live_epoch,
+        memo_epoch != live_epoch ==> out != 1,
+        memo == 0 ==> out != 1,
+{
+    smros_el0_pid_memo_action_body!(is_el0, memo, memo_epoch, live_epoch)
+}
+
+fn verified_cpu0_only_gate_allows(cpu0_only: bool, is_boot_cpu: bool) -> (out: bool)
+    ensures
+        out == (!cpu0_only || is_boot_cpu),
+        cpu0_only && !is_boot_cpu ==> !out,
+        is_boot_cpu ==> out,
+{
+    smros_cpu0_only_gate_allows_body!(cpu0_only, is_boot_cpu)
+}
+
+fn verified_memory_state_access_allowed(cpu0_only: bool, is_boot_cpu: bool, mem_locked: bool) -> (out: bool)
+    ensures
+        mem_locked ==> out,
+        !mem_locked && cpu0_only && !is_boot_cpu ==> !out,
+        !mem_locked && is_boot_cpu ==> out,
+        out == (mem_locked || !cpu0_only || is_boot_cpu),
+{
+    smros_memory_state_access_allowed_body!(cpu0_only, is_boot_cpu, mem_locked)
+}
+
 fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
     ensures
         next == 0 ==> !out,
         (next & next.wrapping_sub(1)) != 0 ==> !out,
         held & next != 0 ==> !out,
-        held & 16u8 != 0 ==> !out,
-        next == 16u8 && out ==> held == 0,
-        next == 16u8 && held != 0 ==> !out,
-        out && next != 16u8 ==> held < next,
+        held & 32u8 != 0 ==> !out,
+        next == 32u8 && out ==> held == 0,
+        next == 32u8 && held != 0 ==> !out,
+        out && next != 32u8 ==> held < next,
+        // MEM (rank 2) sits strictly between kobj (1) and task (4).
+        next == 2u8 && out ==> (held == 0 || held == 1u8),
+        next == 1u8 && held != 0 ==> !out,
+        next == 2u8 && held >= 2u8 ==> !out,
+        next == 4u8 && held == 3u8 ==> out,
 {
+    proof {
+        assert(
+            (next == 4u8 && held == 3u8) ==> (
+                (held & next) == 0u8
+                && (next & next.wrapping_sub(1u8)) == 0u8
+                && (held & 32u8) == 0u8
+            )
+        ) by (bit_vector);
+    }
     smros_lock_order_allows_body!(held, next)
 }
 

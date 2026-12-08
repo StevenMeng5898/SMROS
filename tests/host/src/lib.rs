@@ -13298,7 +13298,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         &HermesSuitePhases::legacy(),
         true
     ));
-    assert!(extra_stage_allows_unavailable(HermesExtraStage::Verus));
+    assert!(!extra_stage_allows_unavailable(HermesExtraStage::Verus));
     assert!(!extra_stage_allows_unavailable(HermesExtraStage::CbmcFutex));
     assert!(!extra_stage_is_campaign(HermesExtraStage::PosixBaseline));
     assert!(extra_stage_is_campaign(HermesExtraStage::PosixStage));
@@ -13324,6 +13324,13 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         pass: 0,
         fail: 0,
         unavailable: 1,
+    };
+    assert!(!extra_phases_pass(&extra));
+    extra[HermesExtraStage::Verus.index()] = hermes_shell_logic::HermesCountedPhase {
+        disposition: HermesSuiteDisposition::Done,
+        pass: 1,
+        fail: 0,
+        unavailable: 0,
     };
     assert!(extra_phases_pass(&extra));
     extra[HermesExtraStage::PosixBaseline.index()] = hermes_shell_logic::HermesCountedPhase {

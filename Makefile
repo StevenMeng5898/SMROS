@@ -80,7 +80,7 @@ GUEST_LDFLAGS ?= -pie -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now
 GUEST_ZX_CFLAGS ?= -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-stack-protector -fno-builtin -fPIE -nostdlib -nodefaultlibs -pie -Wl,-e,_start -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now -Wl,--build-id=none
 GUEST_CASE_SRCS := tests/guest/f1_seccomp.c tests/guest/f2_landlock.c tests/guest/f3_pkey.c tests/guest/f4_iouring.c tests/guest/f5_ptrace.c tests/guest/g1_stopcont.c tests/guest/g1b_stop.c
 
-.PHONY: perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
+.PHONY: perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-final-summary verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
 
 all: build
 
@@ -368,7 +368,13 @@ verus-coverage:
 
 # Verify all currently wired Verus proof harnesses, then the mutation gate.
 # `hermes test-all` runs this target as its verus stage.
-verus: verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services verus-coverage verus-mutation campaign-summary-self-test
+verus: verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services verus-coverage verus-mutation campaign-summary-self-test verus-final-summary
+
+# Last line of `make verus`. Fails closed on harness errors, a stale log,
+# a missing label, any 未覆盖 file, or a mutation that survived.
+verus-final-summary:
+	@python3 scripts/verus-final-summary.py --self-test
+	@python3 scripts/verus-final-summary.py
 
 # Host check used by `hermes test-all`: missing finals, failures, and extra
 # notify-gate lates must exit 1. A passing serial exits 0.

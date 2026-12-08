@@ -551,9 +551,10 @@ def verus_stopped_before_proofs(output: str) -> bool:
 
 
 def job_unavailable_reason(job: str) -> str | None:
-    """Missing tools are UNAVAILABLE, never a silent pass."""
-    if job == "verus" and not verus_toolchain_present():
-        return "UNAVAILABLE_toolchain"
+    """Missing tools are UNAVAILABLE, never a silent pass.
+
+    Verus is not in this list: a missing toolchain is a hard job failure.
+    """
     if job in {"el0", "skt", "st"}:
         if shutil.which(os.environ.get("QEMU_SYSTEM", "qemu-system-aarch64")) is None:
             return "UNAVAILABLE_qemu"
@@ -889,6 +890,12 @@ def job_timeout_seconds(job: str) -> float:
 def run_test_job(values: dict[str, str]) -> str:
     cmd = parse_test_job(values)
     job = values["job"]
+    if job == "verus" and not verus_toolchain_present():
+        print(
+            "smros-vm-launcher: job=verus status=toolchain-missing summary=VERUS_TOOLCHAIN_MISSING",
+            flush=True,
+        )
+        return "ERR job=verus status=toolchain-missing summary=VERUS_TOOLCHAIN_MISSING\n"
     unavailable = job_unavailable_reason(job)
     if unavailable is not None:
         print(
@@ -942,13 +949,6 @@ def run_test_job(values: dict[str, str]) -> str:
         )
         if result.returncode == 0:
             return f"OK job={job} status=0 summary={summary}\n"
-        if job == "verus" and verus_stopped_before_proofs(output):
-            print(
-                f"smros-vm-launcher: job={job} status=unavailable "
-                "summary=UNAVAILABLE_coverage",
-                flush=True,
-            )
-            return f"ERR job={job} status=unavailable summary=UNAVAILABLE_coverage\n"
         identified = f"{summary}{job_identity_suffix(job)}"
         last_response = f"ERR job={job} status={result.returncode} summary={identified}\n"
         if attempt < attempts:
@@ -966,6 +966,10 @@ def write_test_log(job: str, output: str, failed: bool = False) -> None:
 
 
 def bounded_test_summary(output: str) -> str:
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("VERUS-SUMMARY "):
+            return _ascii_summary(stripped)
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     preferred = []
     usable = []
@@ -984,6 +988,10 @@ def bounded_test_summary(output: str) -> str:
         ):
             preferred.append(line)
     summary = preferred[-1] if preferred else (usable[-1] if usable else "no-output")
+    return _ascii_summary(summary)
+
+
+def _ascii_summary(summary: str) -> str:
     safe_chars = []
     for char in summary:
         if char.isascii() and char.isprintable() and not char.isspace():

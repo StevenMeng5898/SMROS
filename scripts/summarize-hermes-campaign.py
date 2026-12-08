@@ -241,6 +241,39 @@ def _posix_event_problems(text, diff_paths=None):
     return problems
 
 
+def _verus_stage_problems(text, summaries):
+    """A passing campaign must show a finished Verus stage and a PASS summary.
+
+    `phase=skip` is not accepted: a full `hermes test-all` runs Verus, and a
+    missing toolchain must not look like a skip.
+    """
+    if not any("overall=PASS" in line for line in summaries):
+        return []
+    phases = [line for line in text.splitlines() if line.startswith("Hermes phase verus ")]
+    if not phases:
+        return ["missing-verus-phase"]
+    problems = []
+    for line in phases:
+        if (
+            "phase=done" not in line
+            or "pass=0" in line
+            or re.search(r"\bfail=[1-9]", line)
+            or re.search(r"\bunavailable=[1-9]", line)
+        ):
+            problems.append("verus-phase-bad")
+            break
+    summary_ok = any(
+        line.startswith("Host stage PASS VERUS-SUMMARY_")
+        and "_errors=0_" in line
+        and "uncovered:0" in line
+        and line.rstrip().endswith("_status=PASS")
+        for line in text.splitlines()
+    )
+    if not summary_ok:
+        problems.append("missing-verus-summary")
+    return problems
+
+
 def _problems(kept, text, diff_paths=None):
     """Missing finals, a failing count, or a contradiction. Empty means pass."""
     problems = []
@@ -265,6 +298,7 @@ def _problems(kept, text, diff_paths=None):
     ):
         problems.append("contradiction")
     problems.extend(_smp_problems(text))
+    problems.extend(_verus_stage_problems(text, summaries))
     if any("overall=FAIL" in line for line in summaries) and any(
         line.endswith("PASS") for line in results
     ):
@@ -375,6 +409,8 @@ def _passing_serial():
         "NOTIFY-GATE CAMPAIGN late=0 threshold=1\n"
         f"{SECTEST_FINAL}\n"
         "Hermes phase guest phase=done pass=7 fail=0 unavailable=0\n"
+        "Hermes phase verus phase=done pass=1 fail=0 unavailable=0\n"
+        "Host stage PASS VERUS-SUMMARY_verified=1_errors=0_harnesses=5/5_files=1_cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0_mutation=1/1_signed_off=0_status=PASS\n"
         "Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 unresolved=0 timeout=0 launch_errors=0\n"
         f"Hermes phase sectest phase=done pass={SECTEST_ALL_CASES} fail=0 xfail=0 xpass=0 ids={SECTEST_ALL_CASES}/{SECTEST_ALL_CASES} undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
         f"Hermes test-all summary posixtest=1600/1600 fail=0 sectest={SECTEST_ALL_CASES}/0/0/0 overall=PASS\n"
@@ -510,6 +546,40 @@ def main():
                 ),
                 "ipi-lost",
                 "ipi ping lost=3",
+            ),
+            (
+                _passing_serial().replace(
+                    "Hermes phase verus phase=done pass=1 fail=0 unavailable=0\n",
+                    "",
+                ),
+                "missing-verus-phase",
+                "verus phase absent",
+            ),
+            (
+                _passing_serial().replace(
+                    "Hermes phase verus phase=done pass=1 fail=0 unavailable=0",
+                    "Hermes phase verus phase=done pass=0 fail=0 unavailable=1",
+                ),
+                "verus-phase-bad",
+                "verus unavailable",
+            ),
+            (
+                _passing_serial().replace("_status=PASS", "_status=FAIL"),
+                "missing-verus-summary",
+                "verus summary FAIL",
+            ),
+            (
+                _passing_serial().replace("uncovered:0", "uncovered:1"),
+                "missing-verus-summary",
+                "verus uncovered",
+            ),
+            (
+                _passing_serial().replace(
+                    "Host stage PASS VERUS-SUMMARY_verified=1_errors=0_harnesses=5/5_files=1_cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0_mutation=1/1_signed_off=0_status=PASS\n",
+                    "",
+                ),
+                "missing-verus-summary",
+                "verus summary absent",
             ),
             (
                 _passing_serial().replace(

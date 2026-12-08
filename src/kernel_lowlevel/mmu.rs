@@ -9,7 +9,6 @@
 #![allow(dead_code)]
 #![allow(static_mut_refs)]
 
-#[cfg(not(target_arch = "aarch64"))]
 use crate::kernel_lowlevel::memory::PageFrameAllocator;
 use crate::kernel_lowlevel::memory::PAGE_SIZE;
 use alloc::vec::Vec;
@@ -434,6 +433,24 @@ impl PageTableManager {
             #[cfg(target_arch = "aarch64")]
             user_address_space,
         })
+    }
+
+    /// Unmap user leaves this manager created and free those frames. Table
+    /// pages are released when `user_address_space` drops.
+    pub fn release_user_frames(&mut self) {
+        let vmas = core::mem::take(&mut self.vmas);
+        for vma in vmas {
+            #[cfg(target_arch = "aarch64")]
+            if let Ok(pfn) = self.user_address_space.unmap_user_page(vma.start) {
+                if !PageFrameAllocator::is_table_page(pfn) {
+                    PageFrameAllocator::free(pfn);
+                }
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                let _ = vma;
+            }
+        }
     }
 
     /// Map a region in user space.

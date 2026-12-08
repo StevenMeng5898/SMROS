@@ -44,6 +44,10 @@ pub struct ChannelMessage {
 
 impl ChannelMessage {
     pub fn new(data: Vec<u8>, handles: Vec<u32>) -> Self {
+        Self::from_parts(data, handles)
+    }
+
+    pub fn from_parts(data: Vec<u8>, handles: Vec<u32>) -> Self {
         Self {
             data,
             handles,
@@ -179,9 +183,40 @@ impl Channel {
             return Err(ZxError::ErrShouldWait);
         }
 
-        let msg = ChannelMessage::new(data.to_vec(), handles.to_vec());
-        queue.push_back(msg);
+        self.write_owned(endpoint, data.to_vec(), handles.to_vec())
+    }
 
+    pub fn write_owned(
+        &mut self,
+        endpoint: HandleValue,
+        data: Vec<u8>,
+        handles: Vec<u32>,
+    ) -> ZxResult {
+        if self.state != ChannelState::Active {
+            return Err(ZxError::ErrPeerClosed);
+        }
+        if !self.has_rights(endpoint, Rights::Write as u32) {
+            return Err(ZxError::ErrAccessDenied);
+        }
+        if !object_logic::channel_message_fits(
+            data.len(),
+            handles.len(),
+            self.max_msg_size,
+            MAX_CHANNEL_MSG_HANDLES,
+        ) {
+            return Err(ZxError::ErrInvalidArgs);
+        }
+        let queue = if endpoint == self.handle0 {
+            &mut self.queue1
+        } else if endpoint == self.handle1 {
+            &mut self.queue0
+        } else {
+            return Err(ZxError::ErrInvalidArgs);
+        };
+        if queue.len() >= MAX_CHANNEL_QUEUE_MESSAGES {
+            return Err(ZxError::ErrShouldWait);
+        }
+        queue.push_back(ChannelMessage::from_parts(data, handles));
         Ok(())
     }
 
@@ -626,16 +661,15 @@ pub fn sys_channel_write(
         }
         out
     };
-    let transferred = if crate::syscall::uaccess::el0_syscall_active() && !handles.is_empty() {
-        Some(crate::syscall::transfer_channel_handles(handle, &handles)?)
+    let handles = if crate::syscall::uaccess::el0_syscall_active() && !handles.is_empty() {
+        crate::syscall::transfer_channel_handles(handle, &handles)?
     } else {
-        None
+        handles
     };
-    let handles = transferred.as_deref().unwrap_or(&handles);
     channel_table()
         .get_channel(h)
         .ok_or(ZxError::ErrBadHandle)?
-        .write(h, &data, handles)
+        .write_owned(h, data, handles)
 }
 
 /// Zircon sys_channel_call_noretry implementation

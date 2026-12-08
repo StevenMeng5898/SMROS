@@ -7008,6 +7008,38 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .expect("uaccess");
     assert!(uaccess.contains("static ENTRY_PID"));
     assert!(uaccess.contains("fn el0_cached_pid("));
+    let install = braced_body(
+        &uaccess[uaccess.find("fn install(").expect("el0 install")..],
+    );
+    assert!(
+        !install.contains("current_pid("),
+        "A2: EL0 entry must not resolve the pid"
+    );
+    let cached = braced_body(
+        &uaccess[uaccess.find("fn el0_cached_pid(").expect("el0_cached_pid")..],
+    );
+    let epoch_at = cached.find("PROCESS_EPOCH.load").expect("epoch sample");
+    let lookup_at = cached.find("current_pid()").expect("lazy pid lookup");
+    assert!(
+        epoch_at < lookup_at,
+        "A3: sample PROCESS_EPOCH before current_pid"
+    );
+    assert!(
+        process.matches("PROCESS_EPOCH.fetch_add").count() >= 7,
+        "A3: pid-table changes must bump PROCESS_EPOCH"
+    );
+    let kobj_lock_fn = braced_body(&kobj[kobj.find("fn lock(&self)").expect("kobj lock")..]);
+    let held_fn = braced_body(&kobj[kobj.find("pub fn held()").expect("kobj held")..]);
+    assert!(
+        kobj_lock_fn.find("mask_interrupts()").expect("mask")
+            < kobj_lock_fn.find("current_cpu_id()").expect("cpu"),
+        "A4: kobj lock masks IRQs before sampling the CPU"
+    );
+    assert!(
+        held_fn.find("mask_interrupts()").expect("held mask")
+            < held_fn.find("current_cpu_id()").expect("held cpu"),
+        "A4: kobj held() masks IRQs before sampling the CPU"
+    );
     assert!(
         !task.contains("kobj_lock::held()"),
         "F-2: live task lookup is legal under kobj; do not return a fake tid"

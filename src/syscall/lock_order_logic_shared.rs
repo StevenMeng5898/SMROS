@@ -1,5 +1,6 @@
-// Unique global lock rank: kobj → task_rt → process_rt → sched.
-// Cap is a separate class and must not nest with these four.
+// Unique global lock rank: kobj → MEM → task_rt → process_rt → sched.
+// MEM is reserved for a future `MEMORY_SYSCALL_STATE` lock (O2-S2). No kernel
+// lock takes it yet. Cap is a separate class and must not nest with the others.
 //
 // N-6 hotfix (F1): kobj is the OUTERMOST rank. Object-table methods run
 // `el0_resolve_handle` under the kobj guard, which takes task_rt then
@@ -15,11 +16,26 @@
 pub const LOCK_RANK_NONE: u8 = 0;
 #[allow(dead_code)]
 pub const LOCK_RANK_KOBJ: u8 = 1 << 0;
-pub const LOCK_RANK_TASK: u8 = 1 << 1;
-pub const LOCK_RANK_PROCESS: u8 = 1 << 2;
-pub const LOCK_RANK_SCHED: u8 = 1 << 3;
 #[allow(dead_code)]
-pub const LOCK_RANK_CAP: u8 = 1 << 4;
+pub const LOCK_RANK_MEM: u8 = 1 << 1;
+pub const LOCK_RANK_TASK: u8 = 1 << 2;
+pub const LOCK_RANK_PROCESS: u8 = 1 << 3;
+pub const LOCK_RANK_SCHED: u8 = 1 << 4;
+#[allow(dead_code)]
+pub const LOCK_RANK_CAP: u8 = 1 << 5;
+
+// The verified harness states the ranks as literals (1,2,4,8,16,32) because
+// consts pulled in through `include!` are plain Rust to Verus. This compile-time
+// table ties the named constants to those literals: drift fails the build of
+// both the kernel and the Verus harness.
+const _: () = {
+    assert!(LOCK_RANK_KOBJ == 1);
+    assert!(LOCK_RANK_MEM == 2);
+    assert!(LOCK_RANK_TASK == 4);
+    assert!(LOCK_RANK_PROCESS == 8);
+    assert!(LOCK_RANK_SCHED == 16);
+    assert!(LOCK_RANK_CAP == 32);
+};
 
 /// `held` is a bitmask of ranks already owned on this CPU. `next` is one rank.
 /// Held ranks must all be strictly less than `next`. Cap is exclusive. The
@@ -33,8 +49,8 @@ macro_rules! smros_lock_order_allows_body {
             false
         } else if held & next != 0 {
             false
-        } else if next == 16u8 || held & 16u8 != 0 {
-            held == 0 && next == 16u8
+        } else if next == 32u8 || held & 32u8 != 0 {
+            held == 0 && next == 32u8
         } else {
             held < next
         }

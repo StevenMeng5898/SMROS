@@ -294,7 +294,7 @@ because it is about 127k scheduler ticks. After the iterations, host stages run 
 `shm-mode` phase runs another bounded `fuzzsc seed=1 iterations=1 time=1` and requires
 `/dev/shm` to still be mode `040755`. Setattr of `/`, `/dev`, and `/dev/shm`
 rejects any other mode, so `fuzzsc` cannot persist mode `0777` and leave a
-later `posixtest all` unresolved. `posixtest=skip`, `sectest=skip`, and `<stage>=skip` omit that stage; the default runs every stage. A missing guest ELF or a launcher that cannot run a host stage is `UNAVAILABLE` and fails the campaign, except Verus: a missing Verus toolchain, or a coverage audit that stops `make verus` before any harness runs, is `UNAVAILABLE` in the summary and does not by itself fail the campaign, while a Verus proof failure does. Phase counts are stored in the reboot checkpoint
+later `posixtest all` unresolved. `posixtest=skip`, `sectest=skip`, and `<stage>=skip` omit that stage; the default runs every stage. A missing guest ELF, a launcher that cannot run a host stage, or a missing Verus toolchain is a failure. A coverage audit that stops `make verus` is an ordinary Verus failure, not `UNAVAILABLE`. The host summary must contain `Host stage PASS VERUS-SUMMARY_..._status=PASS`. Phase counts are stored in the reboot checkpoint
 and in `/data/hermes/tests/latest.log`. Any new test item must also be orchestrated into `hermes test-all` in the same change.
 The default catalog already includes LVGL, QML, syscall
 smoke, POSIX canaries, and ops APIs. Its positive `iterations=<n>` value therefore controls both

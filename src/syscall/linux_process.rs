@@ -1,4 +1,10 @@
 use alloc::vec::Vec;
+use core::sync::atomic::AtomicU64;
+
+/// Bumped on every change that can invalidate "this thread's pid".
+/// `el0_cached_pid` samples it before `current_pid` and refuses a memo whose
+/// epoch no longer matches.
+pub(crate) static PROCESS_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(target_arch = "aarch64")]
 use crate::kernel_lowlevel::thread::Aarch64ExceptionFrame;
@@ -119,6 +125,7 @@ pub(crate) fn register_root(scheduler_thread: ThreadId) -> Result<usize, SysErro
             .position(|process| process.pid == pid && process.state == LinuxProcessState::Running)
             .ok_or(SysError::ESRCH)?;
         runtime.signal_states[slot] = LINUX_PROCESS_SIGNAL_STATE_EMPTY;
+        PROCESS_EPOCH.fetch_add(1, Ordering::Release);
         Ok(pid)
     })
 }
@@ -154,6 +161,7 @@ pub(crate) fn ensure_dispatch_process(pid: usize, scheduler_thread: usize) -> Re
             exit_signal: 0,
         };
         runtime.signal_states[slot] = LINUX_PROCESS_SIGNAL_STATE_EMPTY;
+        PROCESS_EPOCH.fetch_add(1, Ordering::Release);
         Ok(pid)
     })
 }
@@ -178,6 +186,7 @@ pub(crate) fn abandon_dispatch_identity() {
         }) {
             runtime.processes.processes[slot] = LinuxProcessCore::EMPTY;
             runtime.signal_states[slot] = LINUX_PROCESS_SIGNAL_STATE_EMPTY;
+            PROCESS_EPOCH.fetch_add(1, Ordering::Release);
         }
     });
 }
@@ -530,6 +539,7 @@ fn finish_terminal_process(
     pid: usize,
     wait_status: i32,
 ) -> Result<LinuxProcessExitOutcome, SysError> {
+    PROCESS_EPOCH.fetch_add(1, Ordering::Release);
     crate::kobj_debug!(
         "posix-exit",
         "finish pid={} status={:#x}",
@@ -722,6 +732,7 @@ pub(crate) fn resource_counts() -> LinuxProcessResourceCounts {
 pub(crate) fn reset_launch() {
     with_runtime(|runtime| {
         runtime.processes.reset();
+        PROCESS_EPOCH.fetch_add(1, Ordering::Release);
         runtime.signal_states.fill(LINUX_PROCESS_SIGNAL_STATE_EMPTY);
         #[cfg(target_arch = "aarch64")]
         runtime.fork_starts.fill(None);
@@ -1088,6 +1099,7 @@ impl LinuxForkOwnershipOps for Aarch64LinuxForkOps {
                 *start = None;
                 return false;
             }
+            PROCESS_EPOCH.fetch_add(1, Ordering::Release);
             true
         });
         if process_published {
@@ -1484,6 +1496,7 @@ impl LinuxForkOwnershipOps for RiscvLinuxForkOps {
                 *start = None;
                 return false;
             }
+            PROCESS_EPOCH.fetch_add(1, Ordering::Release);
             true
         });
         if published { Ok(()) } else { Err(SysError::EAGAIN) }

@@ -1988,24 +1988,103 @@ fn defer_address_space(owner_thread: usize, memory: LinuxProcessMemory) {
         unlock_deferred_address_spaces(irq);
         return;
     }
-    // Every slot belongs to a thread that has not switched yet. Keep the new
-    // space parked by dropping the caller's previous space only when that
-    // previous owner is no longer current; otherwise leak this one rather
-    // than freeing page tables on the current stack.
+    // Every slot belongs to a thread that has not switched yet. A parked
+    // space is not the live TTBR, so drop one of those and keep the new one.
+    // Never forget the pages: testsc samples the allocator before the next
+    // context switch, and a forgotten space stays charged forever.
     let current = crate::kernel_objects::scheduler::scheduler().current().0;
-    if let Some(slot) = spaces.slots.iter_mut().find(|slot| {
-        slot.as_ref()
-            .is_some_and(|space| space.owner_thread != current)
-    }) {
-        *slot = Some(DeferredAddressSpace {
-            owner_thread,
-            memory,
-        });
+    let victim = spaces.slots.iter_mut().find_map(|slot| {
+        let parked = slot.as_ref()?;
+        if parked.owner_thread == current
+            && !user_root_is_installed(parked.memory.address_space.root_paddr())
+        {
+            slot.take().map(|space| space.memory)
+        } else {
+            None
+        }
+    });
+    if let Some(victim) = victim {
+        if let Some(slot) = spaces.slots.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(DeferredAddressSpace {
+                owner_thread,
+                memory,
+            });
+        }
         unlock_deferred_address_spaces(irq);
+        drop(victim);
         return;
     }
-    core::mem::forget(memory);
     unlock_deferred_address_spaces(irq);
+    if !user_root_is_installed(memory.address_space.root_paddr()) {
+        drop(memory);
+    } else {
+        // The new root is the translation this CPU is walking. Parking failed
+        // and freeing it here would unmap the current stack's user tables.
+        core::mem::forget(memory);
+    }
+}
+
+fn user_root_is_installed(root: u64) -> bool {
+    root != 0 && installed_user_root() == (root & !0xfff)
+}
+
+fn installed_user_root() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let root: u64;
+        core::arch::asm!(
+            "mrs {root}, ttbr0_el1",
+            root = out(reg) root,
+            options(nomem, nostack, preserves_flags),
+        );
+        root & !0xfff
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        let satp: usize;
+        core::arch::asm!(
+            "csrr {satp}, satp",
+            satp = out(reg) satp,
+            options(nomem, nostack, preserves_flags),
+        );
+        if satp == 0 {
+            0
+        } else {
+            ((satp & ((1usize << 44) - 1)) << 12) as u64
+        }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
+    {
+        0
+    }
+}
+
+/// Drop every parked address space and any process pages a kernel-thread
+/// test left behind. Call this before the shell prints `meminfo`.
+pub(crate) fn reclaim_kernel_test_pages() {
+    let _ = deactivate_current_address_space();
+    loop {
+        let irq = lock_deferred_address_spaces();
+        let victim = deferred_address_spaces()
+            .slots
+            .iter_mut()
+            .find_map(|slot| slot.take().map(|space| space.memory));
+        unlock_deferred_address_spaces(irq);
+        let Some(victim) = victim else {
+            break;
+        };
+        drop(victim);
+    }
+    with_runtime(|runtime| {
+        runtime.memories.clear();
+    });
+    with_shared_pages(|runtime| {
+        for page in runtime.pages.drain(..) {
+            PageFrameAllocator::free(page.pfn);
+        }
+        runtime.mmap_objects.clear();
+    });
+    crate::kernel_lowlevel::memory::process_manager().reclaim_spawned_processes();
 }
 
 pub(crate) fn reclaim_deferred_address_space(owner_thread: usize, current_thread: usize) {
@@ -2812,6 +2891,42 @@ fn in_process_kernel_copy_allowed(address: usize, len: usize) -> bool {
     kernel_dispatch_copy_allowed(address, len) || kernel_resident_copy_allowed(address, len)
 }
 
+/// Kernel threads may copy their own resident buffers. An EL0 address must
+/// not: a window check does not mean a page is mapped, and a kernel load of
+/// an unmapped user address is an EL1 translation fault that halts.
+fn el0_direct_copy_from(address: usize, out: &mut [u8]) -> Result<(), SysError> {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        el0_copy_block(address as *const u8, out.as_mut_ptr(), out.len());
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (address, out);
+        Err(SysError::EFAULT)
+    }
+}
+
+fn el0_direct_copy_to(address: usize, bytes: &[u8]) -> Result<(), SysError> {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        el0_copy_block(bytes.as_ptr(), address as *mut u8, bytes.len());
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = (address, bytes);
+        Err(SysError::EFAULT)
+    }
+}
+
+/// The range is already inside the EL0 window. One `memcpy` of the live
+/// TTBR mapping, not a page-table walk.
+#[cfg(target_arch = "aarch64")]
+unsafe fn el0_copy_block(src: *const u8, dst: *mut u8, len: usize) {
+    core::ptr::copy_nonoverlapping(src, dst, len);
+}
+
 fn el0_translation_error(error: SysError) -> SysError {
     if error == SysError::ESRCH && el0_entry_forbids_raw_copy() {
         SysError::EFAULT
@@ -2836,10 +2951,7 @@ pub(crate) fn copy_from_current(address: usize, out: &mut [u8]) -> Result<(), Sy
         return Err(SysError::EFAULT);
     }
     if in_process_kernel_copy_allowed(address, out.len()) {
-        unsafe {
-            core::ptr::copy_nonoverlapping(address as *const u8, out.as_mut_ptr(), out.len());
-        }
-        return Ok(());
+        return el0_direct_copy_from(address, out);
     }
     with_current(|memory| memory.copy_from_user(address, out)).map_err(el0_translation_error)
 }
@@ -2860,10 +2972,7 @@ pub(crate) fn copy_to_current(address: usize, bytes: &[u8]) -> Result<(), SysErr
         return Err(SysError::EFAULT);
     }
     if in_process_kernel_copy_allowed(address, bytes.len()) {
-        unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, bytes.len());
-        }
-        return Ok(());
+        return el0_direct_copy_to(address, bytes);
     }
     with_current(|memory| memory.copy_to_user(address, bytes)).map_err(el0_translation_error)
 }

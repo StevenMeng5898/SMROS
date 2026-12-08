@@ -1,5 +1,6 @@
 //! Runtime lock-order tracker. Panic on inverted ranks
-//! (`kobj → task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
+//! (`kobj → MEM → task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
+//! MEM is reserved and not acquired yet.
 //! `assert_not_held` rejects a rank held across wake / block / schedule.
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};

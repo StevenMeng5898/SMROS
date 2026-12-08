@@ -245,6 +245,12 @@ impl ProcessAddressSpace {
     /// - Heap segment: 4 pages at 0x2000 (grows upward)
     /// - Stack segment: 2 pages at 0xF000 (grows downward)
     pub fn init(&mut self, pid: usize) -> bool {
+        for page_index in 0..self.valid_page_count {
+            if self.pages[page_index].valid {
+                PageFrameAllocator::free(self.pages[page_index].pfn);
+                self.pages[page_index] = PageEntry::invalid();
+            }
+        }
         self.pid = pid;
         self.valid_page_count = 0;
         self.valid_segment_count = 0;
@@ -721,6 +727,20 @@ impl ProcessManager {
             }
         }
         None
+    }
+
+    /// Free page frames of every process except init. Kernel-thread tests
+    /// (`testsc`) create these and must not leave them charged.
+    pub fn reclaim_spawned_processes(&mut self) {
+        for index in 0..MAX_PROCESSES {
+            let pid = self.processes[index].pid;
+            if pid > 1
+                && self.processes[index].state != ProcessState::Empty
+                && self.processes[index].state != ProcessState::Terminated
+            {
+                let _ = self.terminate_process(pid);
+            }
+        }
     }
 
     /// Terminate a process

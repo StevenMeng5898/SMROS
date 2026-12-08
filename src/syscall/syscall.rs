@@ -107,6 +107,7 @@ pub use crate::kernel_objects::{
 };
 
 include!("handle_namespace_logic_shared.rs");
+include!("memory_state_logic_shared.rs");
 
 const LINUX_MAX_PROCESS_FDS: usize = 1024;
 
@@ -5193,6 +5194,12 @@ pub(crate) fn zx_read_user_pod_i32(ptr: usize) -> ZxResult<i32> {
     zx_read_pod::<i32>(ptr)
 }
 
+fn observed_futex_i32(ptr: usize) -> ZxResult<i32> {
+    // Same path as every other user load. A direct EL1 read of an unmapped
+    // futex word (the sectest probe at the user base) is a translation fault.
+    zx_read_user_pod_i32(ptr)
+}
+
 fn zx_zero(ptr: usize, len: usize) -> ZxResult {
     let zeros = [0u8; 64];
     let mut offset = 0usize;
@@ -7046,9 +7053,10 @@ pub extern "C" fn complete_linux_signal_syscall_return(saved_regs: usize) {
 }
 
 pub fn expire_linux_real_timers_from_irq() {
-    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
-        && !crate::kernel_lowlevel::smp::is_boot_cpu()
-    {
+    if !smros_cpu0_only_gate_allows_body!(
+        crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY,
+        crate::kernel_lowlevel::smp::is_boot_cpu()
+    ) {
         return;
     }
     if linux_task::kernel_dispatch_active() {
@@ -7101,6 +7109,12 @@ pub fn expire_linux_real_timers_from_irq() {
 }
 
 pub fn next_linux_posix_timer_deadline() -> Option<u64> {
+    if !smros_cpu0_only_gate_allows_body!(
+        crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY,
+        crate::kernel_lowlevel::smp::is_boot_cpu()
+    ) {
+        return None;
+    }
     let offset = LINUX_REALTIME_OFFSET_NANOS.load(Ordering::SeqCst);
     with_initialized_memory_state(|state| {
         state
@@ -7176,9 +7190,10 @@ fn release_current_posix_timer_running_deferrals() {
 }
 
 pub fn deliver_linux_posix_timer_signals_from_irq() {
-    if crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY
-        && !crate::kernel_lowlevel::smp::is_boot_cpu()
-    {
+    if !smros_cpu0_only_gate_allows_body!(
+        crate::kernel_lowlevel::smp::LINUX_SIGNAL_STATE_CPU0_ONLY,
+        crate::kernel_lowlevel::smp::is_boot_cpu()
+    ) {
         return;
     }
     if linux_task::kernel_dispatch_active() {
@@ -17184,7 +17199,7 @@ pub fn sys_futex_wait(
     deadline: u64,
 ) -> ZxResult {
     futex::FutexTable::validate_ptr(value_ptr)?;
-    let observed = zx_read_user_pod_i32(value_ptr)?;
+    let observed = observed_futex_i32(value_ptr)?;
     futex::futex_table().wait_with_observed(
         value_ptr,
         observed,
@@ -17211,7 +17226,7 @@ pub fn sys_futex_requeue(
     new_requeue_owner: u32,
 ) -> ZxResult<(u32, u32)> {
     futex::FutexTable::validate_ptr(value_ptr)?;
-    let observed = zx_read_user_pod_i32(value_ptr)?;
+    let observed = observed_futex_i32(value_ptr)?;
     futex::futex_table().requeue_with_observed(
         value_ptr,
         observed,

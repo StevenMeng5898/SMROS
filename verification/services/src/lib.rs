@@ -55,6 +55,7 @@ verus! {
 
 include!("../../../src/user_level/services/user_logic_shared.rs");
 include!("../../../src/user_level/services/security_case_logic_shared.rs");
+include!("../../../src/user_level/services/hermes_stage_verdict_logic_shared.rs");
 
 pub const USER_NAMESPACE_RIGHTS_MASK: u32 = 0x7;
 pub const USER_FXFS_MAX_NODES: usize = 8192;
@@ -1489,6 +1490,23 @@ fn verified_elf_admit_segment(
         22u8,
         12u8
     )
+}
+
+fn verified_hermes_stage_verdict(
+    pass: usize,
+    fail: usize,
+    unavailable: usize,
+    min_pass: usize,
+    allow_unavailable: bool,
+) -> (out: bool)
+    ensures
+        fail != 0 ==> !out,
+        !allow_unavailable && unavailable > 0 ==> !out,
+        !allow_unavailable ==> out == (fail == 0 && unavailable == 0 && pass >= min_pass),
+        out && unavailable > 0 ==> allow_unavailable && pass == 0,
+        out && unavailable == 0 ==> pass >= min_pass,
+{
+    smros_hermes_stage_verdict_body!(pass, fail, unavailable, min_pass, allow_unavailable)
 }
 
 } // verus!

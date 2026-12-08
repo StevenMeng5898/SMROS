@@ -192,7 +192,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/kernel_objects/kobj_lock.rs`
   - 公理或可信计算基
-    Unverified IRQ-masking reentrant spinlock for the Zircon object tables (N-6). Trusted, not proved: mutual exclusion, the reentrant `&'static mut` guard aliasing (N-6 F4, open), and the CPU-id read before IRQ masking (N-6 F5, open). Rank order is checked at runtime by `lock_order` only.
+    IRQ-masking reentrant spinlock. Trusted, not proved: mutual exclusion and the reentrant `&'static mut` guard aliasing (N-6 F4). `lock` and `held` mask IRQs before `current_cpu_id` (A4); that source order is a contract test, not a Verus proof. The depth and owner decisions are `kobj_lock_logic_shared.rs`.
+- `src/kernel_objects/kobj_lock_logic_shared.rs`
+  - 已证明
+    `smros_kobj_owned_by_body`, `smros_kobj_depth_enter_body`, and `smros_kobj_depth_exit_body` are `verified_kobj_owned_by`, `verified_kobj_depth_enter`, and `verified_kobj_depth_exit`. The migration lemmas state the A4 window. "A thread migrates only while IRQs are enabled" is a specification assumption of that model.
 - `src/kernel_objects/log.rs`
   - 待证明
 - `src/kernel_objects/log_logic_shared.rs`
@@ -315,11 +318,11 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     CPU-local rank tracker. Panic on inverted ranks is a runtime wrapper.
 - `src/syscall/lock_order_logic_shared.rs`
   - 待证明
-    Rank bitmask predicates. Included inside the syscall `verus!` harness;
-    `verified_lock_order_allows` requires power-of-two ranks, `held < next`
-    except cap exclusive, and `held & CAP != 0 ==> !out`.
-    `after_acquire` / `after_release` call the const fns. The AtomicU8 tracker
-    in `lock_order.rs` stays runtime-only.
+    Rank bitmask predicates. Included inside the syscall `verus!` harness.
+    Ranks are kobj=1, MEM=2, task=4, process=8, sched=16, cap=32. MEM is reserved and not acquired. `verified_lock_order_allows` requires power-of-two ranks, `held < next` except cap exclusive (`32u8`), and `held & CAP != 0 ==> !out`. A compile-time table ties the named constants to those literals. `after_acquire` / `after_release` call the const fns. The AtomicU8 tracker in `lock_order.rs` stays runtime-only.
+- `src/syscall/memory_state_logic_shared.rs`
+  - 已证明
+    `smros_cpu0_only_gate_allows_body` and `smros_memory_state_access_allowed_body` are `verified_cpu0_only_gate_allows` and `verified_memory_state_access_allowed`. The predicates only. They do not prove every reader calls them, and they do not prove the `static mut` alias.
 - `src/syscall/linux_task_logic_shared.rs`
   - 待证明
     Task, signal, and sleep functions in this file are absent from func-details. A few macros have harness wrappers; that is not the whole file. PR-A5 runtime steps are `smros_linux_runtime_block_body` / `linux_runtime_block_core` and `smros_linux_runtime_wake_body` / `linux_runtime_wake_core`. MUT_PRECHECK is `smros_signal_wake_precheck_allows_body` / `verified_signal_wake_precheck_allows` (`out == blocked`).
@@ -343,10 +346,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Dozens of plain helpers (`linux_exit_status`, clock-id predicates, epoll reject, and others) are absent from func-details. Macro wrappers in the harness do not cover the file. `posix_timer_delivery_step` is proven by `verified_posix_timer_delivery_step` (`queued && !eagain ==> Consume`, failure without EAGAIN is Retry).
 - `src/syscall/uaccess.rs`
   - 待证明
-    Per-thread SPSR slot and EL0 detection. The range predicate is proven in uaccess_logic_shared.rs.
+    Per-thread SPSR slot and EL0 detection. `install` does not call `current_pid`. `el0_cached_pid` uses the epoch memo in `uaccess_logic_shared.rs`. The atomics, nested restore, and "a thread only touches its own ENTRY slot" stay outside the proof. The range predicate is proven in uaccess_logic_shared.rs.
 - `src/syscall/uaccess_logic_shared.rs`
   - 已证明
-    `smros_uaccess_el0_range_body` expands inside `verified_el0_user_range`. That proof is only the numeric window: zero length is accepted, and a non-zero length must not overflow and must sit inside `[user_base, user_limit)`. It does not prove that the range is mapped or that the access is permitted. `el0_user_range_plausible` is in `UNVERIFIED_WRAPPERS` and is not the proof.
+    `smros_uaccess_el0_range_body` expands inside `verified_el0_user_range`. That proof is only the numeric window: zero length is accepted, and a non-zero length must not overflow and must sit inside `[user_base, user_limit)`. It does not prove that the range is mapped or that the access is permitted. `el0_user_range_plausible` is in `UNVERIFIED_WRAPPERS` and is not the proof. `smros_el0_pid_memo_action_body` is `verified_el0_pid_memo_action`: action 1 requires a non-zero memo and a matching epoch. It does not prove that `PROCESS_EPOCH` is bumped at every pid-table edit.
 - `src/user_level/apps/epoll_coro.rs`
   - 超出范围
     EL0 epoll demo. Kernel epoll proofs stay on the syscall side.
@@ -404,7 +407,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/user_level/services/hermes_shell_logic_shared.rs`
   - 待证明
-    Included as ordinary Rust. Campaign iteration checks in the services harness are a separate model.
+    Included as ordinary Rust. Campaign iteration checks in the services harness are a separate model. `counted_phase_pass` expands `smros_hermes_stage_verdict_body`. `extra_stage_allows_unavailable` is false for every stage, including Verus.
+- `src/user_level/services/hermes_stage_verdict_logic_shared.rs`
+  - 已证明
+    `smros_hermes_stage_verdict_body` is `verified_hermes_stage_verdict`. A non-zero fail fails. Unavailable passes only when `allow_unavailable` is true and pass is 0. The proof does not show that the verus stage passes false; the host unit test does.
 - `src/user_level/services/host_share.rs`
   - 待证明
 - `src/user_level/services/html_ui.rs`

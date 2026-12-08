@@ -19,6 +19,7 @@ include!("../../../src/kernel_objects/log_logic_shared.rs");
 include!("../../../src/kernel_objects/scheduler_logic_shared.rs");
 include!("../../../src/kernel_objects/hypervisor_logic_shared.rs");
 include!("../../../src/kernel_objects/campaign_watch_logic_shared.rs");
+include!("../../../src/kernel_objects/kobj_lock_logic_shared.rs");
 
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_HANDLES_PER_PROCESS: usize = 1024;
@@ -3478,6 +3479,69 @@ fn verified_sched_pick_allowed(
         out ==> ready && !on_cpu && affinity_ok && !is_local_current,
 {
     smros_sched_pick_allowed_body!(ready, on_cpu, affinity_ok, is_local_current)
+}
+
+fn verified_kobj_owned_by(owner: usize, cpu: usize) -> (out: bool)
+    requires
+        cpu != usize::MAX,
+    ensures
+        out == (owner == cpu),
+        owner == usize::MAX ==> !out,
+{
+    smros_kobj_owned_by_body!(owner, cpu)
+}
+
+fn verified_kobj_depth_enter(depth: usize) -> (out: usize)
+    ensures
+        depth < usize::MAX ==> out == depth + 1,
+        depth == usize::MAX ==> out == depth,
+        out >= depth,
+        out >= 1 || depth == 0 && out == 1,
+{
+    smros_kobj_depth_enter_body!(depth)
+}
+
+fn verified_kobj_depth_exit(depth: usize) -> (out: (usize, bool))
+    ensures
+        depth > 1 ==> out.0 == depth - 1 && !out.1,
+        depth <= 1 ==> out.0 == 0 && out.1,
+        out.1 ==> out.0 == 0,
+        !out.1 ==> out.0 >= 1,
+{
+    smros_kobj_depth_exit_body!(depth)
+}
+
+pub struct KobjCpuModel {
+    pub cpu: int,
+    pub masked: bool,
+}
+
+pub open spec fn kobj_model_mask(s: KobjCpuModel) -> KobjCpuModel {
+    KobjCpuModel { cpu: s.cpu, masked: true }
+}
+
+pub open spec fn kobj_model_migrate(s: KobjCpuModel, to: int) -> KobjCpuModel {
+    if s.masked {
+        s
+    } else {
+        KobjCpuModel { cpu: to, masked: s.masked }
+    }
+}
+
+proof fn lemma_kobj_sample_after_mask_is_stable(s: KobjCpuModel, to: int)
+    ensures
+        kobj_model_migrate(kobj_model_mask(s), to).cpu == kobj_model_mask(s).cpu,
+        kobj_model_migrate(kobj_model_mask(s), to).masked,
+{
+}
+
+proof fn lemma_kobj_sample_before_mask_can_be_stale(s: KobjCpuModel, to: int)
+    requires
+        !s.masked,
+        to != s.cpu,
+    ensures
+        kobj_model_migrate(s, to).cpu != s.cpu,
+{
 }
 
 } // verus!

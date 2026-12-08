@@ -1,4 +1,12 @@
 {
   "_doc": "Written waivers for budget overruns. Each entry: metric (exact gate metric id), reason, owner, approved_by (a human; an agent's say-so is not approval), expires (YYYY-MM-DD). Expired or incomplete entries are ignored. A waiver never changes a proof classification.",
-  "waivers": []
+  "waivers": [
+    {
+      "metric": "static..bss_bytes",
+      "reason": "Per-thread EL0 pid memo: ENTRY_PID and ENTRY_EPOCH are 2048 AtomicU64 slots (16384 bytes each). Approved 2026-12-08; do not treat this .bss growth as a perf-gate failure.",
+      "owner": "Steven Meng",
+      "approved_by": "Steven Meng",
+      "expires": "2027-12-08"
+    }
+  ]
 }

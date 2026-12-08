@@ -423,7 +423,7 @@ guest operation plus each host job once per iteration: `make ut` and
 catalog of `testsc`, bounded `fuzzsc`, POSIX canaries, and `hermes test`.
 Default `hermes test-all` already includes LVGL, QML, syscall smoke, POSIX
 canaries, and ops APIs. `posixtest=skip`, `sectest=skip`, and `<stage>=skip` omit that stage.
-Any new test item must also be orchestrated into `hermes test-all` in the same change. The final summary line lists every stage with counts. A missing tool is `UNAVAILABLE` and fails the campaign, except a missing Verus toolchain, which is shown as unavailable and does not by itself fail the run. Reports keep
+Any new test item must also be orchestrated into `hermes test-all` in the same change. The final summary line lists every stage with counts. A missing tool fails the campaign. A missing Verus toolchain is a hard Verus failure, not an unavailable pass. Reports keep
 aggregate totals and at most 64 round details, so large iteration counts remain persistable. The host jobs require
 `scripts/start-smros-vm-launcher.sh`; the guest can request only the closed job set and
 cannot supply host command text. Destructive commands remain unavailable to

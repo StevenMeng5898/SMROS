@@ -264,6 +264,29 @@ static mut USER_PROCESSES: [Option<UserProcess>; 16] = [
     None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
 ];
 
+/// Drop every EL0 process created by a kernel test and return its frames.
+pub fn reclaim_user_processes() {
+    for slot in unsafe { &mut USER_PROCESSES } {
+        let Some(mut process) = slot.take() else {
+            continue;
+        };
+        if let Some(page_table) = process.page_table.as_mut() {
+            page_table.release_user_frames();
+        }
+        process.page_table = None;
+        for page_index in 0..process.pcb.address_space.valid_page_count {
+            let page = process.pcb.address_space.pages[page_index];
+            if page.valid {
+                PageFrameAllocator::free(page.pfn);
+            }
+        }
+        let pid = process.pcb.pid;
+        if pid > 1 {
+            let _ = process_manager().terminate_process(pid);
+        }
+    }
+}
+
 /// Create a new user process
 pub fn create_user_process(name: &'static str, entry_point: extern "C" fn() -> !) -> Option<usize> {
     let pm = process_manager();

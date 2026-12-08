@@ -97,7 +97,6 @@ impl FutexTable {
         new_owner: u32,
         deadline: u64,
     ) -> ZxResult {
-        Self::validate_ptr(value_ptr)?;
         if !futex_logic::value_matches(observed, current_value) {
             return Err(ZxError::ErrBadState);
         }
@@ -140,7 +139,6 @@ impl FutexTable {
         requeue_count: u32,
         new_requeue_owner: u32,
     ) -> ZxResult<(u32, u32)> {
-        Self::validate_ptr(value_ptr)?;
         Self::validate_ptr(requeue_ptr)?;
         if value_ptr == requeue_ptr {
             return Err(ZxError::ErrInvalidArgs);
