@@ -7386,12 +7386,23 @@ fn linux_mlock_future_mapping_exceeds_limit(len: usize) -> bool {
 }
 
 fn linux_mmap_object_span_available(offset: u64, len: usize, object_size: usize) -> bool {
-    // A mapping may extend past the file. Whole pages beyond the object stay
-    // mapped with no permission so a later access delivers SIGBUS (POSIX
-    // mmap/11-2). Rejecting them here makes mmap fail and the test never
-    // reaches the fault.
-    let _ = (offset, len, object_size);
-    true
+    // A regular file may extend past EOF (`object_size == usize::MAX`).
+    // A shared-memory object may cover the page that holds its last byte
+    // plus one following page: mmap/11-3 maps half a page as two pages and
+    // expects SIGBUS on the second page. A range that goes further, such as
+    // mmap/28-1, is ENXIO.
+    if object_size == usize::MAX {
+        return true;
+    }
+    let Ok(offset) = usize::try_from(offset) else {
+        return false;
+    };
+    let Some(end) = offset.checked_add(len) else {
+        return false;
+    };
+    let page = crate::kernel_lowlevel::memory::PAGE_SIZE;
+    let rounded = object_size.saturating_add(page - 1) & !(page - 1);
+    end <= rounded.saturating_add(page)
 }
 
 fn linux_read_mmap_contents(
@@ -7470,6 +7481,7 @@ pub fn sys_mmap(
     }
 
     let anonymous = flags.contains(MmapFlags::ANONYMOUS);
+    let mut shm_object = false;
     let (source, mmap_access_updates_atime) = if anonymous {
         if offset != 0 {
             return Err(SysError::EINVAL);
@@ -7501,6 +7513,7 @@ pub fn sys_mmap(
         }
         let attrs = fxfs::cursor_attrs(file.cursor).map_err(linux_fxfs_error)?;
         let mmap_access_updates_atime = attrs.link_count != 0;
+        shm_object = file.path.starts_with("/dev/shm/");
         (
             linux_process_memory::LinuxMappingSource::File {
                 fd,
@@ -7516,7 +7529,7 @@ pub fn sys_mmap(
     if linux_mlock_future_mapping_exceeds_limit(len) {
         return Err(SysError::EAGAIN);
     }
-    if flags.contains(MmapFlags::SHARED) {
+    if flags.contains(MmapFlags::SHARED) && shm_object {
         if let linux_process_memory::LinuxMappingSource::File {
             offset,
             backing_len,

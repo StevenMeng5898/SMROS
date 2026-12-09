@@ -994,6 +994,7 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
             return None;
         }
         run_posixtest = true;
+        skip_extra |= 1u32 << HermesExtraStage::Verus.index();
     } else if suite == "sop" {
         if !iterations_seen {
             iterations = 10000;

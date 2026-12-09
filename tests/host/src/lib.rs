@@ -13247,6 +13247,12 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         parse_campaign_options(&["smoke"]).map(|options| options.run_posixtest),
         Some(true)
     );
+    assert_eq!(
+        parse_campaign_options(&["smoke"]).map(|options| {
+            options.skip_extra & (1u32 << HermesExtraStage::Verus.index()) != 0
+        }),
+        Some(true)
+    );
     assert_eq!(parse_campaign_options(&["sectest=1"]), None);
     assert_eq!(
         parse_campaign_options(&["posixtest=run", "posixtest=skip"]),

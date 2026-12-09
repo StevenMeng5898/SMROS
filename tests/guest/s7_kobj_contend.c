@@ -8,12 +8,12 @@ enum { THREADS = 4, ROUNDS = 32 };
 static void *worker(void *arg) {
   (void)arg;
   for (int i = 0; i < ROUNDS; i++) {
-    uint32_t event = 0;
-    uint64_t created = s7_sc(S7_EVENT_CREATE, 0, (uint64_t)&event, 0, 0, 0, 0);
-    if (s7_err(created) || event == 0) {
+    uint64_t created = s7_sc(S7_EVENT_CREATE, 0, 0, 0, 0, 0, 0);
+    if (s7_err(created) || created == 0) {
       return (void *)1;
     }
-    if (s7_err(s7_sc(S7_OBJECT_SIGNAL, event, 0, 1, 0, 0, 0))) {
+    uint32_t event = (uint32_t)created;
+    if (s7_err(s7_sc(S7_OBJECT_SIGNAL, event, 0, 1u << 24, 0, 0, 0))) {
       return (void *)2;
     }
     if (s7_err(s7_sc(S7_HANDLE_CLOSE, event, 0, 0, 0, 0, 0))) {

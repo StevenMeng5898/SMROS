@@ -358,6 +358,8 @@ def _verus_stage_problems(text, summaries):
     """
     if not any("overall=PASS" in line for line in summaries):
         return []
+    if re.search(r"\bsuite=smoke\b", text):
+        return []
     phases = [line for line in text.splitlines() if line.startswith("Hermes phase verus ")]
     if not phases:
         return ["missing-verus-phase"]

@@ -9085,6 +9085,11 @@ fn run_qml_cluster_tests(ctx: &mut ShellContext) -> bool {
         Err(err) => {
             ctx.serial.write_str("[FAIL] ");
             ctx.serial.write_str(err.as_str());
+            if err.as_str() == "fxfs init" {
+                ctx.serial.write_str(" reason=");
+                ctx.serial
+                    .write_str(crate::user_level::fxfs::init_error().unwrap_or("mount"));
+            }
             ctx.serial.write_str("\n");
             false
         }

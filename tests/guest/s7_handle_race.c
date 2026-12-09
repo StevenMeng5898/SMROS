@@ -17,13 +17,12 @@ static void *closer(void *arg) {
 }
 
 int main(void) {
-  uint32_t event = 0;
-  uint64_t created = s7_sc(S7_EVENT_CREATE, 0, (uint64_t)&event, 0, 0, 0, 0);
-  if (s7_err(created) || event == 0) {
+  uint64_t created = s7_sc(S7_EVENT_CREATE, 0, 0, 0, 0, 0, 0);
+  if (s7_err(created) || created == 0) {
     printf("SMP7 handle FAIL create\n");
     return 1;
   }
-  handle = event;
+  handle = (uint32_t)created;
   pthread_t threads[THREADS];
   for (int i = 0; i < THREADS; i++) {
     if (pthread_create(&threads[i], 0, closer, 0) != 0) {

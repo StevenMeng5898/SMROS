@@ -821,7 +821,7 @@ impl FxfsState {
                     result?;
                     return Ok(());
                 }
-                Err(FxfsError::NotFound) => {}
+                Err(FxfsError::NotFound) | Err(FxfsError::StorageCorrupt) => {}
                 Err(err) => {
                     self.last_storage_error = Some(err);
                     return Err(err);
@@ -1350,9 +1350,10 @@ impl FxfsState {
         }
 
         let Some(image) = best else {
-            if saw_corrupt {
-                return Err(FxfsError::StorageCorrupt);
-            }
+            // Every slot is empty or unreadable. A campaign disk left by an
+            // interrupted persist must still boot: format a new filesystem
+            // instead of failing QML/LVGL with "fxfs init".
+            let _ = saw_corrupt;
             return Err(FxfsError::NotFound);
         };
 
@@ -2507,6 +2508,19 @@ fn state() -> &'static mut FxfsState {
 
 pub fn init() -> bool {
     state().mount().is_ok()
+}
+
+pub fn init_error() -> Option<&'static str> {
+    if init() {
+        None
+    } else {
+        Some(
+            state()
+                .last_storage_error
+                .map(FxfsError::as_str)
+                .unwrap_or("mount"),
+        )
+    }
 }
 
 pub fn stats() -> FxfsStats {

@@ -10353,8 +10353,8 @@ fn linux_mmap_enforces_posix_limit_and_object_errors() {
             .expect("shared mmap span")..],
     );
     assert!(
-        span.contains("true") && !span.contains("end <="),
-        "a shared mmap may extend past the file; the fault raises SIGBUS"
+        span.contains("object_size == usize::MAX") && span.contains("rounded.saturating_add(page)"),
+        "regular files may extend past EOF; shared-memory objects must return ENXIO"
     );
 }
 

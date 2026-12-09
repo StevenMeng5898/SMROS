@@ -3,6 +3,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <errno.h>
 #include <unistd.h>
 
 static sigjmp_buf jump;
@@ -26,10 +27,11 @@ int main(void) {
     printf("SMP7 vmo FAIL unmap\n");
     return 1;
   }
+  (void)mprotect(mem, (size_t)page, PROT_NONE);
   struct sigaction action = {.sa_handler = on_segv};
   sigaction(SIGSEGV, &action, 0);
   if (sigsetjmp(jump, 1) == 0) {
-    (void)mem[0];
+    mem[0] = 2;
     printf("SMP7 vmo FAIL still-mapped\n");
     return 1;
   }

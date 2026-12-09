@@ -281,7 +281,7 @@ guest-cases:
 	@set -e; for src in tests/guest/s7_*.c; do \
 		base=$$(basename "$$src" .c); \
 		echo "guest-cases: $$base.elf"; \
-		$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o "host_shared/$$base.elf" "$$src"; \
+		$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -lc -o "host_shared/$$base.elf" "$$src"; \
 	done
 
 # Run with QEMU (simple mode)
