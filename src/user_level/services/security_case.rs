@@ -288,10 +288,11 @@ struct Tally {
     xpass: usize,
 }
 
-/// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz, and
-/// vmo-physical-guard.
-pub const LISTED_CASE_COUNT: usize = 93;
-pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 3;
+/// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz,
+/// vmo-physical-guard, process-memory-guard, resource-create-guard, and
+/// bti-pin-guard.
+pub const LISTED_CASE_COUNT: usize = 95;
+pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 6;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
 static COVERED_HI: AtomicU64 = AtomicU64::new(0);
@@ -507,8 +508,11 @@ pub fn run(serial: &mut Serial, which: &str) {
         "heap-fork" => run_heap_fork(serial),
         "elf-memsz" => run_elf_memsz(serial),
         "vmo-physical-guard" => run_vmo_physical(serial),
+        "resource-create-guard" => run_one_kernel(serial, "resource-create-guard", run_resource_create_case),
+        "bti-pin-guard" => run_one_kernel(serial, "bti-pin-guard", run_bti_pin_case),
+        "process-memory-guard" => run_one_kernel(serial, "process-memory-guard", run_process_memory_case),
         "list" => {
-            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | vmo-koid-collision | handle-gen-wrap | <id>\n");
+            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | resource-create-guard | bti-pin-guard | process-memory-guard | vmo-koid-collision | handle-gen-wrap | <id>\n");
             for case in cases() {
                 serial.write_str(case.id);
                 serial.write_str("\n");
@@ -549,8 +553,366 @@ fn run_listed(serial: &mut Serial, _include_undef: bool) {
         "vmo-physical-guard",
         run_vmo_physical_case(),
     );
+    note_case_coverage(LISTED_CASE_COUNT + 3);
+    record_kernel_case(
+        serial,
+        &mut tally,
+        "process-memory-guard",
+        run_process_memory_case(),
+    );
+    note_case_coverage(LISTED_CASE_COUNT + 4);
+    record_kernel_case(
+        serial,
+        &mut tally,
+        "resource-create-guard",
+        run_resource_create_case(),
+    );
+    note_case_coverage(LISTED_CASE_COUNT + 5);
+    record_kernel_case(serial, &mut tally, "bti-pin-guard", run_bti_pin_case());
     serial.write_str("SEC-HEARTBEAT\n");
     print_summary(serial, tally, false);
+}
+
+fn run_one_kernel(serial: &mut Serial, id: &'static str, case: fn() -> bool) {
+    let mut tally = Tally::new();
+    record_kernel_case(serial, &mut tally, id, case());
+    serial.write_str("SEC-HEARTBEAT\n");
+    print_summary(serial, tally, false);
+}
+
+fn expect_zx(result: crate::syscall::ZxResult, expected: crate::syscall::ZxError) -> bool {
+    matches!(result, Err(error) if error == expected)
+}
+
+fn run_resource_create_case() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::kernel_lowlevel::drivers;
+        use crate::kernel_objects::types::Rights;
+        use crate::syscall::ZxError;
+        use crate::syscall::syscall::{
+            sys_handle_close, sys_resource_create, sys_vmo_create,
+        };
+        let uart = drivers::uart_base() as u64;
+        let usz = drivers::uart_size();
+        let mut parent = 0u32;
+        if sys_resource_create(0, 0, uart, usz, 0, 0, &mut parent).is_err() {
+            return false;
+        }
+        let mut irq = 0u32;
+        if sys_resource_create(0, 1, 0, 0, 0, 0, &mut irq).is_err() {
+            let _ = sys_handle_close(parent);
+            return false;
+        }
+        let mut vmo = 0u32;
+        if sys_vmo_create(PAGE_SIZE as u64, 0, &mut vmo).is_err() {
+            let _ = sys_handle_close(irq);
+            let _ = sys_handle_close(parent);
+            return false;
+        }
+        let mut sink = 0u32;
+        let page = PAGE_SIZE as usize;
+        let ok = expect_zx(
+            sys_resource_create(0, 0x1_0000, uart, usz, 0, 0, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_resource_create(0, 0x8000_0000, uart, usz, 0, 0, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_resource_create(0, 0, 0xFFFF_FFFF_FFFF_F000, 0x2000, 0, 0, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_resource_create(0, 3, 0, 0, 0, 0, &mut sink),
+            ZxError::ErrAccessDenied,
+        ) && expect_zx(
+            sys_resource_create(0, 6, 0, 0, 0, 0, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_resource_create(parent, 0, uart, usz + 0x1000, 0, 0, &mut sink),
+            ZxError::ErrAccessDenied,
+        ) && expect_zx(
+            sys_resource_create(parent, 0, uart.saturating_sub(0x1000), 0x2000, 0, 0, &mut sink),
+            ZxError::ErrAccessDenied,
+        ) && {
+            let mut child = 0u32;
+            let created = sys_resource_create(parent, 0, uart, 0x1000, 0, 0, &mut child).is_ok();
+            if created {
+                let _ = sys_handle_close(child);
+            }
+            created
+        } && expect_zx(
+            sys_resource_create(parent, 1, 0, 0, 0, 0, &mut sink),
+            ZxError::ErrAccessDenied,
+        ) && expect_zx(
+            sys_resource_create(irq, 0, uart, usz, 0, 0, &mut sink),
+            ZxError::ErrAccessDenied,
+        ) && expect_zx(
+            sys_resource_create(0xdead_beef, 0, uart, usz, 0, 0, &mut sink),
+            ZxError::ErrBadHandle,
+        ) && expect_zx(
+            sys_resource_create(vmo, 0, uart, usz, 0, 0, &mut sink),
+            ZxError::ErrWrongType,
+        );
+        let _ = (page, Rights::Read);
+        let _ = sys_handle_close(vmo);
+        let _ = sys_handle_close(irq);
+        let _ = sys_handle_close(parent);
+        ok
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
+}
+
+fn run_bti_pin_case() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::kernel_objects::types::Rights;
+        use crate::syscall::ZxError;
+        use crate::syscall::syscall::{
+            sys_bti_create, sys_bti_pin, sys_handle_close, sys_handle_duplicate, sys_iommu_create,
+            sys_vmo_create,
+        };
+        let page = PAGE_SIZE as usize;
+        let mut iommu = 0u32;
+        let mut bti = 0u32;
+        let mut vmo = 0u32;
+        if sys_iommu_create(0, 0, 0, 0, &mut iommu).is_err()
+            || sys_bti_create(iommu, 0, 0, &mut bti).is_err()
+            || sys_vmo_create((4 * page) as u64, 0, &mut vmo).is_err()
+        {
+            return false;
+        }
+        let mut vmo_nomap = 0u32;
+        let nomap = sys_handle_duplicate(
+            vmo,
+            Rights::Read as u32 | Rights::Duplicate as u32,
+            &mut vmo_nomap,
+        )
+        .is_ok();
+        let mut addrs = [0u64; 4];
+        let mut sink = 0u32;
+        let mut ok = expect_zx(
+            sys_bti_pin(vmo, 1, vmo, 0, page, addrs.as_mut_ptr() as usize, 1, &mut sink),
+            ZxError::ErrWrongType,
+        ) && expect_zx(
+            sys_bti_pin(0xdead_beef, 1, vmo, 0, page, addrs.as_mut_ptr() as usize, 1, &mut sink),
+            ZxError::ErrBadHandle,
+        ) && expect_zx(
+            sys_bti_pin(bti, 0x8000_0000, vmo, 0, page, addrs.as_mut_ptr() as usize, 1, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_bti_pin(bti, 1, vmo, 0, 0, 0, 0, &mut sink),
+            ZxError::ErrInvalidArgs,
+        ) && expect_zx(
+            sys_bti_pin(bti, 1, vmo, 0, 8 * page, 0, 0, &mut sink),
+            ZxError::ErrOutOfRange,
+        ) && expect_zx(
+            sys_bti_pin(bti, 1, vmo, usize::MAX & !(page - 1), page, 0, 0, &mut sink),
+            ZxError::ErrOutOfRange,
+        ) && expect_zx(
+            sys_bti_pin(bti, 1, vmo, 0, page, 0, 1 << 20, &mut sink),
+            ZxError::ErrInvalidArgs,
+        );
+        if nomap {
+            ok = ok
+                && expect_zx(
+                    sys_bti_pin(bti, 1, vmo_nomap, 0, page, addrs.as_mut_ptr() as usize, 1, &mut sink),
+                    ZxError::ErrAccessDenied,
+                );
+            let _ = sys_handle_close(vmo_nomap);
+        }
+        let pinned = sys_bti_pin(bti, 1, vmo, page, 2 * page, addrs.as_mut_ptr() as usize, 2, &mut sink);
+        ok = ok
+            && pinned.is_ok()
+            && addrs[0] == page as u64
+            && addrs[1] == (2 * page) as u64
+            && addrs[2] == 0;
+        if pinned.is_ok() {
+            let _ = sys_handle_close(sink);
+        }
+        let _ = sys_handle_close(vmo);
+        let _ = sys_handle_close(bti);
+        let _ = sys_handle_close(iommu);
+        ok
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
+}
+
+fn run_process_memory_case() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::kernel_lowlevel::kernel_budget;
+        use crate::kernel_objects::types::Rights;
+        use crate::syscall::ZxError;
+        use crate::syscall::syscall::{
+            sys_handle_close, sys_handle_duplicate, sys_job_create, sys_process_create,
+            sys_process_read_memory, sys_process_write_memory, sys_vmo_create,
+        };
+        let mut job = 0u32;
+        let mut proc_h = 0u32;
+        let mut vmar_h = 0u32;
+        if sys_job_create(0, 0, &mut job).is_err()
+            || sys_process_create(job, 0, 0, 0, &mut proc_h, &mut vmar_h).is_err()
+        {
+            return false;
+        }
+        let mut no_read = 0u32;
+        let duplicated = sys_handle_duplicate(
+            proc_h,
+            Rights::Duplicate as u32 | Rights::Transfer as u32,
+            &mut no_read,
+        )
+        .is_ok();
+        let mut vmo = 0u32;
+        if sys_vmo_create(PAGE_SIZE as u64, 0, &mut vmo).is_err() {
+            return false;
+        }
+        let mut buf = Vec::new();
+        if buf.try_reserve_exact(8192).is_err() {
+            return false;
+        }
+        buf.resize(8192, 0xAA);
+        let mut ok = expect_zx(
+            sys_process_read_memory(vmo, 0x1000, buf.as_mut_ptr() as usize, 16).map(|_| ()),
+            ZxError::ErrWrongType,
+        ) && expect_zx(
+            sys_process_read_memory(0xdead_beef, 0x1000, buf.as_mut_ptr() as usize, 16).map(|_| ()),
+            ZxError::ErrBadHandle,
+        );
+        if duplicated {
+            ok = ok
+                && expect_zx(
+                    sys_process_read_memory(no_read, 0x1000, buf.as_mut_ptr() as usize, 16)
+                        .map(|_| ()),
+                    ZxError::ErrAccessDenied,
+                )
+                && expect_zx(
+                    sys_process_write_memory(no_read, 0x1000, buf.as_ptr() as usize, 16)
+                        .map(|_| ()),
+                    ZxError::ErrAccessDenied,
+                );
+            let _ = sys_handle_close(no_read);
+        }
+        ok = ok
+            && expect_zx(
+                sys_process_read_memory(proc_h, 0x1000, 0x10, (64 << 20) + 1).map(|_| ()),
+                ZxError::ErrInvalidArgs,
+            )
+            && expect_zx(
+                sys_process_write_memory(proc_h, 0x1000, 0x10, (64 << 20) + 1).map(|_| ()),
+                ZxError::ErrInvalidArgs,
+            )
+            && expect_zx(
+                sys_process_read_memory(proc_h, usize::MAX - 0xFFF, buf.as_mut_ptr() as usize, 0x2000)
+                    .map(|_| ()),
+                ZxError::ErrInvalidArgs,
+            );
+        if !ok {
+            return false;
+        }
+        let mut big = Vec::new();
+        if big.try_reserve_exact(64 * 1024).is_err() {
+            return false;
+        }
+        big.resize(64 * 1024, 0x55);
+        let before = kernel_budget::alloc_calls();
+        let big_ptr = big.as_mut_ptr();
+        let read = sys_process_read_memory(proc_h, 0x1000, big_ptr as usize, big.len());
+        let after = kernel_budget::alloc_calls();
+        if read != Ok(big.len()) || before != after {
+            return false;
+        }
+        let big_cleared = (0..big.len()).all(|index| unsafe {
+            core::ptr::read_volatile(big_ptr.add(index)) == 0
+        });
+        if !big_cleared {
+            return false;
+        }
+        let buf_ptr = buf.as_mut_ptr();
+        unsafe {
+            core::ptr::write_volatile(buf_ptr.add(4096), 0xAA);
+        }
+        ok = ok
+            && sys_process_read_memory(proc_h, 0x1000, buf_ptr as usize, 4096) == Ok(4096)
+            && unsafe { core::ptr::read_volatile(buf_ptr) } == 0
+            && unsafe { core::ptr::read_volatile(buf_ptr.add(4096)) } == 0xAA
+            && sys_process_write_memory(proc_h, 0x1000, buf_ptr as usize, 4096) == Ok(4096);
+        let _ = sys_handle_close(vmo);
+        let _ = sys_handle_close(vmar_h);
+        let _ = sys_handle_close(proc_h);
+        let _ = sys_handle_close(job);
+        ok
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
+}
+
+fn vmo_physical_extra_probes() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::kernel_lowlevel::drivers;
+        use crate::syscall::ZxError;
+        use crate::syscall::syscall::{
+            sys_handle_close, sys_resource_create, sys_vmo_create, sys_vmo_create_physical,
+        };
+        let page = PAGE_SIZE as usize;
+        let uart = drivers::uart_base() as u64;
+        let usz = drivers::uart_size();
+        let mut uart_rsrc = 0u32;
+        let mut wide = 0u32;
+        let mut vmo = 0u32;
+        if sys_resource_create(0, 0, uart, usz, 0, 0, &mut uart_rsrc).is_err()
+            || sys_resource_create(0, 0, 0, usize::MAX, 0, 0, &mut wide).is_err()
+            || sys_vmo_create(page as u64, 0, &mut vmo).is_err()
+        {
+            return false;
+        }
+        let Some(ram) = drivers::memory_reg() else {
+            return false;
+        };
+        let mut handle = 0u32;
+        let created = sys_vmo_create_physical(uart_rsrc, uart, page, &mut handle);
+        let mut ok = created.is_ok();
+        if created.is_ok() {
+            let _ = sys_handle_close(handle);
+        }
+        let deny = |resource, paddr, size, error: ZxError| {
+            expect_zx(
+                sys_vmo_create_physical(resource, paddr, size, &mut 0).map(|_| ()),
+                error,
+            )
+        };
+        ok = ok
+            && deny(uart_rsrc, 0xFFFF_FFFF_FFFF_F000, 2 * page, ZxError::ErrOutOfRange)
+            && deny(uart_rsrc, uart, 0xFFFF_FFFF_FFFF_F000, ZxError::ErrOutOfRange)
+            && deny(wide, ram.base.saturating_sub(page) as u64, 2 * page, ZxError::ErrAccessDenied)
+            && deny(
+                wide,
+                (ram.base + ram.size).saturating_sub(page) as u64,
+                2 * page,
+                ZxError::ErrAccessDenied,
+            )
+            && deny(wide, ram.base as u64, page, ZxError::ErrAccessDenied)
+            && deny(vmo, uart, page, ZxError::ErrWrongType)
+            && deny(uart_rsrc, uart.wrapping_add(1), page, ZxError::ErrInvalidArgs)
+            && deny(uart_rsrc, uart, page + 1, ZxError::ErrInvalidArgs)
+            && deny(uart_rsrc, uart, 0, ZxError::ErrInvalidArgs);
+        let _ = sys_handle_close(vmo);
+        let _ = sys_handle_close(wide);
+        let _ = sys_handle_close(uart_rsrc);
+        ok
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
 }
 
 fn record_kernel_case(serial: &mut Serial, tally: &mut Tally, id: &str, pass: bool) {
@@ -682,7 +1044,7 @@ fn run_vmo_physical_case() -> bool {
             }
         }
         let _ = sys_handle_close(dummy);
-        true
+        vmo_physical_extra_probes()
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
@@ -1215,6 +1577,15 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             0x1000,
             zircon_status(-11)
         ),
+        syscall_case!(
+            "resource-create-el0",
+            1129,
+            0,
+            0,
+            0x0900_0000,
+            zircon_status(-12)
+        ),
+        syscall_case!("bti-pin-el0", 1110, 0, 0, 0, zircon_status(-2)),
         Case {
             id: "el0-other-process",
             op: OP_READ,

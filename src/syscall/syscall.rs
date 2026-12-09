@@ -15522,31 +15522,52 @@ pub fn sys_process_start(
     sys_thread_start(thread_handle, entry, stack, arg1, arg2)
 }
 
+const ZX_PROCESS_MEMORY_MAX: usize = 64 << 20;
+
+fn process_memory_guard(
+    proc_handle: u32,
+    vaddr: usize,
+    buffer: usize,
+    len: usize,
+    right: u32,
+) -> ZxResult {
+    match handle_known_type(proc_handle) {
+        None => return Err(ZxError::ErrBadHandle),
+        Some(ObjectType::Process) => {}
+        Some(_) => return Err(ZxError::ErrWrongType),
+    }
+    let state = memory_state();
+    if !state.process_handle_known(proc_handle) {
+        return Err(ZxError::ErrBadHandle);
+    }
+    if !state.handle_has_rights(proc_handle, right) {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    if len > ZX_PROCESS_MEMORY_MAX
+        || vaddr.checked_add(len).is_none()
+        || !syscall_logic::user_buffer_valid(buffer, len)
+    {
+        return Err(ZxError::ErrInvalidArgs);
+    }
+    Ok(())
+}
+
 /// Zircon `zx_process_read_memory` placeholder (M2).
 ///
 /// Does not translate `vaddr` in the target process. A rights-checked caller
 /// receives `len` zero bytes. This is not a memory peek.
 pub fn sys_process_read_memory(
     proc_handle: u32,
-    _vaddr: usize,
+    vaddr: usize,
     buffer: usize,
     len: usize,
 ) -> ZxResult<usize> {
-    let state = memory_state();
-    if !state.process_handle_known(proc_handle) {
-        return Err(ZxError::ErrInvalidArgs);
-    }
-    if !state.handle_has_rights(proc_handle, Rights::Read as u32) {
-        return Err(ZxError::ErrAccessDenied);
-    }
-
-    if len != 0 {
-        let mut zeros = Vec::new();
-        zeros
-            .try_reserve_exact(len)
-            .map_err(|_| ZxError::ErrNoMemory)?;
-        zeros.resize(len, 0);
-        zx_write_bytes(buffer, &zeros)?;
+    process_memory_guard(proc_handle, vaddr, buffer, len, Rights::Read as u32)?;
+    for offset in 0..len {
+        let address = buffer.checked_add(offset).ok_or(ZxError::ErrInvalidArgs)?;
+        unsafe {
+            core::ptr::write_volatile(address as *mut u8, 0);
+        }
     }
     Ok(len)
 }
@@ -15557,19 +15578,20 @@ pub fn sys_process_read_memory(
 /// process is not written.
 pub fn sys_process_write_memory(
     proc_handle: u32,
-    _vaddr: usize,
+    vaddr: usize,
     buffer: usize,
     len: usize,
 ) -> ZxResult<usize> {
-    let state = memory_state();
-    if !state.process_handle_known(proc_handle) {
-        return Err(ZxError::ErrInvalidArgs);
-    }
-    if !state.handle_has_rights(proc_handle, Rights::Write as u32) {
-        return Err(ZxError::ErrAccessDenied);
-    }
-    if len != 0 {
-        let _bytes = zx_read_bytes(buffer, len)?;
+    process_memory_guard(proc_handle, vaddr, buffer, len, Rights::Write as u32)?;
+    if crate::syscall::uaccess::el0_syscall_active() {
+        let mut offset = 0usize;
+        let mut chunk = [0u8; 64];
+        while offset < len {
+            let count = core::cmp::min(chunk.len(), len - offset);
+            let address = buffer.checked_add(offset).ok_or(ZxError::ErrInvalidArgs)?;
+            linux_copy_from_user(address, &mut chunk[..count]).map_err(zx_from_sys)?;
+            offset += count;
+        }
     }
     Ok(len)
 }
@@ -16441,12 +16463,24 @@ pub fn sys_resource_create(
     name_len: usize,
     out_handle: &mut u32,
 ) -> ZxResult {
+    if options & !ZX_RSRC_KIND_MASK != 0 {
+        return Err(ZxError::ErrInvalidArgs);
+    }
     let kind = options & ZX_RSRC_KIND_MASK;
     if kind >= ZX_RSRC_KIND_COUNT {
         return Err(ZxError::ErrInvalidArgs);
     }
     if kind == ZX_RSRC_KIND_ROOT {
         return Err(ZxError::ErrAccessDenied);
+    }
+    if parent == 0 && crate::syscall::uaccess::el0_syscall_active() {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    let Ok(base_usize) = usize::try_from(base) else {
+        return Err(ZxError::ErrInvalidArgs);
+    };
+    if base_usize.checked_add(size).is_none() {
+        return Err(ZxError::ErrInvalidArgs);
     }
     if parent != 0 {
         match handle_known_type(parent) {
@@ -16459,7 +16493,7 @@ pub fn sys_resource_create(
                 if parent_kind != ZX_RSRC_KIND_ROOT && parent_kind != kind {
                     return Err(ZxError::ErrAccessDenied);
                 }
-                if parent_kind == ZX_RSRC_KIND_MMIO {
+                if parent_kind != ZX_RSRC_KIND_ROOT {
                     let parent_base = compat::table().property(parent_handle).unwrap_or(0) as usize;
                     let parent_size =
                         compat::table().state_value(parent_handle).unwrap_or(0) as usize;
@@ -16660,9 +16694,13 @@ pub fn sys_bti_create(iommu: u32, options: u32, _bti_id: u64, out_handle: &mut u
     Ok(())
 }
 
+const ZX_BTI_PERM_READ: u32 = 1 << 0;
+const ZX_BTI_PERM_WRITE: u32 = 1 << 1;
+const ZX_BTI_PIN_OPTIONS_MASK: u32 = 0x1F;
+
 pub fn sys_bti_pin(
     bti: u32,
-    _options: u32,
+    options: u32,
     vmo: u32,
     offset: usize,
     size: usize,
@@ -16680,20 +16718,44 @@ pub fn sys_bti_pin(
         Some(_) => return Err(ZxError::ErrWrongType),
         None => return Err(ZxError::ErrBadHandle),
     }
-    if memory_state().get_vmo(vmo).is_none() {
-        return Err(ZxError::ErrNotFound);
-    }
-    if !page_aligned(offset) || !page_aligned(size) {
+    if options & !ZX_BTI_PIN_OPTIONS_MASK != 0 {
         return Err(ZxError::ErrInvalidArgs);
     }
-    if addrs_count != 0 && addrs == 0 {
+    if !compat::table().has_rights(HandleValue(bti), Rights::Map as u32) {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    let vmo_len = memory_state()
+        .get_vmo(vmo)
+        .map(|object| object.size)
+        .ok_or(ZxError::ErrNotFound)?;
+    let mut required = Rights::Map as u32;
+    if options & ZX_BTI_PERM_READ != 0 {
+        required |= Rights::Read as u32;
+    }
+    if options & ZX_BTI_PERM_WRITE != 0 {
+        required |= Rights::Write as u32;
+    }
+    if !memory_state().handle_has_rights(vmo, required) {
+        return Err(ZxError::ErrAccessDenied);
+    }
+    if size == 0 || !page_aligned(offset) || !page_aligned(size) {
+        return Err(ZxError::ErrInvalidArgs);
+    }
+    match offset.checked_add(size) {
+        Some(end) if end <= vmo_len => {}
+        _ => return Err(ZxError::ErrOutOfRange),
+    }
+    if addrs_count != 0 && (addrs == 0 || addrs_count != size / PAGE_SIZE) {
         return Err(ZxError::ErrInvalidArgs);
     }
     for index in 0..addrs_count {
         let slot = addrs
             .checked_add(index.saturating_mul(core::mem::size_of::<u64>()))
             .ok_or(ZxError::ErrInvalidArgs)?;
-        zx_write_pod(slot, &((offset + index * PAGE_SIZE) as u64))?;
+        let phys = offset
+            .checked_add(index.saturating_mul(PAGE_SIZE))
+            .ok_or(ZxError::ErrInvalidArgs)?;
+        zx_write_pod(slot, &(phys as u64))?;
     }
     *out_handle = compat::create_object(ObjectType::Pmt)?.0;
     Ok(())

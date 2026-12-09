@@ -13212,7 +13212,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
-    assert_eq!(HERMES_SECTEST_ALL_CASES, 96);
+    assert_eq!(HERMES_SECTEST_ALL_CASES, 101);
     assert_eq!(
         parse_campaign_options(&["seed=1", "iterations=100"]),
         Some(hermes_shell_logic::HermesCampaignOptions {

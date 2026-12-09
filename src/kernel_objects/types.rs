@@ -304,8 +304,8 @@ pub fn default_rights_for_object(obj_type: ObjectType) -> u32 {
         ObjectType::Hypervisor => DEFAULT_RESOURCE_RIGHTS | RIGHTS_TASK | RIGHTS_MEMORY,
         ObjectType::SuspendToken => DEFAULT_SUSPEND_TOKEN_RIGHTS,
         ObjectType::Exception => DEFAULT_EXCEPTION_RIGHTS,
+        ObjectType::Bti => DEFAULT_EVENT_RIGHTS | RIGHTS_IO | Rights::Map as u32,
         ObjectType::Iommu
-        | ObjectType::Bti
         | ObjectType::Pmt
         | ObjectType::PciDevice
         | ObjectType::Guest
