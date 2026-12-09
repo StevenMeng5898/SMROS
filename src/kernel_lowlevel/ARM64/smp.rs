@@ -5,7 +5,7 @@
 //! CPU affinity management, and per-CPU data structures.
 
 use crate::kernel_lowlevel::{mmu, serial::Serial};
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use super::lowlevel_logic;
 
@@ -71,11 +71,17 @@ pub struct CpuInfo {
     pub stack_ptr: u64,
 }
 
+pub const CPU_OFFLINE: u8 = 0;
+pub const CPU_BOOTING: u8 = 1;
+pub const CPU_ONLINE: u8 = 2;
+
 /// Per-CPU data storage
 #[repr(C, align(64))] // Cache-line aligned to avoid false sharing
 pub struct PerCpuData {
     /// CPU information for each core
     pub cpu_info: [CpuInfo; MAX_CPUS],
+    /// Boot state. Sampled with Acquire after it is stored with Release.
+    pub cpu_state: [AtomicU8; MAX_CPUS],
     /// Number of online CPUs
     pub online_count: AtomicU32,
     /// Spinlock for CPU online synchronization
@@ -102,6 +108,7 @@ impl PerCpuData {
                 mpidr: 0,
                 stack_ptr: 0,
             }; MAX_CPUS],
+            cpu_state: [const { AtomicU8::new(CPU_OFFLINE) }; MAX_CPUS],
             online_count: AtomicU32::new(1), // CPU0 is always online initially
             boot_lock: AtomicU32::new(0),
             secondary_entry_flag: AtomicU64::new(0),
@@ -344,6 +351,15 @@ pub fn boot_secondary_cpu(cpu_id: u32, stack_ptr: u64) -> Result<(), &'static st
     print_number(&mut serial, cpu_id);
     serial.write_str(" CPU_ON...\n");
 
+    let per_cpu = unsafe { &mut *per_cpu_mut() };
+    per_cpu.cpu_info[cpu_id as usize].cpu_id = cpu_id;
+    per_cpu.cpu_info[cpu_id as usize].mpidr = display_mpidr;
+    per_cpu.cpu_info[cpu_id as usize].stack_ptr = stack_ptr;
+    // Publish Booting before PSCI. The secondary can reach mark_cpu_online
+    // before CPU_ON returns, and a later store would hide Online.
+    per_cpu.cpu_state[cpu_id as usize].store(CPU_BOOTING, Ordering::Release);
+    per_cpu.cpu_info[cpu_id as usize].state = CpuState::Booting;
+
     let result = psci_cpu_on(target_mpidr, entry_point, stack_ptr);
 
     serial.write_str("[PSCI] CPU");
@@ -353,11 +369,6 @@ pub fn boot_secondary_cpu(cpu_id: u32, stack_ptr: u64) -> Result<(), &'static st
     serial.write_str("\n");
 
     if lowlevel_logic::psci_success(result, PSCI_RET_SUCCESS, PSCI_RET_ON_PENDING) {
-        let per_cpu = unsafe { &mut *per_cpu_mut() };
-        per_cpu.cpu_info[cpu_id as usize].cpu_id = cpu_id;
-        per_cpu.cpu_info[cpu_id as usize].state = CpuState::Booting;
-        per_cpu.cpu_info[cpu_id as usize].mpidr = display_mpidr;
-        per_cpu.cpu_info[cpu_id as usize].stack_ptr = stack_ptr;
         Ok(())
     } else if result == PSCI_RET_INTERNAL_FAILURE {
         Err("PSCI internal failure")
@@ -413,7 +424,7 @@ fn wait_cpu_online(cpu_id: u32) -> bool {
     for _ in 0..4_000_000 {
         core::sync::atomic::fence(Ordering::Acquire);
         let per_cpu = unsafe { &*per_cpu() };
-        if per_cpu.cpu_info[cpu_id as usize].state == CpuState::Online {
+        if per_cpu.cpu_state[cpu_id as usize].load(Ordering::Acquire) == CPU_ONLINE {
             return true;
         }
         core::hint::spin_loop();
@@ -443,10 +454,12 @@ pub fn boot_all_cpus() {
     {
         let per_cpu = unsafe { &mut *per_cpu_mut() };
         per_cpu.cpu_info[0].cpu_id = 0;
+        per_cpu.cpu_state[0].store(CPU_ONLINE, Ordering::Release);
         per_cpu.cpu_info[0].state = CpuState::Online;
         per_cpu.cpu_info[0].mpidr = read_mpidr();
         crate::kernel_lowlevel::cpu_local::install(0, per_cpu.cpu_info[0].mpidr);
         for i in 1..MAX_CPUS {
+            per_cpu.cpu_state[i].store(CPU_OFFLINE, Ordering::Release);
             per_cpu.cpu_info[i].cpu_id = i as u32;
             per_cpu.cpu_info[i].state = CpuState::Offline;
             per_cpu.cpu_info[i].mpidr = 0;
@@ -487,6 +500,7 @@ pub fn mark_cpu_online() {
     let cpu_id = current_cpu_id();
     if lowlevel_logic::valid_cpu_id(cpu_id, MAX_CPUS) {
         let per_cpu = unsafe { &mut *per_cpu_mut() };
+        per_cpu.cpu_state[cpu_id as usize].store(CPU_ONLINE, Ordering::Release);
         per_cpu.cpu_info[cpu_id as usize].state = CpuState::Online;
         per_cpu.cpu_info[cpu_id as usize].mpidr = read_mpidr();
         let count = per_cpu.online_count.fetch_add(1, Ordering::Release) + 1;

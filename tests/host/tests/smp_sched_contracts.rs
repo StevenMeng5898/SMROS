@@ -249,8 +249,8 @@ fn smoke_and_summarizer_require_sigstress() {
     ));
     assert!(hermes.contains("campaign_case_const(\"sigstress\", \"all\", \"32\", 2)"));
     assert!(!hermes.contains("campaign_case_const(\"sched\", \"sample\", \"8\", 2)"));
-    assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 35"));
-    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 8"));
+    assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 38"));
+    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 16"));
     assert!(hermes.contains("\"/shared/n6_smp_stress.elf\""));
     assert!(!hermes.contains("\"i3\""));
     let token_round = braced_body(
@@ -299,7 +299,7 @@ fn smp_stress_is_wired_through_it_guest_and_skt() {
     assert!(coverage.contains("tests/guest/n6_smp_stress.c"));
     let hermes = read("src/user_level/services/hermes_shell_logic_shared.rs");
     assert!(hermes.contains("\"/shared/n6_smp_stress.elf\""));
-    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 8"));
+    assert!(hermes.contains("pub const HERMES_GUEST_CASE_COUNT: usize = 16"));
     assert!(hermes.contains("HermesExtraStage::Guest => HERMES_GUEST_CASE_COUNT"));
     let scheduler = read("src/kernel_objects/scheduler.rs");
     let wait = braced_body(

@@ -213,7 +213,7 @@ pub fn spawn_observed(
         return Err(RunElfError::Thread);
     }
 
-    let cpu = LINUX_RUNTIME_CPU;
+    let cpu = crate::kernel_objects::scheduler::el0_place_cpu();
     if RUN_CPU_BINDINGS.bind(cpu, launch_id).is_err() {
         RUN_CPU_BINDINGS.force_clear(cpu);
         if RUN_CPU_BINDINGS.bind(cpu, launch_id).is_err() {

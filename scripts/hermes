@@ -1,0 +1,9 @@
+#!/bin/bash
+# Host command: hermes test-all smoke | hermes test-all sop
+set -eu
+root="$(cd "$(dirname "$0")" && pwd)"
+if [ "${1:-}" = "test-all" ] && { [ "${2:-}" = "smoke" ] || [ "${2:-}" = "sop" ]; }; then
+    exec "$root/hermes-sop.sh" --suite "$2"
+fi
+echo "usage: hermes test-all smoke|sop" >&2
+exit 2

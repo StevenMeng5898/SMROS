@@ -160,6 +160,22 @@ impl BlockThreadResult {
     }
 }
 
+static EL0_PLACE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(1);
+static EL0_PLACE_RR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// 0 keeps new EL0 threads on CPU0. 1 spreads them round-robin. Default is 1.
+pub fn set_el0_place(mode: u8) {
+    EL0_PLACE.store(mode, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn el0_place_cpu() -> usize {
+    let online = (crate::kernel_lowlevel::smp::online_cpu_count() as usize).max(1);
+    if EL0_PLACE.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+        return 0;
+    }
+    EL0_PLACE_RR.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % online
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SchedulePolicy {
     RoundRobin,
@@ -1874,6 +1890,15 @@ impl Scheduler {
             if cpu != local {
                 request_cpu_resched(cpu);
             }
+            return;
+        }
+        // An unpinned thread must wake an idle CPU. Waiting for that CPU's
+        // next timer tick leaves the wake on the waker's core.
+        for cpu in 0..MAX_CPUS {
+            if cpu != local && self.current_on(cpu).0 == ThreadId::IDLE.0 {
+                request_cpu_resched(cpu);
+                return;
+            }
         }
     }
 
@@ -2387,6 +2412,26 @@ impl Scheduler {
             tcb.time_slice = smros_sched_time_slice_after_elapsed_body!(tcb.time_slice, 1u64);
             tcb.total_ticks = tcb.total_ticks.saturating_add(1);
         }
+        match self.policy {
+            SchedulePolicy::Edf => {
+                if self.tick_count >= self.schedule_info[current.0].deadline_tick {
+                    if let Some(tcb) = self.get_thread_mut(current) {
+                        tcb.time_slice = 0;
+                    }
+                    self.advance_deadline(current.0);
+                }
+            }
+            SchedulePolicy::Credit => {
+                let info = &mut self.schedule_info[current.0];
+                info.credit = smros_sched_credit_after_elapsed_body!(info.credit, 1u64);
+                if info.credit <= 0 {
+                    if let Some(tcb) = self.get_thread_mut(current) {
+                        tcb.time_slice = 0;
+                    }
+                }
+            }
+            SchedulePolicy::RoundRobin | SchedulePolicy::Fair => {}
+        }
     }
 
     /// Check if preemption is needed
@@ -2724,9 +2769,11 @@ pub fn wait_for_progress() {
     #[cfg(target_arch = "aarch64")]
     {
         let wake_ns = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
-        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
         crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
         crate::kernel_lowlevel::cpu::unmask_timer_interrupts();
+        // Program the compare after DAIF.I is clear. TCG discards the edge
+        // when it is raised while interrupts are masked.
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
         if crate::kernel_lowlevel::cpu_local::take_need_resched() {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             return;
@@ -2768,14 +2815,12 @@ pub fn yield_now() {
         // tick during a busy yield, which is why the hang is ARM64-only.
         let wake_ns =
             crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
-        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
-        if crate::kernel_objects::campaign_watch::exceeded(
-            crate::kernel_lowlevel::timer::get_nanoseconds(),
-        ) {
+        if crate::kernel_objects::campaign_watch::exceeded(wake_ns) {
             crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
             crate::kernel_objects::campaign_watch::expire_and_reset();
         }
         crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
         if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
             crate::kernel_lowlevel::cpu::wait_for_interrupt();
         }
@@ -2807,8 +2852,8 @@ pub fn yield_now_on_cpu(cpu_id: usize) {
     if yield_should_wfi(cpu_id) {
         let wake_ns =
             crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(1_000_000);
-        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
         crate::kernel_lowlevel::cpu::restore_interrupts(interrupt_state);
+        crate::kernel_lowlevel::timer::arm_at_nanoseconds(wake_ns);
         if crate::kernel_lowlevel::cpu::irq_state_enabled(interrupt_state) {
             crate::kernel_lowlevel::cpu::wait_for_interrupt();
         }

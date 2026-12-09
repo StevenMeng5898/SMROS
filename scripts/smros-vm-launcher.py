@@ -12,8 +12,19 @@ asks this daemon to spawn a real QEMU process for Linux VM configs.
 from __future__ import annotations
 
 import argparse
+import builtins
 import hashlib
 import json
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+_PLAIN_PRINT = builtins.print
+
+
+def print(*args, **kwargs):  # noqa: A001
+    stamp = datetime.now(ZoneInfo("Asia/Tokyo")).isoformat(timespec="seconds")
+    _PLAIN_PRINT(f"[{stamp}]", *args, **kwargs)
+
 import os
 import shlex
 import shutil
@@ -263,6 +274,10 @@ def launch_qemu(values: dict[str, str]) -> str:
             log_file = log_path.open("ab", buffering=0)
             log_file.write(f"\n--- launch {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode())
             log_file.write(("qemu " + shlex.join(cmd[1:]) + "\n").encode())
+            print(
+                f"smros-vm-launcher: parallel-qemu kind=vm-c-demo name={name}",
+                flush=True,
+            )
             try:
                 proc = subprocess.Popen(
                     cmd,
@@ -890,6 +905,12 @@ def job_timeout_seconds(job: str) -> float:
 def run_test_job(values: dict[str, str]) -> str:
     cmd = parse_test_job(values)
     job = values["job"]
+    if job in {"el0", "skt", "st"} and campaign_qemu_is_active():
+        print(
+            f"smros-vm-launcher: job={job} status=refused-nested-qemu",
+            flush=True,
+        )
+        return f"ERR job={job} status=refused-nested-qemu\n"
     if job == "verus" and not verus_toolchain_present():
         print(
             "smros-vm-launcher: job=verus status=toolchain-missing summary=VERUS_TOOLCHAIN_MISSING",
@@ -1034,6 +1055,13 @@ def sync_trace(values: dict[str, str]) -> str:
     return f"OK synced=1 path=host_shared/trace.pftrace bytes={target.stat().st_size}\n"
 
 
+ACTIVE_QEMU_LOCK = ROOT / "target" / "hermes-sop" / "active-qemu.lock"
+
+
+def campaign_qemu_is_active() -> bool:
+    return ACTIVE_QEMU_LOCK.is_file()
+
+
 def qemu_environment() -> dict[str, str]:
     keep = {
         "DISPLAY",
@@ -1051,6 +1079,7 @@ def qemu_environment() -> dict[str, str]:
     drop_prefixes = ("LD_", "SNAP", "GTK_", "GDK_", "QT_")
     env: dict[str, str] = {
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "SMROS_QEMU_ALLOW": "vm-c-demo",
     }
     for key in keep:
         value = os.environ.get(key)

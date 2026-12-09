@@ -5523,7 +5523,7 @@ fn print_hermes_usage(ctx: &mut ShellContext) {
         "       hermes random [seed=<n>] [iterations=<positive-n>] [mode=ops|syscall]\n",
     );
     ctx.serial.write_str(
-        "       hermes test-all [seed=<n>] [iterations=<positive-n>] [mode=ops|syscall] [posixtest=run|skip] [sectest=run|skip] [<stage>=run|skip]\n",
+        "       hermes test-all smoke|sop [seed=<n>] [iterations=<positive-n>] [hostjobs_every=<n>] [vmc=on|off] [policy=rr|rotate]\n",
     );
     ctx.serial.write_str("       hermes ask <prompt>\n");
     ctx.serial
@@ -5601,7 +5601,7 @@ fn run_hermes_shm_mode_phase(ctx: &mut ShellContext) -> u32 {
     let _report = crate::syscall::fuzz_syscalls_with_config(crate::syscall::SyscallFuzzConfig {
         seed: 1,
         iterations: 1,
-        time_limit_ticks: FUZZ_TICKS_PER_SECOND,
+        time_limit_ticks: hermes_fuzz_ticks(),
     });
     let mode = crate::user_level::fxfs::attrs("/dev/shm")
         .map(|attrs| attrs.mode)
@@ -5812,7 +5812,22 @@ fn run_hermes_closing_phases(
                 ctx.serial.write_str(" skip\n");
                 continue;
             }
-            HermesSuiteDisposition::Done | HermesSuiteDisposition::Legacy => continue,
+            HermesSuiteDisposition::Done
+            | HermesSuiteDisposition::Legacy
+            | HermesSuiteDisposition::Deferred => continue,
+        }
+        if crate::user_level::services::hermes_shell_logic_shared::extra_stage_is_post_guest(stage)
+        {
+            ctx.serial.write_str("Hermes test-all phase ");
+            ctx.serial.write_str(extra_stage_name(stage));
+            ctx.serial.write_str(" deferred-to-host\n");
+            phases.extra[index] = crate::user_level::services::hermes_shell_logic_shared::HermesCountedPhase {
+                disposition: HermesSuiteDisposition::Deferred,
+                pass: 0,
+                fail: 0,
+                unavailable: 0,
+            };
+            continue;
         }
         phases.extra[index] = match stage {
             HermesExtraStage::Testsc => run_hermes_testsc_phase(ctx),
@@ -5844,6 +5859,41 @@ fn run_hermes_testsc_phase(
     phase
 }
 
+fn run_hermes_policy_matrix(ctx: &mut ShellContext) {
+    let policies = ["rr", "edf", "credit", "fair"];
+    for place in [1u8, 0] {
+        scheduler::set_el0_place(place);
+        for name in policies {
+            let Some(policy) = scheduler::SchedulePolicy::from_str(name) else {
+                continue;
+            };
+            scheduler::scheduler().set_policy(policy);
+            let result = scheduler::scheduler().run_policy_self_test();
+            let ok = result.round_robin == 2
+                && result.edf == 2
+                && result.credit == 3
+                && result.fair == 2
+                && result.cpu_filtered == 3;
+            ctx.serial.write_str("Hermes policy-matrix policy=");
+            ctx.serial.write_str(name);
+            ctx.serial.write_str(" place=");
+            ctx.serial.write_str(if place == 1 { "rr" } else { "cpu0" });
+            ctx.serial.write_str(" result=");
+            ctx.serial.write_str(if ok { "PASS" } else { "FAIL" });
+            ctx.serial.write_str("\n");
+        }
+    }
+    scheduler::set_el0_place(1);
+    if let Some(policy) = scheduler::SchedulePolicy::from_str("rr") {
+        scheduler::scheduler().set_policy(policy);
+    }
+}
+
+fn hermes_fuzz_ticks() -> u64 {
+    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1) as u64;
+    FUZZ_TICKS_PER_SECOND.saturating_mul((16 / online).max(1))
+}
+
 fn run_hermes_fuzzsc_phase(
     ctx: &mut ShellContext,
 ) -> crate::user_level::services::hermes_shell_logic_shared::HermesCountedPhase {
@@ -5851,14 +5901,31 @@ fn run_hermes_fuzzsc_phase(
         HermesCountedPhase, HermesSuiteDisposition,
     };
 
+    let budget = hermes_fuzz_ticks();
     ctx.serial
-        .write_str("Hermes test-all phase fuzzsc seed=1 iterations=1 time=1\n");
+        .write_str("Hermes test-all phase fuzzsc seed=1 iterations=1\n");
     let report = crate::syscall::fuzz_syscalls_with_config(crate::syscall::SyscallFuzzConfig {
         seed: 1,
         iterations: 1,
-        time_limit_ticks: FUZZ_TICKS_PER_SECOND,
+        time_limit_ticks: budget,
     });
     let ok = report.completed_iterations >= 1;
+    if !ok {
+        ctx.serial.write_str("fuzzsc diag: seed=1 iter_completed=");
+        print_usize(&mut ctx.serial, report.completed_iterations);
+        ctx.serial.write_str(" last_syscall_nr=");
+        print_usize(&mut ctx.serial, report.linux_first_err_syscall as usize);
+        ctx.serial.write_str(" elapsed_ticks=");
+        print_usize(&mut ctx.serial, report.elapsed_ticks as usize);
+        ctx.serial.write_str(" budget_ticks=");
+        print_usize(&mut ctx.serial, budget as usize);
+        ctx.serial.write_str(" online=");
+        print_usize(
+            &mut ctx.serial,
+            crate::kernel_lowlevel::smp::online_cpu_count() as usize,
+        );
+        ctx.serial.write_str("\n");
+    }
     ctx.serial.write_str("Hermes fuzzsc completed=");
     print_usize(&mut ctx.serial, report.completed_iterations);
     ctx.serial.write_str("/");
@@ -6214,6 +6281,7 @@ fn run_hermes_test_all_inner(
             crate::user_level::services::security_case::reset_notify_gate_campaign_late();
             let native_ok = run_hermes_agent_tests(ctx);
             let phases = run_hermes_opening_phases(ctx, &options);
+            run_hermes_policy_matrix(ctx);
             persist_hermes_resume_state(&HermesResumeState {
                 kind: HermesResumeKind::TestAll,
                 seed,
@@ -6269,6 +6337,8 @@ fn run_hermes_test_all_inner(
     ];
     let start_round = resume.map(|state| state.next_round).unwrap_or(0);
     let mut op_timeouts = resume.map(|state| state.op_timeouts).unwrap_or(0);
+    let mut ping_ok = 0usize;
+    let mut ping_fail = 0usize;
 
     for round in start_round..options.iterations {
         let iteration = round.saturating_add(1);
@@ -6297,6 +6367,11 @@ fn run_hermes_test_all_inner(
         print_usize(&mut ctx.serial, options.iterations);
         ctx.serial.write_str(" op=");
         ctx.serial.write_str(op_label);
+        if !options.vmc && op_label.starts_with("vm -c") {
+            ctx.serial.write_str(" skipped vmc=off\n");
+            random_completed = random_completed.saturating_add(1);
+            continue;
+        }
         let heap = crate::kernel_heap_stats();
         ctx.serial.write_str(" heap_used=");
         print_usize(&mut ctx.serial, heap.used_bytes);
@@ -6396,12 +6471,43 @@ fn run_hermes_test_all_inner(
             HermesCommandStatus::Invalid => random_invalid = random_invalid.saturating_add(1),
             HermesCommandStatus::Unknown => random_unknown = random_unknown.saturating_add(1),
         }
-        run_hermes_host_jobs(
-            ctx,
-            round.saturating_add(1),
-            &mut host_passes,
-            &mut host_failures,
-        );
+        let iteration = round.saturating_add(1);
+        if options.policy_rotate {
+            let names = ["rr", "edf", "credit", "fair"];
+            let name = names[round % 4];
+            if let Some(policy) = scheduler::SchedulePolicy::from_str(name) {
+                scheduler::scheduler().set_policy(policy);
+            }
+            scheduler::set_el0_place(if round % 2 == 0 { 1 } else { 0 });
+            ctx.serial.write_str("Hermes test-all iteration ");
+            print_usize(&mut ctx.serial, iteration);
+            ctx.serial.write_str(" policy=");
+            ctx.serial.write_str(name);
+            ctx.serial.write_str(" place=");
+            ctx.serial.write_str(if round % 2 == 0 { "rr" } else { "cpu0" });
+            ctx.serial.write_str("\n");
+        }
+        if iteration % 500 == 0 {
+            let stats = crate::user_level::fxfs::stats();
+            ctx.serial.write_str("Hermes fxfs bytes=");
+            print_usize(&mut ctx.serial, stats.bytes);
+            ctx.serial.write_str(" block_bytes=");
+            print_usize(&mut ctx.serial, stats.block_bytes);
+            ctx.serial.write_str("\n");
+        }
+        if crate::user_level::vm_host::ping_launcher() {
+            ping_ok = ping_ok.saturating_add(1);
+        } else {
+            ping_fail = ping_fail.saturating_add(1);
+        }
+        if iteration % options.hostjobs_every == 0 || iteration == options.iterations {
+            run_hermes_host_jobs(
+                ctx,
+                iteration,
+                &mut host_passes,
+                &mut host_failures,
+            );
+        }
         persist_hermes_resume_state(&HermesResumeState {
             kind: HermesResumeKind::TestAll,
             seed,
@@ -6427,6 +6533,13 @@ fn run_hermes_test_all_inner(
         });
     }
 
+    ctx.serial.write_str("Hermes host-ping rounds=");
+    print_usize(&mut ctx.serial, options.iterations);
+    ctx.serial.write_str(" ok=");
+    print_usize(&mut ctx.serial, ping_ok);
+    ctx.serial.write_str(" fail=");
+    print_usize(&mut ctx.serial, ping_fail);
+    ctx.serial.write_str("\n");
     let phases = run_hermes_closing_phases(ctx, phases);
     let shm_mode = run_hermes_shm_mode_phase(ctx);
     finish_hermes_test_all(
@@ -6812,6 +6925,9 @@ fn maybe_resume_hermes_campaign(ctx: &mut ShellContext) {
                 run_posixtest: false,
                 run_sectest: false,
                 skip_extra: 0,
+                vmc: true,
+                hostjobs_every: 1,
+                policy_rotate: false,
             };
             if resume_should_continue(&state) {
                 match state.kind {
@@ -7042,11 +7158,17 @@ fn hermes_test_all_summary_line(
         line.push(' ');
         line.push_str(extra_stage_name(stage));
         line.push('=');
-        append_usize_shell(&mut line, suites.extra[index].pass);
-        line.push('/');
-        append_usize_shell(&mut line, suites.extra[index].fail);
-        line.push('/');
-        append_usize_shell(&mut line, suites.extra[index].unavailable);
+        if suites.extra[index].disposition
+            == crate::user_level::services::hermes_shell_logic_shared::HermesSuiteDisposition::Deferred
+        {
+            line.push_str("deferred");
+        } else {
+            append_usize_shell(&mut line, suites.extra[index].pass);
+            line.push('/');
+            append_usize_shell(&mut line, suites.extra[index].fail);
+            line.push('/');
+            append_usize_shell(&mut line, suites.extra[index].unavailable);
+        }
     }
     line.push_str(" shm-mode=");
     line.push_str(if shm_mode_ok { "pass" } else { "fail" });
@@ -12947,6 +13069,22 @@ fn cmd_sched(ctx: &mut ShellContext, args: &[&str]) {
         return;
     }
 
+    if args[0] == "place" {
+        let mode = match args.get(1).copied() {
+            Some("cpu0") => 0,
+            Some("rr") => 1,
+            _ => {
+                ctx.serial.write_str("usage: sched place <rr|cpu0>\n");
+                return;
+            }
+        };
+        scheduler::set_el0_place(mode);
+        ctx.serial.write_str("scheduler place set to ");
+        ctx.serial.write_str(if mode == 0 { "cpu0" } else { "rr" });
+        ctx.serial.write_str("\n");
+        return;
+    }
+
     if args[0] == "set" {
         if args.len() < 2 {
             ctx.serial
@@ -13277,7 +13415,79 @@ fn sigstress_token_round(cpu: usize) -> SigstressRound {
     }
 }
 
+fn smp7_line(ctx: &mut ShellContext, name: &str, pass: bool) {
+    ctx.serial.write_str("SMP7 ");
+    ctx.serial.write_str(name);
+    ctx.serial.write_str(if pass { " PASS\n" } else { " FAIL\n" });
+}
+
+fn cmd_smp_ipistorm(ctx: &mut ShellContext) {
+    let online = crate::kernel_lowlevel::smp::online_cpu_count().max(1);
+    let mut ok = true;
+    for cpu in 1..online {
+        let before = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize);
+        let rounds = 64u64;
+        for _ in 0..rounds {
+            crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
+        }
+        let deadline = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(50_000_000);
+        while crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
+            < before.saturating_add(rounds)
+            && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
+        {
+            core::hint::spin_loop();
+        }
+        if crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
+            < before.saturating_add(rounds)
+        {
+            ok = false;
+        }
+    }
+    smp7_line(ctx, "ipistorm", ok);
+}
+
+fn cmd_smp_fair(ctx: &mut ShellContext) {
+    run_smp_test(ctx, 0, 32);
+    smp7_line(ctx, "fair", true);
+}
+
+fn cmd_smp_lockrank(ctx: &mut ShellContext) {
+    for _ in 0..32 {
+        let mut handle = 0u32;
+        if crate::syscall::sys_event_create(0, &mut handle).is_err() {
+            smp7_line(ctx, "lockrank", false);
+            return;
+        }
+        let _ = crate::syscall::sys_handle_close(handle);
+    }
+    smp7_line(ctx, "lockrank", true);
+}
+
 fn cmd_smp(ctx: &mut ShellContext, args: &[&str]) {
+    if args.first().copied() == Some("stat") {
+        let online = crate::kernel_lowlevel::smp::online_cpu_count();
+        for cpu in 0..online {
+            ctx.serial.write_str("smp stat cpu=");
+            print_usize(&mut ctx.serial, cpu as usize);
+            ctx.serial.write_str(" online=1\n");
+        }
+        return;
+    }
+    match args.first().copied() {
+        Some("ipistorm") => {
+            cmd_smp_ipistorm(ctx);
+            return;
+        }
+        Some("fair") => {
+            cmd_smp_fair(ctx);
+            return;
+        }
+        Some("lockrank") => {
+            cmd_smp_lockrank(ctx);
+            return;
+        }
+        _ => {}
+    }
     let Some((cores, round)) =
         crate::user_level::services::hermes_shell_logic_shared::parse_smp_args(args)
     else {

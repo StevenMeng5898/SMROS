@@ -40,7 +40,15 @@ Thumbs.db
 # Rebuilt by `make guest-cases`; do not track the binaries.
 /host_shared/n6_pipe_smoke.elf
 /host_shared/n6_zx_smoke.elf
+/host_shared/s7_*.elf
 /host_shared/n6_smp_stress.elf
+/host_shared/f1_seccomp.elf
+/host_shared/f2_landlock.elf
+/host_shared/f3_pkey.elf
+/host_shared/f4_iouring.elf
+/host_shared/f5_ptrace.elf
+/host_shared/g1_stopcont.elf
+/host_shared/g1b_stop.elf
 
 # Host-built pthread/futex demo binary
 /src/user_level/apps/pthread_mutex_futex

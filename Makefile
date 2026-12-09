@@ -217,7 +217,7 @@ coverage-st:
 # SKT remains a QEMU milestone smoke because guest line coverage is not wired.
 coverage: coverage-host coverage-st
 
-# QEMU system smoke test (SKT): boot until required milestones and the shell prompt appear.
+# QEMU smoke test (SKT): boot until the shell prompt and the smoke milestones.
 # Hermes host stages set SMROS_HERMES_ISOLATED=1 so a second QEMU uses its own
 # disk and does not rebuild over the kernel the live guest already mapped.
 skt: $(FXFS_DISK)
@@ -228,8 +228,18 @@ else
 endif
 	@ARCH='$(TARGET)' QEMU_SYSTEM='$(QEMU_SYSTEM)' KERNEL_IMAGE='$(KERNEL)' QEMU_MACHINE='$(QEMU_MACHINE)' QEMU_CPU='$(QEMU_CPU)' QEMU_SMP='$(SMOKE_QEMU_SMP)' QEMU_MEMORY='$(SMOKE_QEMU_MEMORY)' QEMU_BLOCK_DEVICE='$(QEMU_BLOCK_DEVICE)' QEMU_NET_DEVICE='$(QEMU_NET_DEVICE)' FXFS_DISK='$(FXFS_DISK)' SMROS_ST_LOG='$(SMROS_ST_LOG)' ./scripts/smoke-qemu.sh
 
-# Compatibility alias for the SKT smoke test
-st: skt
+# System test (ST). Not the smoke test: its own guest runs testsc, bounded
+# fuzzsc, one hermes random round, and the denied-kill probe.
+st: $(FXFS_DISK)
+ifneq ($(SMROS_HERMES_ISOLATED),1)
+	@$(MAKE) build ARCH='$(TARGET)' QEMU_SMP='$(SMOKE_QEMU_SMP)' SMROS_FEATURES='$(SMROS_FEATURES)'
+else
+	@test -f '$(KERNEL)' || { echo "kernel image missing: $(KERNEL)" >&2; exit 1; }
+endif
+	@ARCH='$(TARGET)' QEMU_SYSTEM='$(QEMU_SYSTEM)' KERNEL_IMAGE='$(KERNEL)' QEMU_MACHINE='$(QEMU_MACHINE)' QEMU_CPU='$(QEMU_CPU)' QEMU_SMP='$(SMOKE_QEMU_SMP)' QEMU_MEMORY='$(SMOKE_QEMU_MEMORY)' QEMU_BLOCK_DEVICE='$(QEMU_BLOCK_DEVICE)' QEMU_NET_DEVICE='$(QEMU_NET_DEVICE)' FXFS_DISK='$(FXFS_DISK)' SMROS_ST_LOG='$(SMROS_ST_LOG)' \
+		SMROS_ST_COMMANDS="$$(printf '%s\n' testsc 'fuzzsc seed=1 iterations=1' 'hermes random seed=1 iterations=1' 'hermes exec kill')" \
+		SMROS_ST_REQUIRED_PATTERNS='=== Test Complete ===|[OK] syscall and POSIX fuzz completed|Hermes random campaign complete seed=1 iterations=1|Hermes denied forbidden command: kill|smros:/>' \
+		./scripts/smoke-qemu.sh
 
 # Fast local confidence suite; intentionally does not boot QEMU
 test: host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test build-test
@@ -268,6 +278,11 @@ guest-cases:
 	@$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o host_shared/n6_smp_stress.elf tests/guest/n6_smp_stress.c
 	@echo "guest-cases: n6_zx_smoke.elf"
 	@$(GUEST_CC) $(GUEST_ZX_CFLAGS) -o host_shared/n6_zx_smoke.elf tests/guest/n6_zx_smoke.c
+	@set -e; for src in tests/guest/s7_*.c; do \
+		base=$$(basename "$$src" .c); \
+		echo "guest-cases: $$base.elf"; \
+		$(GUEST_CC) $(GUEST_CFLAGS) -pthread $(GUEST_LDFLAGS) -o "host_shared/$$base.elf" "$$src"; \
+	done
 
 # Run with QEMU (simple mode)
 run: build $(FXFS_DISK) qemu-icmp vm-launcher
@@ -570,7 +585,7 @@ help:
 	@echo "  coverage-st - Generate QEMU smoke HTML/log report"
 	@echo "  coverage  - Generate host HTML coverage and run QEMU smoke"
 	@echo "  skt       - Build and boot QEMU smoke test until required milestones and the smros:/> prompt appear"
-	@echo "  st        - Compatibility alias for skt"
+	@echo "  st        - System test: testsc, fuzzsc, hermes random, denied kill"
 	@echo "  test      - Run fast local tests (format + scripts + ut + it + offline POSIX tools + build-test)"
 	@echo "  verify    - Run test + skt + all Verus proof harnesses"
 	@echo "  apps      - Build guest ELF demos into host_shared/"
@@ -601,7 +616,7 @@ help:
 	@echo "  make          - Build the kernel"
 	@echo "  make test     - Run unit tests and production build test"
 	@echo "  make skt      - Run QEMU boot smoke test"
-	@echo "  make st       - Alias for make skt"
+	@echo "  make st       - System test (not the skt smoke test)"
 	@echo "  make verify   - Run unit, integration, build, QEMU smoke (skt), and Verus checks"
 	@echo "  make run      - Build and run in QEMU"
 	@echo "  make run SMROS_CPUS=8 - Boot 8 hardware CPUs (default); SMROS_CPUS=1 is single-core"

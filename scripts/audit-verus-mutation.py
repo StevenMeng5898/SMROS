@@ -346,6 +346,26 @@ def apply_mutant(text, body_open, body_close, expr):
     return text[: body_open + 1] + "\n    " + expr + "\n" + text[body_close:]
 
 
+def invalid_reason(output):
+    """Why a non-kill was not a proof failure. The gate still treats it as invalid."""
+    if "required rust toolchain" in output or "verus: command not found" in output:
+        return "toolchain"
+    if "timed out" in output or "timeout" in output:
+        return "timeout"
+    if "rlimit" in output or "resource limit" in output:
+        return "rlimit"
+    if "panicked" in output:
+        return "panic"
+    if "expected" in output and "found" in output:
+        return "syntax"
+    return "other"
+
+
+def should_retry_invalid(reason):
+    """Only a lost race with the host may be run again. A bad mutant fails."""
+    return reason in {"timeout", "rlimit"}
+
+
 def classify(code, output):
     """Only a postcondition or assertion failure is a kill.
 
@@ -636,7 +656,7 @@ def write_summary(rows):
 def run_mutant(path, original, body_open, body_close, expr, name, bin_path, env):
     path.write_text(apply_mutant(original, body_open, body_close, expr))
     code, output = run_verus(bin_path, path, name, env, timeout=90)
-    return classify(code, output)
+    return classify(code, output), output
 
 
 PROTOCOL_HARNESS = "verus-kernel-objects.log"
@@ -801,7 +821,7 @@ def audit_protocol_token_mutants(bin_path, env):
         if classify(baseline_code, baseline_out) != "survived":
             return fail(f"protocol token baseline did not verify: {PROTOCOL_FUNCTION}")
         for label, expr in protocol_token_mutants():
-            kind = run_mutant(
+            kind, _output = run_mutant(
                 path,
                 original,
                 body_open,
@@ -878,9 +898,15 @@ def prove_function(row, bin_path, env):
             }
         kinds = []
         for label, expr in mutants_for(rtype, body):
-            kind = run_mutant(
+            kind, mutant_out = run_mutant(
                 path, original, body_open, body_close, expr, row["name"], bin_path, env
             )
+            reason = invalid_reason(mutant_out) if kind == "invalid" else ""
+            if kind == "invalid" and should_retry_invalid(reason):
+                kind, mutant_out = run_mutant(
+                    path, original, body_open, body_close, expr, row["name"], bin_path, env
+                )
+                reason = invalid_reason(mutant_out) if kind == "invalid" else ""
             kinds.append((label, kind))
             if kind == "invalid":
                 return {
@@ -890,7 +916,8 @@ def prove_function(row, bin_path, env):
                     "digest": digest,
                     "cache": cache,
                     "result": "invalid",
-                    "detail": f"{label} was not a postcondition failure",
+                    "invalid_reason": reason,
+                    "detail": f"{label} was not a postcondition failure ({reason})",
                 }
         result, mutation, detail = judge_mutants(kind_name, kinds)
         return {
@@ -1178,6 +1205,12 @@ fn matched(n: u64) -> (out: Option<u64>)
             print(f"{label}: audit exit 1")
     if classify(1, "error: postcondition not satisfied\n") != "killed":
         print("postcondition failure was not a kill", file=sys.stderr)
+        failures += 1
+    if not should_retry_invalid("timeout") or not should_retry_invalid("rlimit"):
+        print("timeout and rlimit must be retried once", file=sys.stderr)
+        failures += 1
+    if any(should_retry_invalid(reason) for reason in ("syntax", "panic", "toolchain", "other")):
+        print("non-resource invalid must not be retried", file=sys.stderr)
         failures += 1
     if classify(1, "error: assertion failed\n") != "killed":
         print("assertion failure was not a kill", file=sys.stderr)

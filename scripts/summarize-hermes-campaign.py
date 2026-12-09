@@ -193,6 +193,72 @@ def _campaign_late(lines):
     return None
 
 
+def _strip_host_stamp(line):
+    if len(line) > 22 and line.startswith("[") and "] " in line[:40]:
+        stamp, _, rest = line.partition("] ")
+        if stamp.endswith("Z") or "+" in stamp or stamp.endswith("09:00"):
+            return rest
+    return line
+
+
+def _load_profile(name):
+    path = ROOT / "scripts" / "hermes-profiles" / f"{name}.env"
+    if not path.is_file():
+        raise ValueError(f"unknown hermes profile: {name}")
+    values = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def _profile_problems(text, profile, iterations, allow_cpu0_only):
+    """Core count, requested random rounds, and heap growth. Empty means pass."""
+    problems = []
+    expect_online = int(profile["EXPECT_ONLINE"])
+    expect_cores = profile["EXPECT_SMP_CORES"]
+    online = re.search(r"Online CPUs:\s*(\d+)/", text)
+    if online is None or int(online.group(1)) != expect_online:
+        problems.append("online-cpus")
+    for cpu in range(expect_online):
+        if not re.search(rf"^CPU{cpu}: Online\b", text, re.M):
+            problems.append("cpu-not-online")
+            break
+    cores = [match.group(1) for match in re.finditer(r"^smp cores=(\d+)", text, re.M)]
+    if not cores or any(core != expect_cores for core in cores):
+        problems.append("smp-cores")
+    summaries = [line for line in text.splitlines() if line.startswith("Hermes test-all summary ")]
+    for line in summaries:
+        match = re.search(r"\brandom=(\d+)/(\d+)", line)
+        if match is None or int(match.group(1)) != iterations or int(match.group(2)) != iterations:
+            problems.append("random-count")
+            break
+        for name in ("host-ut", "host-it"):
+            host = re.search(rf"\b{name}=(\d+)/(\d+)", line)
+            if host is None or int(host.group(1)) != iterations or int(host.group(2)) != 0:
+                problems.append("host-job-count")
+                break
+    if "SMPSTRESS ok" not in text:
+        problems.append("missing-smpstress")
+    if not allow_cpu0_only:
+        mask = profile["EXPECT_CPUS_MASK"]
+        if not re.search(rf"cpus_mask={re.escape(mask)}\b", text):
+            problems.append("cpus-mask")
+    samples = [
+        (int(match.group(1)), int(match.group(2)))
+        for match in re.finditer(
+            r"Hermes test-all iteration (\d+)/\d+ .*heap_used=(\d+)", text
+        )
+    ]
+    baseline = next((used for round_no, used in samples if round_no == 100), None)
+    if baseline is not None and samples and samples[-1][1] - baseline > 16 * 1024 * 1024:
+        problems.append("heap-growth")
+    return problems
+
+
 def _smp_problems(text):
     """ipi lost, sigstress FAIL/lost, smp FAIL, or a missing sigstress/smp line."""
     problems = []
@@ -274,7 +340,48 @@ def _verus_stage_problems(text, summaries):
     return problems
 
 
-def _problems(kept, text, diff_paths=None):
+def _nested_qemu_problems(text):
+    """A second QEMU is allowed only as a vm -c demo, and only when vmc=on."""
+    blocked = "NESTED_QEMU_BLOCKED" in text
+    allowed = "PARALLEL_QEMU_ALLOWED" in text or "parallel-qemu kind=vm-c-demo" in text
+    vmc_off = "vmc=off" in text
+    vm_ops = len(re.findall(r"\bop=vm -c\b", text))
+    skipped = len(re.findall(r"op=vm -c skipped vmc=off", text))
+    problems = []
+    if blocked:
+        problems.append("nested-qemu-blocked")
+    if vmc_off and (allowed or vm_ops > skipped):
+        problems.append("nested-qemu-seen")
+    if allowed and vm_ops == 0:
+        problems.append("nested-qemu-seen")
+    return problems
+
+
+def _post_guest_problems(text, post_guest_text):
+    """deferred el0/skt/st in the guest must match Post-guest stage lines."""
+    deferred = []
+    for line in text.splitlines():
+        match = re.match(r"Hermes test-all phase (\S+) deferred-to-host$", line)
+        if match:
+            deferred.append(match.group(1))
+    if not deferred and post_guest_text is None:
+        return []
+    problems = []
+    post_guest_text = post_guest_text or ""
+    for name in ("el0", "skt", "st"):
+        marked = name in deferred
+        passed = f"Post-guest stage {name} PASS" in post_guest_text
+        failed = f"Post-guest stage {name} FAIL" in post_guest_text
+        if marked and not passed:
+            problems.append(f"post-guest-{name}")
+        if failed:
+            problems.append(f"post-guest-{name}-fail")
+        if not marked and (passed or failed):
+            problems.append(f"post-guest-{name}-unexpected")
+    return problems
+
+
+def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=None):
     """Missing finals, a failing count, or a contradiction. Empty means pass."""
     problems = []
     if POSIX_FINAL not in kept:
@@ -342,6 +449,17 @@ def _problems(kept, text, diff_paths=None):
     ):
         problems.append("baseline-sha-mismatch")
     problems.extend(_posix_event_problems(text, diff_paths))
+    problems.extend(_post_guest_problems(text, post_guest_text))
+    problems.extend(_nested_qemu_problems(text))
+    if profile_check is not None:
+        problems.extend(
+            _profile_problems(
+                text,
+                profile_check["profile"],
+                profile_check["iterations"],
+                profile_check["allow_cpu0_only"],
+            )
+        )
     if _late_total(kept) > NOTIFY_GATE_LATE_MAX:
         problems.append("notify-gate-late")
     campaign_late = _campaign_late(kept)
@@ -359,13 +477,13 @@ def _problems(kept, text, diff_paths=None):
     return problems
 
 
-def summarize(serial_text, serial_bytes, diff_paths=None):
-    text = serial_text.replace("\r", "")
+def summarize(serial_text, serial_bytes, diff_paths=None, profile_check=None, post_guest_text=None):
+    text = "\n".join(_strip_host_stamp(line) for line in serial_text.replace("\r", "").splitlines())
     kept = []
     for line in text.splitlines():
         if line.startswith(COUNT_PREFIXES):
             kept.append(line)
-    problems = _problems(kept, text, diff_paths)
+    problems = _problems(kept, text, diff_paths, profile_check, post_guest_text)
     if "missing-posixtest-final" in problems:
         kept.append("posixtest final missing")
     if "missing-sectest-92" in problems:
@@ -420,6 +538,16 @@ def _passing_serial():
         "sched sample workers=8 result=PASS\n"
         "ipi ping cpu=1 sent=1000 recv=1000 lost=0\n"
     )
+
+
+def _argv_value(flag):
+    if flag not in sys.argv:
+        return None
+    index = sys.argv.index(flag)
+    if index + 1 >= len(sys.argv):
+        print(f"missing value for {flag}", file=sys.stderr)
+        return ""
+    return sys.argv[index + 1]
 
 
 def main():
@@ -694,14 +822,72 @@ def main():
             print("published baseline archive was not read", file=sys.stderr)
             return 1
         print("campaign summary self-test passed")
+        profile = _load_profile("smp4")
+        sample = (
+            "Online CPUs: 4/8\n"
+            "CPU0: Online\nCPU1: Online\nCPU2: Online\nCPU3: Online\n"
+            "smp cores=4 result=PASS\n"
+            "SMPSTRESS ok cpus_mask=0xf\n"
+            "Hermes test-all summary random=10/10 host-ut=10/0 host-it=10/0 overall=PASS\n"
+        )
+        found = _profile_problems(sample, profile, 10, False)
+        if found:
+            print(f"profile check rejected a matching log: {found}", file=sys.stderr)
+            return 1
+        wrong = _profile_problems(sample.replace("random=10/10", "random=9/10"), profile, 10, False)
+        if "random-count" not in wrong:
+            print("profile check missed random=9/10", file=sys.stderr)
+            return 1
+        deferred = "Hermes test-all phase skt deferred-to-host\n"
+        if _post_guest_problems(deferred, "Post-guest stage skt FAIL\n") == []:
+            print("post-guest FAIL was accepted", file=sys.stderr)
+            return 1
+        if _post_guest_problems(deferred, "Post-guest stage skt PASS\n") != []:
+            print("post-guest PASS was rejected", file=sys.stderr)
+            return 1
         return 0
-    if len(sys.argv) != 2:
-        print("usage: summarize-hermes-campaign.py SERIAL", file=sys.stderr)
+    profile_name = _argv_value("--profile")
+    iterations_text = _argv_value("--iterations")
+    if profile_name == "" or iterations_text == "":
         return 2
-    path = pathlib.Path(sys.argv[1])
+    profile_check = None
+    if profile_name is not None or iterations_text is not None:
+        if profile_name is None or iterations_text is None:
+            print("usage: --profile and --iterations are both required", file=sys.stderr)
+            return 2
+        try:
+            profile_check = {
+                "profile": _load_profile(profile_name),
+                "iterations": int(iterations_text),
+                "allow_cpu0_only": "--allow-cpu0-only" in sys.argv,
+            }
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+    consumed = set()
+    for flag in ("--profile", "--iterations", "--seed", "--post-guest"):
+        if flag in sys.argv:
+            consumed.add(sys.argv[sys.argv.index(flag) + 1])
+    positionals = [
+        item for item in sys.argv[1:] if not item.startswith("--") and item not in consumed
+    ]
+    if len(positionals) != 1:
+        print(
+            "usage: summarize-hermes-campaign.py [--profile smpN --iterations N] SERIAL",
+            file=sys.stderr,
+        )
+        return 2
+    path = pathlib.Path(positionals[0])
     text, raw = load_serial(path)
+    post_guest_text = None
+    post_guest_flag = _argv_value("--post-guest")
+    if post_guest_flag:
+        post_guest_text = pathlib.Path(post_guest_flag).read_text(encoding="utf-8", errors="replace")
     out = ROOT / "verification/logs/campaign-summary.txt"
-    rendered, problems = summarize(text, raw)
+    if profile_name is not None:
+        seed = _argv_value("--seed") or "noseed"
+        out = ROOT / "verification" / "logs" / f"campaign-summary-{profile_name}-{seed}.txt"
+    rendered, problems = summarize(text, raw, profile_check=profile_check)
     out.write_text(rendered)
     print(out)
     if problems:

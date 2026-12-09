@@ -14105,10 +14105,11 @@ pub fn sys_clone(
         if !linux_clone_tid_destinations_valid(&request) {
             return Err(SysError::EFAULT);
         }
+        let place = crate::kernel_objects::scheduler::el0_place_cpu();
         let scheduler_id = match scheduler::scheduler().create_suspended_thread_on_cpu(
             linux_task::linux_clone_child_entry,
             "linux_thread",
-            0,
+            place,
         ) {
             Some(id) => id,
             None => {
@@ -15024,7 +15025,7 @@ pub fn sys_prctl(
 
 pub fn sys_getcpu(cpu: usize, node: usize, _cache: usize) -> SysResult {
     if cpu != 0 {
-        linux_write_user_u32(cpu, 0)?;
+        linux_write_user_u32(cpu, crate::kernel_lowlevel::smp::current_cpu_id())?;
     }
     if node != 0 {
         linux_write_user_u32(node, 0)?;

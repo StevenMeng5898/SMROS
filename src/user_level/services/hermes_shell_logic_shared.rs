@@ -1,6 +1,6 @@
 pub const HERMES_MAX_ARGS: usize = 8;
 pub const HERMES_MAX_ARG_LEN: usize = 96;
-pub const HERMES_CAMPAIGN_CASES: usize = 35;
+pub const HERMES_CAMPAIGN_CASES: usize = 38;
 pub const HERMES_SYSCALL_CAMPAIGN_CASES: usize = 14;
 pub const HERMES_REPORT_DETAIL_LIMIT: usize = 64;
 pub const HERMES_CAMPAIGN_FUZZSC_ITERATIONS: u64 = 50;
@@ -139,6 +139,12 @@ pub struct HermesCampaignOptions {
     pub run_sectest: bool,
     /// Bit i set means extra stage i is skipped. Default is 0 (run every stage).
     pub skip_extra: u32,
+    /// `vm -c` may start a parallel demo QEMU. Off for the 8-core SOP.
+    pub vmc: bool,
+    /// Run host ut/it when the round is a multiple of this value. Smoke is 1.
+    pub hostjobs_every: usize,
+    /// SOP random rounds change the scheduler policy and EL0 placement.
+    pub policy_rotate: bool,
 }
 
 /// Guest and host suites orchestrated once per `hermes test-all`, outside the
@@ -167,7 +173,7 @@ pub enum HermesExtraStage {
 }
 
 pub const HERMES_EXTRA_STAGE_COUNT: usize = 17;
-pub const HERMES_GUEST_CASE_COUNT: usize = 8;
+pub const HERMES_GUEST_CASE_COUNT: usize = 16;
 /// `sectest all` listed probes plus heap-fork, elf-memsz, and vmo-physical-guard.
 pub const HERMES_SECTEST_ALL_CASES: usize = 96;
 pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
@@ -179,6 +185,14 @@ pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
     "/shared/g1_stopcont.elf",
     "/shared/g1b_stop.elf",
     "/shared/n6_smp_stress.elf",
+    "/shared/s7_kobj_contend.elf",
+    "/shared/s7_futex_xwake.elf",
+    "/shared/s7_chan_pingpong.elf",
+    "/shared/s7_sig_xwake.elf",
+    "/shared/s7_thread_churn.elf",
+    "/shared/s7_handle_race.elf",
+    "/shared/s7_vmo_mapunmap.elf",
+    "/shared/s7_place.elf",
 ];
 /// Single `sectest <id>` the campaign runs after `sectest all` and `sectest undef`.
 pub const HERMES_SECTEST_ONE_ID: &str = "el0-read-kernel-ram";
@@ -191,6 +205,8 @@ pub const HERMES_SECTEST_ONE_ID: &str = "el0-read-kernel-ram";
 /// `make posix-baseline` is the host qemu-user reference and is not a campaign
 /// gate. Slot 9 stays in `HermesExtraStage` so resume.cfg indices do not shift.
 pub const HERMES_CLOSING_STAGE_ORDER: [HermesExtraStage; 14] = [
+    // el0, skt, and st stay in this order for resume.cfg. The guest does not
+    // ask the launcher to boot them; it marks them deferred.
     HermesExtraStage::El0,
     HermesExtraStage::Skt,
     HermesExtraStage::St,
@@ -287,11 +303,17 @@ pub fn extra_stage_is_campaign(stage: HermesExtraStage) -> bool {
     !matches!(stage, HermesExtraStage::PosixBaseline)
 }
 
+/// el0, skt, and st each boot another SMROS. The guest records them as
+/// deferred; the runner executes them after this QEMU exits.
+pub fn extra_stage_is_post_guest(stage: HermesExtraStage) -> bool {
+    matches!(
+        stage,
+        HermesExtraStage::El0 | HermesExtraStage::Skt | HermesExtraStage::St
+    )
+}
+
 /// Host stages the launcher may run once. Per-iteration jobs stay `ut` and `it`.
 const HOST_STAGE_NAMES: &[&str] = &[
-    "el0",
-    "skt",
-    "st",
     "posix-tool-test",
     "posix-fetch",
     "posix-audit",
@@ -353,6 +375,9 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("qml", "render", "", 1),
     campaign_case_const("sigstress", "all", "32", 2),
     campaign_case_const("posixtest", "test", "getpid/1-1.c", 2),
+    campaign_case_const("smp", "ipistorm", "", 1),
+    campaign_case_const("smp", "fair", "", 1),
+    campaign_case_const("smp", "lockrank", "", 1),
     campaign_case_const("reboot", "", "", 0),
 ];
 
@@ -818,8 +843,22 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
     let mut sectest_seen = false;
     let mut skip_extra = 0u32;
     let mut extra_seen = 0u32;
+    let mut vmc = true;
+    let mut vmc_seen = false;
+    let mut hostjobs_every = 1usize;
+    let mut hostjobs_seen = false;
+    let mut policy_rotate = false;
+    let mut policy_seen = false;
+    let mut suite = "";
 
     for arg in args {
+        if *arg == "smoke" || *arg == "sop" {
+            if !suite.is_empty() {
+                return None;
+            }
+            suite = arg;
+            continue;
+        }
         let (key, value) = arg.split_once('=')?;
         if let Some(stage) = extra_stage_from_name(key) {
             let bit = 1u32 << stage.index();
@@ -858,6 +897,40 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
             posixtest_seen = true;
             continue;
         }
+        if key == "suite" {
+            if !suite.is_empty() {
+                return None;
+            }
+            suite = match value {
+                "smoke" | "sop" => value,
+                _ => return None,
+            };
+            continue;
+        }
+        if key == "policy" {
+            if policy_seen {
+                return None;
+            }
+            policy_rotate = match value {
+                "rotate" => true,
+                "rr" | "edf" | "credit" | "fair" => false,
+                _ => return None,
+            };
+            policy_seen = true;
+            continue;
+        }
+        if key == "vmc" {
+            if vmc_seen {
+                return None;
+            }
+            vmc = match value {
+                "on" => true,
+                "off" => false,
+                _ => return None,
+            };
+            vmc_seen = true;
+            continue;
+        }
         if key == "sectest" {
             if sectest_seen {
                 return None;
@@ -873,6 +946,10 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
         let number = parse_decimal(value)?;
         match key {
             "seed" if seed.is_none() => seed = Some(number),
+            "hostjobs_every" if !hostjobs_seen && number > 0 && number <= usize::MAX as u64 => {
+                hostjobs_every = number as usize;
+                hostjobs_seen = true;
+            }
             "iterations" if !iterations_seen && number <= usize::MAX as u64 => {
                 iterations = number as usize;
                 iterations_seen = true;
@@ -881,6 +958,24 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
         }
     }
 
+    if suite == "smoke" {
+        if !iterations_seen {
+            iterations = 10;
+        }
+        if !hostjobs_seen {
+            hostjobs_every = 1;
+        }
+    } else if suite == "sop" {
+        if !iterations_seen {
+            iterations = 10000;
+        }
+        if !hostjobs_seen {
+            hostjobs_every = 50;
+        }
+        if !policy_seen {
+            policy_rotate = true;
+        }
+    }
     if campaign_iterations_valid(iterations) {
         Some(HermesCampaignOptions {
             seed,
@@ -889,6 +984,9 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
             run_posixtest,
             run_sectest,
             skip_extra,
+            vmc,
+            hostjobs_every,
+            policy_rotate,
         })
     } else {
         None
@@ -933,6 +1031,9 @@ pub enum HermesSuiteDisposition {
     Skip,
     /// Selected and not finished. A campaign that ends here fails closed.
     Pending,
+    /// The guest does not run this stage. The host runner runs it after this
+    /// QEMU has exited, so the stage does not start a nested guest.
+    Deferred,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1105,13 +1206,14 @@ pub fn suite_disposition_name(disposition: HermesSuiteDisposition) -> &'static s
         HermesSuiteDisposition::Done => "done",
         HermesSuiteDisposition::Skip => "skip",
         HermesSuiteDisposition::Pending => "pending",
+        HermesSuiteDisposition::Deferred => "deferred",
     }
 }
 
 pub fn posix_phase_pass(phase: &HermesPosixPhase) -> bool {
     match phase.disposition {
         HermesSuiteDisposition::Legacy | HermesSuiteDisposition::Skip => true,
-        HermesSuiteDisposition::Pending => false,
+        HermesSuiteDisposition::Pending | HermesSuiteDisposition::Deferred => false,
         HermesSuiteDisposition::Done => {
             phase.selected == HERMES_POSIXTEST_ALL_EXPECTED
                 && phase.passed == HERMES_POSIXTEST_ALL_EXPECTED
@@ -1126,7 +1228,7 @@ pub fn posix_phase_pass(phase: &HermesPosixPhase) -> bool {
 pub fn sectest_phase_pass(phase: &HermesSectestPhase) -> bool {
     match phase.disposition {
         HermesSuiteDisposition::Legacy | HermesSuiteDisposition::Skip => true,
-        HermesSuiteDisposition::Pending => false,
+        HermesSuiteDisposition::Pending | HermesSuiteDisposition::Deferred => false,
         HermesSuiteDisposition::Done => {
             !phase.arch_skipped
                 && phase.fail == 0
@@ -1149,6 +1251,8 @@ pub fn counted_phase_pass(
     match phase.disposition {
         HermesSuiteDisposition::Legacy | HermesSuiteDisposition::Skip => true,
         HermesSuiteDisposition::Pending => false,
+        // The guest does not decide a deferred stage. The host log does.
+        HermesSuiteDisposition::Deferred => true,
         HermesSuiteDisposition::Done => smros_hermes_stage_verdict_body!(
             phase.pass,
             phase.fail,
@@ -1653,6 +1757,7 @@ fn parse_suite_disposition(value: &str) -> Option<HermesSuiteDisposition> {
         "done" => Some(HermesSuiteDisposition::Done),
         "skip" => Some(HermesSuiteDisposition::Skip),
         "pending" => Some(HermesSuiteDisposition::Pending),
+        "deferred" => Some(HermesSuiteDisposition::Deferred),
         _ => None,
     }
 }

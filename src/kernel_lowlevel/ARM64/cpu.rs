@@ -58,10 +58,12 @@ pub fn unmask_timer_interrupts() {
 
 #[inline(always)]
 pub fn wait_for_interrupt() {
-    // Hold IRQs off between the compare write and WFI. A tick that expires in
-    // that window is delivered as an edge the GIC will not raise again, and
-    // this wait would never return. CNTP_TVAL is relative to the write.
+    // Arm the compare only after IRQs are unmasked. QEMU TCG drops a GICv3
+    // edge that arrives while DAIF.I is set, and a masked WFI then never
+    // returns. On 8 vCPUs that froze mq timeouts and the POSIX deadline.
     let irq_state = mask_interrupts();
+    restore_interrupts(irq_state);
+    unmask_timer_interrupts();
     let mut armed = false;
     for _ in 0..4 {
         super::timer::arm_periodic_from_now();
@@ -75,8 +77,6 @@ pub fn wait_for_interrupt() {
         super::timer::get_nanoseconds(),
     );
     if armed && !expired_before {
-        // ISB makes a preceding DAIF/CNTP update visible. ARM64 QEMU TCG will
-        // otherwise keep WFI asleep and freeze virtio/timer waits.
         unsafe {
             core::arch::asm!(
                 "dsb sy",

@@ -1,34 +1,181 @@
 #!/usr/bin/env bash
 # Boot one SMROS guest and run hermes test-all.
 # The serial header is written only by scripts/smros-vm-launcher.py.
-# Usage: scripts/run-hermes-campaign.sh
+# Usage:
+#   scripts/run-hermes-campaign.sh [--profile smpN] [--iterations N] [--seed S]
+#                                  [--total-timeout SECONDS]
+# A result line that is not PASS exits 1 before the summarizer. The summarizer
+# exit code is this script's exit code.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ "${1:-}" = "--check-log" ]; then
+    PROFILE="${2:-smp4}"
+    ITERATIONS="${3:-10}"
+    SEED="${4:-check}"
+    CHECK_LOG="${5:?log}"
+    SMROS_HERMES_CHECK_ONLY=1
+fi
 KERNEL="${KERNEL_IMAGE:-$ROOT/kernel8.img}"
 DISK="${FXFS_DISK:-$ROOT/target/hermes-campaign-fxfs.img}"
 LOG="${SMROS_ST_LOG:-$ROOT/target/hermes-campaign-serial.log}"
-TIMEOUT="${SMROS_ST_TIMEOUT:-14400}"
 ITERATIONS="${SMROS_HERMES_ITERATIONS:-100}"
+SEED="${SMROS_HERMES_SEED:-$(date +%s)}"
+PROFILE="${SMROS_HERMES_PROFILE:-}"
+TOTAL_TIMEOUT=""
 QEMU="${QEMU_SYSTEM:-qemu-system-aarch64}"
+
+if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
+    set --
+fi
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --profile) PROFILE="$2"; shift 2 ;;
+        --iterations) ITERATIONS="$2"; shift 2 ;;
+        --seed) SEED="$2"; shift 2 ;;
+        --total-timeout) TOTAL_TIMEOUT="$2"; shift 2 ;;
+        --resume) SMROS_HERMES_RESUME=1; shift ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+note() {
+    printf '[%s] %s\n' "$(TZ=Asia/Tokyo date +%Y-%m-%dT%H:%M:%S%z)" "$*"
+}
+
+load_profile() {
+    local file="$ROOT/scripts/hermes-profiles/${PROFILE}.env"
+    if [ ! -f "$file" ]; then
+        echo "unknown profile: $PROFILE" >&2
+        exit 2
+    fi
+    # shellcheck disable=SC1090
+    set -a
+    source "$file"
+    set +a
+    SMP="$EXPECT_ONLINE"
+}
+
+campaign_timeout() {
+    if [ -n "$TOTAL_TIMEOUT" ]; then
+        echo "$TOTAL_TIMEOUT"
+        return
+    fi
+    if [ -n "${SMROS_ST_TIMEOUT:-}" ]; then
+        echo "$SMROS_ST_TIMEOUT"
+        return
+    fi
+    if [ -n "$PROFILE" ]; then
+        echo $((BOOT_TIMEOUT + POSIX_PHASE_BUDGET + ITERATIONS * T_ITER_BUDGET + HOST_STAGES_BUDGET + 600))
+        return
+    fi
+    echo 14400
+}
+
+finish_log() {
+    local log="$1"
+    local result
+    result="$(grep -F 'Hermes test-all result:' "$log" | tail -n 1 || true)"
+    if [ -z "$result" ]; then
+        note "campaign produced no result line"
+        return 1
+    fi
+    note "$result"
+    case "$result" in
+        *"PASS") ;;
+        *)
+            note "campaign result is not PASS"
+            return 1
+            ;;
+    esac
+    if [ -z "$PROFILE" ]; then
+        return 0
+    fi
+    local summary_args=(
+        --profile "$PROFILE"
+        --iterations "$ITERATIONS"
+        --seed "$SEED"
+    )
+    if [ -n "${SMROS_HERMES_ALLOW_CPU0_ONLY:-}" ]; then
+        summary_args+=(--allow-cpu0-only)
+    fi
+    local post_guest="$ROOT/target/hermes-sop/${PROFILE}/post-guest.log"
+    if [ -f "$post_guest" ]; then
+        summary_args+=(--post-guest "$post_guest")
+    fi
+    python3 "$ROOT/scripts/summarize-hermes-campaign.py" "${summary_args[@]}" "$log"
+}
+
+post_guest_stages() {
+    local dir="$ROOT/target/hermes-sop/${PROFILE:-none}"
+    local log="$dir/post-guest.log"
+    mkdir -p "$dir"
+    : >"$log"
+    local stage cmd rc=0
+    for stage in el0 skt st; do
+        note "post-guest $stage"
+        case "$stage" in
+            el0)
+                cmd=(python3 "$ROOT/tests/security/aarch64/run_el0_cases.py" --timeout 180)
+                ;;
+            skt|st)
+                cmd=(make -C "$ROOT" "$stage" SMROS_HERMES_ISOLATED=1 \
+                    FXFS_DISK="$dir/${stage}-fxfs.img" \
+                    SMROS_ST_LOG="$dir/${stage}-serial.log")
+                ;;
+        esac
+        if "${cmd[@]}" >>"$log" 2>&1; then
+            printf 'Post-guest stage %s PASS\n' "$stage" | tee -a "$log"
+        else
+            printf 'Post-guest stage %s FAIL\n' "$stage" | tee -a "$log"
+            rc=1
+        fi
+    done
+    return "$rc"
+}
+
+if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
+    finish_log "$CHECK_LOG"
+    exit $?
+fi
+
 SMP_LIST="${SMROS_HERMES_SMP_LIST:-${QEMU_SMP:-4}}"
-if [ -z "${SMROS_HERMES_SMP_ONCE:-}" ]; then
+if [ -z "$PROFILE" ] && [ -z "${SMROS_HERMES_SMP_ONCE:-}" ]; then
     set -- $SMP_LIST
     if [ "$#" -gt 1 ]; then
         rc=0
         for n in "$@"; do
             SMROS_HERMES_SMP_ONCE=1 QEMU_SMP="$n" \
                 SMROS_ST_LOG="$ROOT/target/hermes-campaign-serial-smp${n}.log" \
-                "$0" || rc=1
+                "$0" --iterations "$ITERATIONS" --seed "$SEED" || rc=1
         done
         exit "$rc"
     fi
 fi
-SMP="${QEMU_SMP:-4}"
+if [ -n "$PROFILE" ]; then
+    load_profile
+else
+    SMP="${QEMU_SMP:-4}"
+fi
+TIMEOUT="$(campaign_timeout)"
 
 mkdir -p "$(dirname "$DISK")" "$(dirname "$LOG")"
-if [ ! -f "$DISK" ]; then
-    qemu-img create -f raw "$DISK" 128M >/dev/null
+if [ -n "${SMROS_HERMES_RESUME:-}" ]; then
+    if [ ! -f "$DISK" ]; then
+        note "resume refused: campaign disk is missing"
+        exit 1
+    fi
+    note "resume: keeping $DISK"
+else
+    if [ ! -f "$DISK" ]; then
+        qemu-img create -f raw "$DISK" 128M >/dev/null
+    fi
+fi
+avail_kb="$(df -Pk "$(dirname "$DISK")" | awk 'NR==2 {print $4}')"
+note "disk budget: image=128M serial estimate=30M available_kb=${avail_kb:-unknown}"
+if [ -n "${avail_kb:-}" ] && [ "$avail_kb" -lt $((20 * 1024 * 1024)) ]; then
+    note "disk budget refused: less than 20G free"
+    exit 1
 fi
 
 fifo="${LOG}.stdin"
@@ -36,13 +183,25 @@ rm -f "$LOG" "$fifo"
 mkfifo "$fifo"
 exec 3<>"$fifo"
 qemu_pid=""
+watchdog_pid=""
+slice_pid=""
+lock_dir="$ROOT/target/hermes-sop"
+lock_file="$lock_dir/active-qemu.lock"
 cleanup() {
     if [ -n "$qemu_pid" ] && kill -0 "$qemu_pid" >/dev/null 2>&1; then
         kill "$qemu_pid" >/dev/null 2>&1 || true
         wait "$qemu_pid" >/dev/null 2>&1 || true
     fi
+    if [ -n "$watchdog_pid" ] && kill -0 "$watchdog_pid" >/dev/null 2>&1; then
+        kill "$watchdog_pid" >/dev/null 2>&1 || true
+        wait "$watchdog_pid" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$slice_pid" ] && kill -0 "$slice_pid" >/dev/null 2>&1; then
+        kill "$slice_pid" >/dev/null 2>&1 || true
+        wait "$slice_pid" >/dev/null 2>&1 || true
+    fi
     exec 3>&- || true
-    rm -f "$fifo"
+    rm -f "$fifo" "$lock_file"
 }
 trap cleanup EXIT INT TERM
 
@@ -58,46 +217,90 @@ qemu_argv=(
     -device virtio-blk-device,drive=fxfs
     -netdev user,id=smrosnet
     -device virtio-net-device,netdev=smrosnet
+    -accel tcg,thread=multi
+    -qmp "unix:$lock_dir/qmp.sock,server,nowait"
+    -monitor "unix:$lock_dir/mon.sock,server,nowait"
 )
 export PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$lock_dir"
+printf 'pid=pending profile=%s\n' "${PROFILE:-none}" >"$lock_file"
+note "campaign profile=${PROFILE:-none} smp=$SMP seed=$SEED iterations=$ITERATIONS timeout=$TIMEOUT"
 python3 "$ROOT/scripts/smros-vm-launcher.py" \
     --write-campaign-preamble "$LOG" -- "${qemu_argv[@]}"
-"${qemu_argv[@]}" <"$fifo" >>"$LOG" 2>&1 &
+exec 4> >(python3 "$ROOT/scripts/stamp-serial.py" >>"$LOG")
+"${qemu_argv[@]}" <"$fifo" >&4 2>&1 &
 qemu_pid=$!
+printf 'pid=%s profile=%s\n' "$qemu_pid" "${PROFILE:-none}" >"$lock_file"
+stall="${STALL_TIMEOUT:-600}"
+python3 "$ROOT/scripts/hermes-watchdog.py" "$qemu_pid" "$LOG" "$stall" \
+    "$lock_dir/qmp.sock" "$lock_dir/mon.sock" &
+watchdog_pid=$!
 
-deadline=$((SECONDS + 180))
+deadline=$((SECONDS + ${BOOT_TIMEOUT:-180}))
 while [ "$SECONDS" -lt "$deadline" ]; do
     if grep -Fq "smros:/>" "$LOG"; then
         break
     fi
     if ! kill -0 "$qemu_pid" >/dev/null 2>&1; then
-        echo "qemu exited before prompt" >&2
+        note "qemu exited before prompt"
         exit 1
     fi
     sleep 1
 done
 if ! grep -Fq "smros:/>" "$LOG"; then
-    echo "no prompt" >&2
+    note "no prompt"
     exit 1
 fi
-echo "prompt_seen utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-printf 'hermes test-all seed=1 iterations=%s\n' "$ITERATIONS" >&3
+note "prompt_seen"
+state_file="$lock_dir/state.json"
+printf '{"profile":"%s","seed":"%s","iterations":%s,"vmc":"%s","hostjobs_every":%s}\n' \
+    "${PROFILE:-none}" "$SEED" "$ITERATIONS" "${SMROS_HERMES_VMC:-on}" \
+    "${SMROS_HERMES_HOSTJOBS:-1}" >"$state_file"
+policy="${SMROS_HERMES_POLICY:-rr}"
+if [ -n "${SMROS_HERMES_RESUME:-}" ]; then
+    python3 "$ROOT/scripts/smros-vm-launcher.py" --expect-reboot 10.0.2.2 7070 \
+        >/dev/null 2>&1 || note "resume cookie was not armed; guest may drop the checkpoint"
+fi
+printf 'hermes test-all %s seed=%s iterations=%s hostjobs_every=%s vmc=%s policy=%s\n' \
+    "${SMROS_HERMES_SUITE:-smoke}" "$SEED" "$ITERATIONS" "${SMROS_HERMES_HOSTJOBS:-1}" \
+    "${SMROS_HERMES_VMC:-on}" "$policy" >&3
+python3 "$ROOT/scripts/slice-serial.py" "$LOG" &
+slice_pid=$!
 
-end=$((SECONDS + TIMEOUT))
-while [ "$SECONDS" -lt "$end" ]; do
+if [ "$TIMEOUT" = "0" ]; then
+    end=0
+else
+    end=$((SECONDS + TIMEOUT))
+fi
+while [ "$end" -eq 0 ] || [ "$SECONDS" -lt "$end" ]; do
     if grep -Fq "Hermes test-all result:" "$LOG"; then
-        echo "campaign_finished utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        note "campaign_finished"
         grep -F "Hermes test-all summary" "$LOG" | tail -n 1
-        grep -F "Hermes test-all result:" "$LOG" | tail -n 1
-        exit 0
+        result_line="$(grep -F 'Hermes test-all result:' "$LOG" | tail -n 1)"
+        wait "$qemu_pid" >/dev/null 2>&1 || true
+        qemu_pid=""
+        case "$result_line" in
+            *"PASS") ;;
+            *)
+                note "campaign result is not PASS"
+                exit 1
+                ;;
+        esac
+        # The guest is gone. el0/skt/st may boot their own QEMU now.
+        post_rc=0
+        if grep -Fq "deferred-to-host" "$LOG"; then
+            post_guest_stages || post_rc=1
+        fi
+        finish_log "$LOG" || post_rc=1
+        exit "$post_rc"
     fi
     if ! kill -0 "$qemu_pid" >/dev/null 2>&1; then
-        echo "qemu exited before campaign result" >&2
+        note "qemu exited before campaign result"
         tail -n 40 "$LOG" >&2
         exit 1
     fi
     sleep 5
 done
-echo "campaign timeout" >&2
+note "campaign timeout"
 tail -n 40 "$LOG" >&2
 exit 1

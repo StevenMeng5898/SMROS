@@ -248,6 +248,18 @@ Rust warnings promoted to errors. Normal AArch64 `make build` invocations use
 the same policy. x86_64 and RISC-V64 warning policy is unchanged until their
 separate cleanup milestones.
 
+## Hermes smoke and SOP
+
+`scripts/hermes-sop.sh --suite smoke` runs a full `hermes test-all` once each on
+2 and then 4 vCPUs, with 10 random rounds and host `ut`/`it` every round.
+`scripts/hermes-sop.sh --suite sop` runs 2, 4, and then 8 vCPUs with 10000
+random rounds. Host `ut`/`it` run every 50 rounds. The 8-vCPU run refuses to
+start unless `scripts/hermes-hostcheck.sh` says the machine is idle, and it
+sets `vmc=off` so `vm -c` does not start another QEMU. `--resume` keeps the
+campaign FxFS image and asks the launcher to expect a guest reboot. The serial
+log is copied into a gzip slice every 64 MiB. Neither suite was executed as
+part of writing this section.
+
 ## System Smoke Test
 
 Run:
@@ -276,9 +288,10 @@ launched, the campaign skips the boot wait and still recycles. The Hermes skills
 `ut`, `it`, `skt`, `fuzzing`, `reboot`, and `cmd` map onto this stack:
 `make ut` and `make it` compile and run `tests/host`. `make posix-tool-test`
 is the offline POSIX host-tool gate and does not replace those host tests.
-`make skt` is the fast guest smoke test (SKT),
-and official POSIX remains host-controlled `make posix-run`. `make st` remains
-a compatibility alias for `make skt`.
+`make skt` is the guest smoke test (SKT). `make st` is the system test: a
+separate guest runs `testsc`, bounded `fuzzsc`, `hermes random seed=1
+iterations=1`, and `hermes exec kill`, and it must see those four results.
+Official POSIX remains host-controlled `make posix-run`.
 
 Run the constrained host-launcher protocol tests separately with:
 

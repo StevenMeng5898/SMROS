@@ -12948,6 +12948,9 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             run_posixtest: true,
             run_sectest: true,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     let maximum = format!("iterations={}", usize::MAX);
@@ -12960,6 +12963,9 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             run_posixtest: true,
             run_sectest: true,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     assert_eq!(parse_campaign_options(&["iterations=0"]), None);
@@ -12990,6 +12996,9 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             run_posixtest: true,
             run_sectest: true,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     assert_eq!(parse_campaign_options(&["mode=unknown"]), None);
@@ -13213,6 +13222,9 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
             run_posixtest: true,
             run_sectest: true,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     assert_eq!(
@@ -13224,6 +13236,9 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
             run_posixtest: false,
             run_sectest: false,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     assert_eq!(parse_campaign_options(&["posixtest=later"]), None);
@@ -13496,7 +13511,7 @@ fn hermes_campaign_vm_create_recycles_after_linux_boot() {
         HERMES_CAMPAIGN_VM_XML,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 35);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 38);
     assert_eq!(HERMES_CAMPAIGN_VM_NAME, "linux-demo");
     assert_eq!(HERMES_CAMPAIGN_VM_XML, "/shared/vm-demo.xml");
     assert_eq!(campaign_vm_recycle_name(), "linux-demo");
@@ -13639,7 +13654,7 @@ fn hermes_campaign_covers_product_api_levels() {
         HERMES_SYSCALL_CAMPAIGN_CASES,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 35);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 38);
     assert_eq!(HERMES_SYSCALL_CAMPAIGN_CASES, 14);
     assert_eq!(parse_campaign_options(&["mode=ui"]), None);
     assert_eq!(
@@ -13651,6 +13666,9 @@ fn hermes_campaign_covers_product_api_levels() {
             run_posixtest: true,
             run_sectest: true,
             skip_extra: 0,
+            vmc: true,
+            hostjobs_every: 1,
+            policy_rotate: false,
         })
     );
     assert_eq!(

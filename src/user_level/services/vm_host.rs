@@ -136,6 +136,29 @@ pub struct HermesHostTestResult {
     pub summary: String,
 }
 
+/// One launcher round trip. Used by every `hermes test-all` round.
+pub fn ping_launcher() -> bool {
+    let budget = 1_000_000_000u64;
+    let deadline = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(budget);
+    let ping = b"SMROS_VM_PING 1\nname=hermes-round\nend\n";
+    let Ok(mut socket) = connect_launcher_wait(DEFAULT_LAUNCHER_PORT, budget) else {
+        return false;
+    };
+    if socket.write(ping).is_err() {
+        let _ = socket.abort();
+        return false;
+    }
+    let mut response = [0u8; MAX_RESPONSE_BYTES];
+    let Ok(bytes) = read_response_until(&mut socket, &mut response, deadline) else {
+        let _ = socket.abort();
+        return false;
+    };
+    let _ = socket.abort();
+    core::str::from_utf8(&response[..bytes])
+        .ok()
+        .is_some_and(|text| text.starts_with("OK "))
+}
+
 pub fn wait_for_host_transport() -> Result<(), VmHostError> {
     let deadline = crate::kernel_lowlevel::timer::get_nanoseconds()
         .saturating_add(HERMES_HOST_RESUME_WAIT_NANOS);

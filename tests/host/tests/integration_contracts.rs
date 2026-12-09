@@ -4705,7 +4705,7 @@ fn linux_root_task_and_syscall_frame_have_bounded_owners() {
         .find("pub fn spawn_observed(")
         .expect("ELF spawn entry");
     let spawn = braced_body(&run_elf[spawn_start..]);
-    assert!(spawn.contains("let cpu = LINUX_RUNTIME_CPU;"));
+    assert!(spawn.contains("el0_place_cpu()"));
     assert!(spawn.contains("create_thread_on_cpu(run_elf_launcher_entry, \"run_elf\", Some(cpu))"));
     let launcher = run_elf
         .find("extern \"C\" fn run_elf_launcher_entry()")
@@ -7016,7 +7016,9 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         "A2: EL0 entry must not resolve the pid"
     );
     let cached = braced_body(
-        &uaccess[uaccess.find("fn el0_cached_pid(").expect("el0_cached_pid")..],
+        &uaccess[uaccess
+            .find("fn el0_cached_pid_with_hint(")
+            .expect("el0_cached_pid_with_hint")..],
     );
     let epoch_at = cached.find("PROCESS_EPOCH.load").expect("epoch sample");
     let lookup_at = cached.find("current_pid()").expect("lazy pid lookup");
@@ -7110,6 +7112,12 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(
         wfi.contains("dsb sy"),
         "ARM64 WFI must DSB so CNTP/DAIF updates are globally visible to TCG"
+    );
+    let unmask = wfi.find("unmask_timer_interrupts()").expect("unmask before arm");
+    let arm = wfi.find("arm_periodic_from_now()").expect("arm after unmask");
+    assert!(
+        unmask < arm,
+        "CNTP must be armed after IRQs are unmasked or TCG drops the edge"
     );
 
     let yield_cpu_start = scheduler
