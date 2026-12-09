@@ -5883,7 +5883,7 @@ fn run_hermes_policy_matrix(ctx: &mut ShellContext) {
             ctx.serial.write_str("\n");
         }
     }
-    scheduler::set_el0_place(1);
+    scheduler::set_el0_place(0);
     if let Some(policy) = scheduler::SchedulePolicy::from_str("rr") {
         scheduler::scheduler().set_policy(policy);
     }
@@ -6236,6 +6236,7 @@ fn run_hermes_test_all(ctx: &mut ShellContext, args: &[&str]) {
         );
         return;
     };
+    crate::user_level::services::hermes_shell_logic_shared::remember_campaign_options(&options);
     let seed = options.seed.unwrap_or(1);
     run_hermes_test_all_inner(ctx, seed, options, None);
 }
@@ -6368,7 +6369,7 @@ fn run_hermes_test_all_inner(
         ctx.serial.write_str(" op=");
         ctx.serial.write_str(op_label);
         if !options.vmc && op_label.starts_with("vm -c") {
-            ctx.serial.write_str(" skipped vmc=off\n");
+            ctx.serial.write_str(" op=vm -c skipped vmc=off\n");
             random_completed = random_completed.saturating_add(1);
             continue;
         }
@@ -6474,17 +6475,19 @@ fn run_hermes_test_all_inner(
         let iteration = round.saturating_add(1);
         if options.policy_rotate {
             let names = ["rr", "edf", "credit", "fair"];
-            let name = names[round % 4];
+            let places = ["rr", "cpu0"];
+            let name = names[(seed as usize).wrapping_add(round) % 4];
+            let place = places[(seed as usize).wrapping_add(round / 4) % 2];
             if let Some(policy) = scheduler::SchedulePolicy::from_str(name) {
                 scheduler::scheduler().set_policy(policy);
             }
-            scheduler::set_el0_place(if round % 2 == 0 { 1 } else { 0 });
+            scheduler::set_el0_place(if place == "rr" { 1 } else { 0 });
             ctx.serial.write_str("Hermes test-all iteration ");
             print_usize(&mut ctx.serial, iteration);
             ctx.serial.write_str(" policy=");
             ctx.serial.write_str(name);
             ctx.serial.write_str(" place=");
-            ctx.serial.write_str(if round % 2 == 0 { "rr" } else { "cpu0" });
+            ctx.serial.write_str(place);
             ctx.serial.write_str("\n");
         }
         if iteration % 500 == 0 {
@@ -6925,9 +6928,9 @@ fn maybe_resume_hermes_campaign(ctx: &mut ShellContext) {
                 run_posixtest: false,
                 run_sectest: false,
                 skip_extra: 0,
-                vmc: true,
-                hostjobs_every: 1,
-                policy_rotate: false,
+                vmc: crate::user_level::services::hermes_shell_logic_shared::resume_vmc_on(),
+                hostjobs_every: crate::user_level::services::hermes_shell_logic_shared::resume_hostjobs_every(),
+                policy_rotate: crate::user_level::services::hermes_shell_logic_shared::resume_policy_rotate(),
             };
             if resume_should_continue(&state) {
                 match state.kind {

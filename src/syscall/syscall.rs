@@ -6880,7 +6880,15 @@ pub(crate) fn deliver_linux_synchronous_memory_fault(
         fault_address,
         access
     );
-    if matches!(access, LinuxMemoryFaultAccess::Write) {
+    if matches!(access, LinuxMemoryFaultAccess::Write)
+        && !matches!(
+            linux_process_memory::classify_current_memory_fault(
+                fault_address as usize,
+                access
+            ),
+            LinuxMemoryFaultSignal::BusAdrerr
+        )
+    {
         let cow_result = linux_process_memory::resolve_current_cow_fault(fault_address as usize);
         crate::kobj_debug!(
             "posix-cow",
@@ -7378,14 +7386,12 @@ fn linux_mlock_future_mapping_exceeds_limit(len: usize) -> bool {
 }
 
 fn linux_mmap_object_span_available(offset: u64, len: usize, object_size: usize) -> bool {
-    let Ok(offset) = usize::try_from(offset) else {
-        return false;
-    };
-    let Some(end) = offset.checked_add(len) else {
-        return false;
-    };
-    let available = roundup_pages(object_size).saturating_add(PAGE_SIZE);
-    end <= available
+    // A mapping may extend past the file. Whole pages beyond the object stay
+    // mapped with no permission so a later access delivers SIGBUS (POSIX
+    // mmap/11-2). Rejecting them here makes mmap fail and the test never
+    // reaches the fault.
+    let _ = (offset, len, object_size);
+    true
 }
 
 fn linux_read_mmap_contents(

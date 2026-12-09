@@ -13187,8 +13187,8 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         campaign_case_index_for_mode(1, 86, HermesCampaignMode::Ops),
     )
     .expect("default seed iteration 87");
-    assert_eq!(iteration_87.command, "vm");
-    assert_eq!(iteration_87.args[0], "-s");
+    assert_eq!(iteration_87.command, "smp");
+    assert_eq!(iteration_87.args[0], "fair");
     let mut label = [0u8; 64];
     let len = hermes_shell_logic::format_op_label(
         iteration_87.command,
@@ -13196,7 +13196,7 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         &mut label,
     )
     .expect("op label");
-    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "vm -s");
+    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "smp fair");
 }
 
 #[test]
@@ -13242,6 +13242,11 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         })
     );
     assert_eq!(parse_campaign_options(&["posixtest=later"]), None);
+    assert_eq!(parse_campaign_options(&["smoke", "posixtest=skip"]), None);
+    assert_eq!(
+        parse_campaign_options(&["smoke"]).map(|options| options.run_posixtest),
+        Some(true)
+    );
     assert_eq!(parse_campaign_options(&["sectest=1"]), None);
     assert_eq!(
         parse_campaign_options(&["posixtest=run", "posixtest=skip"]),
@@ -13609,7 +13614,8 @@ fn hermes_campaign_fuzzsc_uses_campaign_seed_and_fifty_iterations() {
         campaign_case_index_for_mode(93938, 143, HermesCampaignMode::Ops),
     )
     .expect("seed 93938 iteration 144");
-    assert_eq!(crash_round.command, "fuzzsc");
+    assert_eq!(crash_round.command, "smp");
+    assert_eq!(crash_round.args[0], "fair");
 
     let mut saw_ops = false;
     for index in 0..HERMES_CAMPAIGN_CASES {

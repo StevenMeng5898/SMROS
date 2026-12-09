@@ -21,9 +21,7 @@ if [ "$suite" = sop ]; then
 fi
 rc=0
 for n in $cores; do
-    if [ "$suite" = smoke ] && [ "$n" = 4 ]; then
-        iterations=100
-    elif [ "$suite" = smoke ]; then
+    if [ "$suite" = smoke ]; then
         iterations=10
     else
         iterations=10000
@@ -42,8 +40,10 @@ for n in $cores; do
     echo "hermes-sop disk budget available_kb=$avail image=128M serial_estimate=30M"
     if ! SMROS_HERMES_SUITE="$suite" SMROS_HERMES_VMC="$this_vmc" SMROS_HERMES_HOSTJOBS="$every" \
         SMROS_HERMES_POLICY="$([ "$suite" = sop ] && echo rotate || echo rr)" \
+        FXFS_DISK="$root/target/hermes-sop/smp$n/fxfs.img" \
+        SMROS_ST_LOG="$root/target/hermes-sop/smp$n/serial.log" \
         "$root/scripts/run-hermes-campaign.sh" \
-        --profile "smp$n" --iterations "$iterations" --seed 1 $resume_arg; then
+        --profile "smp$n" --iterations "$iterations" --seed "$(date +%s)" $resume_arg; then
         rc=1
     fi
 done

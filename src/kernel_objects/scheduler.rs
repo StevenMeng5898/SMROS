@@ -160,10 +160,11 @@ impl BlockThreadResult {
     }
 }
 
-static EL0_PLACE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(1);
+static EL0_PLACE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 static EL0_PLACE_RR: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// 0 keeps new EL0 threads on CPU0. 1 spreads them round-robin. Default is 1.
+/// 0 keeps new EL0 threads on CPU0. 1 spreads them round-robin.
+/// Default is CPU0: signal state and MEMORY_SYSCALL_STATE reject other CPUs.
 pub fn set_el0_place(mode: u8) {
     EL0_PLACE.store(mode, core::sync::atomic::Ordering::Relaxed);
 }

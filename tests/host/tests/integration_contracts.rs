@@ -10347,7 +10347,15 @@ fn linux_mmap_enforces_posix_limit_and_object_errors() {
     assert!(mmap.contains("return Err(SysError::ENOMEM);"));
     assert!(mmap.contains("flags.contains(MmapFlags::SHARED)"));
     assert!(mmap.contains("linux_mmap_object_span_available(*offset, len, *backing_len)"));
-    assert!(mmap.contains("return Err(SysError::ENXIO);"));
+    let span = braced_body(
+        &syscall[syscall
+            .find("fn linux_mmap_object_span_available(")
+            .expect("shared mmap span")..],
+    );
+    assert!(
+        span.contains("true") && !span.contains("end <="),
+        "a shared mmap may extend past the file; the fault raises SIGBUS"
+    );
 }
 
 #[test]

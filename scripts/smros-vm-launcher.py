@@ -1077,9 +1077,11 @@ def qemu_environment() -> dict[str, str]:
         "TERM",
     }
     drop_prefixes = ("LD_", "SNAP", "GTK_", "GDK_", "QT_")
+    guard = str(ROOT / "scripts" / "qemu-guard")
     env: dict[str, str] = {
-        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "PATH": guard + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "SMROS_QEMU_ALLOW": "vm-c-demo",
+        "SMROS_QEMU_REAL": "/usr/bin/qemu-system-aarch64",
     }
     for key in keep:
         value = os.environ.get(key)

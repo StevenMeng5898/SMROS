@@ -529,7 +529,9 @@ fn sigstress_policy(args: &[&str]) -> HermesShellPolicy {
 }
 
 fn smp_policy(args: &[&str]) -> HermesShellPolicy {
-    if parse_smp_args(args).is_some() {
+    if matches!(args, ["ipistorm"] | ["fair"] | ["lockrank"] | ["stat"])
+        || parse_smp_args(args).is_some()
+    {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden
@@ -789,6 +791,28 @@ fn parse_decimal(value: &str) -> Option<u64> {
     Some(number)
 }
 
+static RESUME_VMC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+static RESUME_EVERY: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+static RESUME_ROTATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn remember_campaign_options(options: &HermesCampaignOptions) {
+    RESUME_VMC.store(options.vmc, core::sync::atomic::Ordering::Relaxed);
+    RESUME_EVERY.store(options.hostjobs_every, core::sync::atomic::Ordering::Relaxed);
+    RESUME_ROTATE.store(options.policy_rotate, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn resume_vmc_on() -> bool {
+    RESUME_VMC.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn resume_hostjobs_every() -> usize {
+    RESUME_EVERY.load(core::sync::atomic::Ordering::Relaxed).max(1)
+}
+
+pub fn resume_policy_rotate() -> bool {
+    RESUME_ROTATE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn campaign_iterations_valid(iterations: usize) -> bool {
     iterations > 0
 }
@@ -965,6 +989,11 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
         if !hostjobs_seen {
             hostjobs_every = 1;
         }
+        // Smoke always runs the full 1600-test POSIX suite.
+        if posixtest_seen && !run_posixtest {
+            return None;
+        }
+        run_posixtest = true;
     } else if suite == "sop" {
         if !iterations_seen {
             iterations = 10000;

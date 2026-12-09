@@ -215,6 +215,44 @@ def _load_profile(name):
     return values
 
 
+def _suite_problems(text, iterations):
+    """Smoke stays at 10 rounds. SOP requires rotate coverage and every ping."""
+    problems = []
+    suite = "smoke"
+    match = re.search(r"\bsuite=(smoke|sop)\b", text)
+    if match:
+        suite = match.group(1)
+    if suite == "sop" and iterations != 10000:
+        problems.append("sop-iterations")
+    if suite == "smoke" and iterations not in {1, 8, 10}:
+        problems.append("smoke-iterations")
+    if suite == "smoke":
+        posix = re.search(
+            r"Hermes phase posixtest phase=done selected=1600 pass=1600 "
+            r"fail=0 unresolved=0 timeout=0 launch_errors=0",
+            text,
+        )
+        if posix is None:
+            problems.append("smoke-posix")
+    ping = re.search(r"Hermes host-ping rounds=(\d+) ok=(\d+) fail=(\d+)", text)
+    if ping is None or ping.group(1) != ping.group(2) or ping.group(3) != "0":
+        problems.append("host-ping")
+    if suite == "sop":
+        counts = {}
+        for found in re.finditer(r"policy=(\w+) place=(\w+)", text):
+            counts[(found.group(1), found.group(2))] = counts.get((found.group(1), found.group(2)), 0) + 1
+        policies = ("rr", "edf", "credit", "fair")
+        places = ("rr", "cpu0")
+        short = [
+            pair
+            for pair in ((policy, place) for policy in policies for place in places)
+            if counts.get(pair, 0) < 1000
+        ]
+        if short:
+            problems.append("policy-coverage")
+    return problems
+
+
 def _profile_problems(text, profile, iterations, allow_cpu0_only):
     """Core count, requested random rounds, and heap growth. Empty means pass."""
     problems = []
@@ -236,9 +274,14 @@ def _profile_problems(text, profile, iterations, allow_cpu0_only):
         if match is None or int(match.group(1)) != iterations or int(match.group(2)) != iterations:
             problems.append("random-count")
             break
+        every = 1
+        every_match = re.search(r"\bhostjobs_every=(\d+)", text)
+        if every_match:
+            every = max(1, int(every_match.group(1)))
+        expected_jobs = (iterations + every - 1) // every
         for name in ("host-ut", "host-it"):
             host = re.search(rf"\b{name}=(\d+)/(\d+)", line)
-            if host is None or int(host.group(1)) != iterations or int(host.group(2)) != 0:
+            if host is None or int(host.group(1)) != expected_jobs or int(host.group(2)) != 0:
                 problems.append("host-job-count")
                 break
     if "SMPSTRESS ok" not in text:
@@ -345,7 +388,7 @@ def _nested_qemu_problems(text):
     blocked = "NESTED_QEMU_BLOCKED" in text
     allowed = "PARALLEL_QEMU_ALLOWED" in text or "parallel-qemu kind=vm-c-demo" in text
     vmc_off = "vmc=off" in text
-    vm_ops = len(re.findall(r"\bop=vm -c\b", text))
+    vm_ops = len(re.findall(r"op=vm -c(?:\s|$)", text))
     skipped = len(re.findall(r"op=vm -c skipped vmc=off", text))
     problems = []
     if blocked:
@@ -451,6 +494,8 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     problems.extend(_posix_event_problems(text, diff_paths))
     problems.extend(_post_guest_problems(text, post_guest_text))
     problems.extend(_nested_qemu_problems(text))
+    if profile_check is not None:
+        problems.extend(_suite_problems(text, profile_check["iterations"]))
     if profile_check is not None:
         problems.extend(
             _profile_problems(
@@ -886,8 +931,13 @@ def main():
     out = ROOT / "verification/logs/campaign-summary.txt"
     if profile_name is not None:
         seed = _argv_value("--seed") or "noseed"
-        out = ROOT / "verification" / "logs" / f"campaign-summary-{profile_name}-{seed}.txt"
-    rendered, problems = summarize(text, raw, profile_check=profile_check)
+        suite = "smoke"
+        if "suite=sop" in text:
+            suite = "sop"
+        out = ROOT / "verification" / "logs" / f"summary-{suite}.txt"
+    rendered, problems = summarize(
+        text, raw, profile_check=profile_check, post_guest_text=post_guest_text
+    )
     out.write_text(rendered)
     print(out)
     if problems:
