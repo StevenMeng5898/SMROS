@@ -1184,10 +1184,11 @@ pub(crate) fn sigstress_result(
     lost: u64,
     timeouts: u64,
     created: bool,
+    recv: u64,
 ) -> &'static str {
     if skip {
         "SKIP"
-    } else if !created || lost != 0 || timeouts != 0 {
+    } else if !created || lost != 0 || timeouts != 0 || recv == 0 {
         "FAIL"
     } else {
         "PASS"

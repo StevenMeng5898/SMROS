@@ -259,7 +259,15 @@ failures, unresolved results, timeouts, or launch errors.
 `scripts/hermes-sop.sh --suite sop` runs 2, 4, and then 8 vCPUs with 10000
 random rounds. Host `ut`/`it` run every 50 rounds. The 8-vCPU run refuses to
 start unless `scripts/hermes-hostcheck.sh` says the machine is idle, and it
-sets `vmc=off` so `vm -c` does not start another QEMU. `--resume` keeps the
+sets `vmc=off` so `vm -c` does not start another QEMU. After the last SOP
+profile, `hermes-sop.sh` prints `SOP coverage` for Verus, CBMC, IT, UT, and
+ST: one rate for the layer and one line per module. Verus uses the
+已证明 share in `docs/VERUS_COVERAGE.md`. CBMC uses the futex cover count
+and the signal-wake model. IT and UT are llvm-cov line coverage. ST is the
+system-test serial milestones. `policy=rotate` cycles
+`rr`, `edf`, `credit`, and `fair` only. `place=cpu0` is the default and is
+temporary until EL0 placement is safe on more than one CPU; `place=rr` is
+accepted but rotate does not switch half the rounds onto it. `--resume` keeps the
 campaign FxFS image and asks the launcher to expect a guest reboot. The serial
 log is copied into a gzip slice every 64 MiB. Neither suite was executed as
 part of writing this section.

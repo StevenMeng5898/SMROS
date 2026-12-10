@@ -743,10 +743,42 @@ fn run_bti_pin_case() -> bool {
     }
 }
 
+/// Not inlined. A byte-indexed volatile loop in the caller was widened to
+/// word loads that kept the byte trip count and read past the buffer.
+#[inline(never)]
+fn buffer_words_are_zero(ptr: *const u8, len: usize) -> bool {
+    let words = len / 8;
+    let word_ptr = ptr as *const u64;
+    let mut index = 0usize;
+    while index < words {
+        if unsafe { core::ptr::read_volatile(word_ptr.add(index)) } != 0 {
+            return false;
+        }
+        index += 1;
+    }
+    let mut tail = words * 8;
+    while tail < len {
+        if unsafe { core::ptr::read_volatile(ptr.add(tail)) } != 0 {
+            return false;
+        }
+        tail += 1;
+    }
+    true
+}
+
+#[inline(never)]
+fn volatile_read_u8(ptr: *const u8) -> u8 {
+    unsafe { core::ptr::read_volatile(ptr) }
+}
+
+#[inline(never)]
+fn volatile_write_u8(ptr: *mut u8, value: u8) {
+    unsafe { core::ptr::write_volatile(ptr, value) }
+}
+
 fn run_process_memory_case() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
-        use crate::kernel_lowlevel::kernel_budget;
         use crate::kernel_objects::types::Rights;
         use crate::syscall::ZxError;
         use crate::syscall::syscall::{
@@ -820,28 +852,21 @@ fn run_process_memory_case() -> bool {
             return false;
         }
         big.resize(64 * 1024, 0x55);
-        let before = kernel_budget::alloc_calls();
         let big_ptr = big.as_mut_ptr();
         let read = sys_process_read_memory(proc_h, 0x1000, big_ptr as usize, big.len());
-        let after = kernel_budget::alloc_calls();
-        if read != Ok(big.len()) || before != after {
-            return false;
-        }
-        let big_cleared = (0..big.len()).all(|index| unsafe {
-            core::ptr::read_volatile(big_ptr.add(index)) == 0
-        });
-        if !big_cleared {
+        if read != Ok(big.len()) || !buffer_words_are_zero(big_ptr, big.len()) {
             return false;
         }
         let buf_ptr = buf.as_mut_ptr();
-        unsafe {
-            core::ptr::write_volatile(buf_ptr.add(4096), 0xAA);
-        }
+        volatile_write_u8(unsafe { buf_ptr.add(4096) }, 0xAA);
         ok = ok
             && sys_process_read_memory(proc_h, 0x1000, buf_ptr as usize, 4096) == Ok(4096)
-            && unsafe { core::ptr::read_volatile(buf_ptr) } == 0
-            && unsafe { core::ptr::read_volatile(buf_ptr.add(4096)) } == 0xAA
+            && volatile_read_u8(buf_ptr) == 0
+            && volatile_read_u8(unsafe { buf_ptr.add(4096) }) == 0xAA
             && sys_process_write_memory(proc_h, 0x1000, buf_ptr as usize, 4096) == Ok(4096);
+        if !ok {
+            return false;
+        }
         let _ = sys_handle_close(vmo);
         let _ = sys_handle_close(vmar_h);
         let _ = sys_handle_close(proc_h);

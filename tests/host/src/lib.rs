@@ -11900,11 +11900,12 @@ mod user_logic {
         assert!(sigstress_skip_single_cpu(1, true));
         assert!(sigstress_skip_single_cpu(4, false));
         assert!(!sigstress_skip_single_cpu(4, true));
-        assert_eq!(sigstress_result(true, 0, 0, true), "SKIP");
-        assert_eq!(sigstress_result(false, 0, 0, true), "PASS");
-        assert_eq!(sigstress_result(false, 1, 0, true), "FAIL");
-        assert_eq!(sigstress_result(false, 0, 1, true), "FAIL");
-        assert_eq!(sigstress_result(false, 0, 0, false), "FAIL");
+        assert_eq!(sigstress_result(true, 0, 0, true, 0), "SKIP");
+        assert_eq!(sigstress_result(false, 0, 0, true, 1), "PASS");
+        assert_eq!(sigstress_result(false, 0, 0, true, 0), "FAIL");
+        assert_eq!(sigstress_result(false, 1, 0, true, 1), "FAIL");
+        assert_eq!(sigstress_result(false, 0, 1, true, 1), "FAIL");
+        assert_eq!(sigstress_result(false, 0, 0, false, 1), "FAIL");
     }
 
     #[test]
@@ -12951,6 +12952,8 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     let maximum = format!("iterations={}", usize::MAX);
@@ -12966,6 +12969,8 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     assert_eq!(parse_campaign_options(&["iterations=0"]), None);
@@ -12999,6 +13004,8 @@ fn hermes_campaign_selection_is_reproducible_and_bounded() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     assert_eq!(parse_campaign_options(&["mode=unknown"]), None);
@@ -13104,6 +13111,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         host_ut_fail: 0,
         host_it_pass: 2,
         host_it_fail: 1,
+        hostjobs_every: 1,
+        vmc: false,
+        policy_rotate: true,
+        el0_place: 0,
+        ping_ok: 27,
+        ping_fail: 1,
         host_jobs_pending: true,
         host_session: 1,
         op_running: false,
@@ -13117,6 +13130,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
     let text = core::str::from_utf8(&buf[..written]).expect("utf8 resume");
     assert!(text.contains("kind=test-all"));
     assert!(text.contains("next_round=3"));
+    assert!(text.contains("ping_ok=27"));
+    assert!(text.contains("ping_fail=1"));
+    assert!(text.contains("hostjobs_every=1"));
+    assert!(text.contains("vmc=off"));
+    assert!(text.contains("policy_rotate=1"));
+    assert!(text.contains("el0_place=cpu0"));
     assert!(text.contains("host_jobs_pending=1"));
     assert!(text.contains("host_session=1"));
     assert_eq!(parse_resume_state(text), Some(state));
@@ -13175,6 +13194,12 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
     ));
     assert!(!parsed_legacy.op_running);
     assert_eq!(parsed_legacy.op_timeouts, 0);
+    assert_eq!(parsed_legacy.ping_ok, 0);
+    assert_eq!(parsed_legacy.ping_fail, 0);
+    assert_eq!(parsed_legacy.hostjobs_every, 1);
+    assert!(parsed_legacy.vmc);
+    assert!(!parsed_legacy.policy_rotate);
+    assert_eq!(parsed_legacy.el0_place, 0);
     assert_eq!(parsed_legacy.pending_op_str(), "");
     assert_eq!(
         parsed_legacy.suites,
@@ -13202,10 +13227,11 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
 #[test]
 fn hermes_opening_suites_gate_test_all_and_round_trip() {
     use hermes_shell_logic::{
-        extra_phases_pass, extra_stage_allows_unavailable, extra_stage_is_campaign,
-        extra_stage_name, format_resume_state, fresh_extra_stages, parse_campaign_options,
-        parse_resume_state,
-        posix_phase_pass, sectest_phase_pass, test_all_overall_pass, HermesCampaignMode,
+        expected_host_job_count, extra_phases_pass, extra_stage_allows_unavailable,
+        extra_stage_is_campaign, extra_stage_name, format_resume_state, fresh_extra_stages,
+        parse_campaign_options, parse_resume_state, posix_phase_pass, sectest_phase_pass,
+        test_all_overall_pass, HermesCampaignMode, HERMES_PLACE_CPU0, HERMES_PLACE_RR,
+        HERMES_SUITE_SMOKE, HERMES_SUITE_SOP,
         HermesExtraStage, HermesPosixPhase, HermesResumeKind, HermesResumeState,
         HermesSectestPhase, HermesSuiteDisposition, HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT,
         HERMES_POSIXTEST_ALL_EXPECTED, HERMES_RESUME_TEXT_CAPACITY, HERMES_SECTEST_ALL_CASES,
@@ -13225,6 +13251,8 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     assert_eq!(
@@ -13239,6 +13267,8 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     assert_eq!(parse_campaign_options(&["posixtest=later"]), None);
@@ -13253,6 +13283,35 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         }),
         Some(true)
     );
+    assert_eq!(
+        parse_campaign_options(&["suite=smoke"]).map(|options| (
+            options.suite,
+            options.iterations,
+            options.hostjobs_every,
+            options.skip_extra & (1u32 << HermesExtraStage::Verus.index()) != 0
+        )),
+        Some((HERMES_SUITE_SMOKE, 10, 1, true))
+    );
+    assert_eq!(
+        parse_campaign_options(&["suite=sop"]).map(|options| (
+            options.suite,
+            options.iterations,
+            options.hostjobs_every,
+            options.policy_rotate,
+            options.el0_place
+        )),
+        Some((HERMES_SUITE_SOP, 10000, 50, true, HERMES_PLACE_CPU0))
+    );
+    assert_eq!(
+        parse_campaign_options(&["place=rr"]).map(|options| options.el0_place),
+        Some(HERMES_PLACE_RR)
+    );
+    assert_eq!(parse_campaign_options(&["place=spread"]), None);
+    assert_eq!(parse_campaign_options(&["place=cpu0", "place=rr"]), None);
+    assert_eq!(parse_campaign_options(&["suite=smoke", "suite=sop"]), None);
+    assert_eq!(expected_host_job_count(10000, 50), 200);
+    assert_eq!(expected_host_job_count(51, 50), 2);
+    assert_eq!(expected_host_job_count(10, 50), 1);
     assert_eq!(parse_campaign_options(&["sectest=1"]), None);
     assert_eq!(
         parse_campaign_options(&["posixtest=run", "posixtest=skip"]),
@@ -13300,6 +13359,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         100,
         100,
         [100, 100],
+        1,
         &suites_ok,
         true
     ));
@@ -13309,6 +13369,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         100,
         100,
         [100, 100],
+        1,
         &suites_ok,
         false
     ));
@@ -13321,6 +13382,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         8,
         8,
         [8, 8],
+        1,
         &HermesSuitePhases::legacy(),
         true
     ));
@@ -13396,6 +13458,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         100,
         100,
         [100, 100],
+        1,
         &HermesSuitePhases {
             posix: unresolved,
             sectest: sectest_ok,
@@ -13421,6 +13484,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         100,
         100,
         [100, 100],
+        1,
         &HermesSuitePhases {
             posix: posix_ok,
             sectest: xpass,
@@ -13429,12 +13493,33 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         },
         true
     ));
+    assert!(test_all_overall_pass(
+        true,
+        0,
+        10000,
+        10000,
+        [200, 200],
+        50,
+        &suites_ok,
+        true
+    ));
+    assert!(!test_all_overall_pass(
+        true,
+        0,
+        10000,
+        10000,
+        [10000, 10000],
+        50,
+        &suites_ok,
+        true
+    ));
     assert!(!test_all_overall_pass(
         true,
         1,
         100,
         100,
         [100, 100],
+        1,
         &suites_ok,
         true
     ));
@@ -13444,6 +13529,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         99,
         100,
         [100, 100],
+        1,
         &suites_ok,
         true
     ));
@@ -13465,6 +13551,12 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         host_ut_fail: usize::MAX,
         host_it_pass: usize::MAX,
         host_it_fail: usize::MAX,
+        hostjobs_every: usize::MAX,
+        vmc: true,
+        policy_rotate: true,
+        el0_place: 1,
+        ping_ok: 0,
+        ping_fail: 0,
         host_jobs_pending: true,
         host_session: 1,
         op_running: true,
@@ -13681,6 +13773,8 @@ fn hermes_campaign_covers_product_api_levels() {
             vmc: true,
             hostjobs_every: 1,
             policy_rotate: false,
+            el0_place: 0,
+            suite: 0,
         })
     );
     assert_eq!(
@@ -13795,6 +13889,12 @@ fn hermes_campaign_covers_product_api_levels() {
         host_ut_fail: 0,
         host_it_pass: 0,
         host_it_fail: 0,
+        hostjobs_every: 50,
+        vmc: true,
+        policy_rotate: false,
+        el0_place: 0,
+        ping_ok: 4,
+        ping_fail: 0,
         host_jobs_pending: false,
         host_session: 1,
         op_running: false,

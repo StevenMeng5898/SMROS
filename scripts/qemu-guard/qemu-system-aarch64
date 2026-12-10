@@ -1,14 +1,25 @@
 #!/bin/sh
 # In front of the real QEMU while a Hermes campaign guest is running.
-# vm -c sets SMROS_QEMU_ALLOW=vm-c-demo. Anything else is a nested guest.
+# Only vm -c sets SMROS_QEMU_ALLOW=vm-c-demo. The lock path must be absolute.
 set -eu
-lock="${SMROS_HERMES_LOCK:-target/hermes-sop/active-qemu.lock}"
+lock="${SMROS_HERMES_LOCK:-}"
 real="${SMROS_QEMU_REAL:-/usr/bin/qemu-system-aarch64}"
+if [ -z "$lock" ]; then
+    exec "$real" "$@"
+fi
+case "$lock" in
+    /*) ;;
+    *)
+        echo "NESTED_QEMU_BLOCKED reason=relative-lock path=$lock" >&2
+        exit 97
+        ;;
+esac
 if [ ! -f "$lock" ]; then
     exec "$real" "$@"
 fi
 if [ "${SMROS_QEMU_ALLOW:-}" = "vm-c-demo" ]; then
     echo "PARALLEL_QEMU_ALLOWED kind=vm-c-demo" >&2
+    unset SMROS_QEMU_ALLOW
     exec "$real" "$@"
 fi
 echo "NESTED_QEMU_BLOCKED caller=$*" >&2

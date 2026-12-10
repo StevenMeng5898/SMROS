@@ -38,8 +38,10 @@ for n in $cores; do
     fi
     avail="$(df -Pk "$root/target" | awk 'NR==2 {print $4}')"
     echo "hermes-sop disk budget available_kb=$avail image=128M serial_estimate=30M"
-    if ! SMROS_HERMES_SUITE="$suite" SMROS_HERMES_VMC="$this_vmc" SMROS_HERMES_HOSTJOBS="$every" \
+    if ! SMROS_HERMES_SUITE="$suite" SMROS_HERMES_ALLOW_CPU0_ONLY=1 \
+        SMROS_HERMES_VMC="$this_vmc" SMROS_HERMES_HOSTJOBS="$every" \
         SMROS_HERMES_POLICY="$([ "$suite" = sop ] && echo rotate || echo rr)" \
+        SMROS_HERMES_PLACE=cpu0 \
         FXFS_DISK="$root/target/hermes-sop/smp$n/fxfs.img" \
         SMROS_ST_LOG="$root/target/hermes-sop/smp$n/serial.log" \
         "$root/scripts/run-hermes-campaign.sh" \
@@ -47,4 +49,12 @@ for n in $cores; do
         rc=1
     fi
 done
+if [ "$suite" = sop ]; then
+    echo "hermes-sop coverage"
+    mkdir -p "$root/target/coverage/st"
+    make -C "$root" st SMROS_HERMES_ISOLATED=1 \
+        FXFS_DISK="$root/target/coverage/st/fxfs.img" \
+        SMROS_ST_LOG="$root/target/coverage/st/serial.log" || rc=1
+    python3 "$root/scripts/hermes-sop-coverage.py" || rc=1
+fi
 exit "$rc"

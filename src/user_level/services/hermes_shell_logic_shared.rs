@@ -143,8 +143,24 @@ pub struct HermesCampaignOptions {
     pub vmc: bool,
     /// Run host ut/it when the round is a multiple of this value. Smoke is 1.
     pub hostjobs_every: usize,
-    /// SOP random rounds change the scheduler policy and EL0 placement.
+    /// SOP random rounds change the scheduler policy. Placement stays put.
     pub policy_rotate: bool,
+    /// 0 = cpu0, 1 = rr. cpu0 is temporary until EL0 placement is SMP-safe.
+    pub el0_place: u8,
+    /// 1 = smoke, 2 = sop, 0 = not named.
+    pub suite: u8,
+}
+
+pub const HERMES_PLACE_CPU0: u8 = 0;
+pub const HERMES_PLACE_RR: u8 = 1;
+
+pub const HERMES_SUITE_NONE: u8 = 0;
+pub const HERMES_SUITE_SMOKE: u8 = 1;
+pub const HERMES_SUITE_SOP: u8 = 2;
+
+pub fn expected_host_job_count(iterations: usize, every: usize) -> usize {
+    let every = every.max(1);
+    iterations.saturating_add(every - 1) / every
 }
 
 /// Guest and host suites orchestrated once per `hermes test-all`, outside the
@@ -792,28 +808,6 @@ fn parse_decimal(value: &str) -> Option<u64> {
     Some(number)
 }
 
-static RESUME_VMC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
-static RESUME_EVERY: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
-static RESUME_ROTATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
-pub fn remember_campaign_options(options: &HermesCampaignOptions) {
-    RESUME_VMC.store(options.vmc, core::sync::atomic::Ordering::Relaxed);
-    RESUME_EVERY.store(options.hostjobs_every, core::sync::atomic::Ordering::Relaxed);
-    RESUME_ROTATE.store(options.policy_rotate, core::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn resume_vmc_on() -> bool {
-    RESUME_VMC.load(core::sync::atomic::Ordering::Relaxed)
-}
-
-pub fn resume_hostjobs_every() -> usize {
-    RESUME_EVERY.load(core::sync::atomic::Ordering::Relaxed).max(1)
-}
-
-pub fn resume_policy_rotate() -> bool {
-    RESUME_ROTATE.load(core::sync::atomic::Ordering::Relaxed)
-}
-
 pub fn campaign_iterations_valid(iterations: usize) -> bool {
     iterations > 0
 }
@@ -874,14 +868,20 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
     let mut hostjobs_seen = false;
     let mut policy_rotate = false;
     let mut policy_seen = false;
-    let mut suite = "";
+    let mut el0_place = HERMES_PLACE_CPU0;
+    let mut place_seen = false;
+    let mut suite_kind = HERMES_SUITE_NONE;
 
     for arg in args {
         if *arg == "smoke" || *arg == "sop" {
-            if !suite.is_empty() {
+            if suite_kind != HERMES_SUITE_NONE {
                 return None;
             }
-            suite = arg;
+            suite_kind = if *arg == "sop" {
+                HERMES_SUITE_SOP
+            } else {
+                HERMES_SUITE_SMOKE
+            };
             continue;
         }
         let (key, value) = arg.split_once('=')?;
@@ -923,11 +923,12 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
             continue;
         }
         if key == "suite" {
-            if !suite.is_empty() {
+            if suite_kind != HERMES_SUITE_NONE {
                 return None;
             }
-            suite = match value {
-                "smoke" | "sop" => value,
+            suite_kind = match value {
+                "smoke" => HERMES_SUITE_SMOKE,
+                "sop" => HERMES_SUITE_SOP,
                 _ => return None,
             };
             continue;
@@ -942,6 +943,18 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
                 _ => return None,
             };
             policy_seen = true;
+            continue;
+        }
+        if key == "place" {
+            if place_seen {
+                return None;
+            }
+            el0_place = match value {
+                "cpu0" => HERMES_PLACE_CPU0,
+                "rr" => HERMES_PLACE_RR,
+                _ => return None,
+            };
+            place_seen = true;
             continue;
         }
         if key == "vmc" {
@@ -983,7 +996,7 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
         }
     }
 
-    if suite == "smoke" {
+    if suite_kind == HERMES_SUITE_SMOKE {
         if !iterations_seen {
             iterations = 10;
         }
@@ -996,7 +1009,7 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
         }
         run_posixtest = true;
         skip_extra |= 1u32 << HermesExtraStage::Verus.index();
-    } else if suite == "sop" {
+    } else if suite_kind == HERMES_SUITE_SOP {
         if !iterations_seen {
             iterations = 10000;
         }
@@ -1018,6 +1031,8 @@ pub fn parse_campaign_options(args: &[&str]) -> Option<HermesCampaignOptions> {
             vmc,
             hostjobs_every,
             policy_rotate,
+            el0_place,
+            suite: suite_kind,
         })
     } else {
         None
@@ -1316,13 +1331,15 @@ pub fn test_all_overall_pass(
     completed: usize,
     iterations: usize,
     host_passes: [usize; 2],
+    hostjobs_every: usize,
     suites: &HermesSuitePhases,
     shm_mode_ok: bool,
 ) -> bool {
+    let expected_jobs = expected_host_job_count(iterations, hostjobs_every);
     native_ok
         && op_timeouts == 0
         && completed == iterations
-        && host_passes.iter().all(|passes| *passes == iterations)
+        && host_passes.iter().all(|passes| *passes == expected_jobs)
         && posix_phase_pass(&suites.posix)
         && sectest_phase_pass(&suites.sectest)
         && extra_phases_pass(&suites.extra)
@@ -1345,6 +1362,17 @@ pub struct HermesResumeState {
     pub host_ut_fail: usize,
     pub host_it_pass: usize,
     pub host_it_fail: usize,
+    /// Host ut/it cadence. Kept in the checkpoint because a reboot clears RAM.
+    /// `0` is treated as every round.
+    pub hostjobs_every: usize,
+    /// `vm -c` permission. A reboot must not turn a `vmc=off` SOP back on.
+    pub vmc: bool,
+    /// Scheduler names rotate. Placement stays at `el0_place`.
+    pub policy_rotate: bool,
+    /// 0 = cpu0, 1 = rr. Default cpu0 until placement is SMP-safe.
+    pub el0_place: u8,
+    pub ping_ok: usize,
+    pub ping_fail: usize,
     pub host_jobs_pending: bool,
     /// Host launcher session captured when this checkpoint was written.
     /// A Hermes reboot keeps the same session. `make run` bumps it, so a
@@ -1489,6 +1517,30 @@ pub fn format_resume_state(state: &HermesResumeState, out: &mut [u8]) -> Option<
     push_u64(out, &mut written, state.host_it_pass as u64)?;
     push_bytes(out, &mut written, b"\nhost_it_fail=")?;
     push_u64(out, &mut written, state.host_it_fail as u64)?;
+    push_bytes(out, &mut written, b"\nhostjobs_every=")?;
+    push_u64(out, &mut written, state.hostjobs_every as u64)?;
+    push_bytes(out, &mut written, b"\nvmc=")?;
+    push_bytes(out, &mut written, if state.vmc { b"on" } else { b"off" })?;
+    push_bytes(out, &mut written, b"\npolicy_rotate=")?;
+    push_bytes(
+        out,
+        &mut written,
+        if state.policy_rotate { b"1" } else { b"0" },
+    )?;
+    push_bytes(out, &mut written, b"\nel0_place=")?;
+    push_bytes(
+        out,
+        &mut written,
+        if state.el0_place == HERMES_PLACE_RR {
+            b"rr"
+        } else {
+            b"cpu0"
+        },
+    )?;
+    push_bytes(out, &mut written, b"\nping_ok=")?;
+    push_u64(out, &mut written, state.ping_ok as u64)?;
+    push_bytes(out, &mut written, b"\nping_fail=")?;
+    push_u64(out, &mut written, state.ping_fail as u64)?;
     push_bytes(out, &mut written, b"\nhost_jobs_pending=")?;
     push_bytes(
         out,
@@ -1606,6 +1658,12 @@ pub fn parse_resume_state(text: &str) -> Option<HermesResumeState> {
     let mut host_ut_fail = 0usize;
     let mut host_it_pass = 0usize;
     let mut host_it_fail = 0usize;
+    let mut hostjobs_every = 1usize;
+    let mut vmc = true;
+    let mut policy_rotate = false;
+    let mut el0_place = HERMES_PLACE_CPU0;
+    let mut ping_ok = 0usize;
+    let mut ping_fail = 0usize;
     let mut host_jobs_pending = false;
     let mut host_session = 0u64;
     let mut op_running = false;
@@ -1658,6 +1716,32 @@ pub fn parse_resume_state(text: &str) -> Option<HermesResumeState> {
             "host_ut_fail" => host_ut_fail = parse_decimal(value)? as usize,
             "host_it_pass" => host_it_pass = parse_decimal(value)? as usize,
             "host_it_fail" => host_it_fail = parse_decimal(value)? as usize,
+            "hostjobs_every" => {
+                hostjobs_every = (parse_decimal(value)? as usize).max(1);
+            }
+            "vmc" => {
+                vmc = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return None,
+                };
+            }
+            "policy_rotate" => {
+                policy_rotate = match value {
+                    "1" => true,
+                    "0" => false,
+                    _ => return None,
+                };
+            }
+            "el0_place" => {
+                el0_place = match value {
+                    "cpu0" => HERMES_PLACE_CPU0,
+                    "rr" => HERMES_PLACE_RR,
+                    _ => return None,
+                };
+            }
+            "ping_ok" => ping_ok = parse_decimal(value)? as usize,
+            "ping_fail" => ping_fail = parse_decimal(value)? as usize,
             "host_jobs_pending" => {
                 host_jobs_pending = match value {
                     "1" => true,
@@ -1741,6 +1825,12 @@ pub fn parse_resume_state(text: &str) -> Option<HermesResumeState> {
         host_ut_fail,
         host_it_pass,
         host_it_fail,
+        hostjobs_every,
+        vmc,
+        policy_rotate,
+        el0_place,
+        ping_ok,
+        ping_fail,
         host_jobs_pending,
         host_session,
         op_running,

@@ -218,10 +218,11 @@ def _load_profile(name):
 def _suite_problems(text, iterations):
     """Smoke stays at 10 rounds. SOP requires rotate coverage and every ping."""
     problems = []
-    suite = "smoke"
     match = re.search(r"\bsuite=(smoke|sop)\b", text)
-    if match:
-        suite = match.group(1)
+    if match is None:
+        problems.append("missing-suite")
+        return problems
+    suite = match.group(1)
     if suite == "sop" and iterations != 10000:
         problems.append("sop-iterations")
     if suite == "smoke" and iterations not in {1, 8, 10}:
@@ -239,15 +240,17 @@ def _suite_problems(text, iterations):
         problems.append("host-ping")
     if suite == "sop":
         counts = {}
-        for found in re.finditer(r"policy=(\w+) place=(\w+)", text):
-            counts[(found.group(1), found.group(2))] = counts.get((found.group(1), found.group(2)), 0) + 1
+        for found in re.finditer(
+            r"Hermes test-all iteration \d+/\d+ policy=(\w+) place=(\w+)", text
+        ):
+            pair = (found.group(1), found.group(2))
+            counts[pair] = counts.get(pair, 0) + 1
         policies = ("rr", "edf", "credit", "fair")
-        places = ("rr", "cpu0")
-        short = [
-            pair
-            for pair in ((policy, place) for policy in policies for place in places)
-            if counts.get(pair, 0) < 1000
-        ]
+        # Placement stays cpu0 until EL0 scheduling is SMP-safe. place=rr
+        # on a rotate round is a failure, not a coverage requirement.
+        if any(place != "cpu0" for _policy, place in counts):
+            problems.append("policy-coverage")
+        short = [policy for policy in policies if counts.get((policy, "cpu0"), 0) < 1000]
         if short:
             problems.append("policy-coverage")
     return problems
@@ -286,7 +289,11 @@ def _profile_problems(text, profile, iterations, allow_cpu0_only):
                 break
     if "SMPSTRESS ok" not in text:
         problems.append("missing-smpstress")
-    if not allow_cpu0_only:
+    if allow_cpu0_only:
+        # Default EL0 placement is cpu0, so the place guest prints 0x1.
+        if not re.search(r"cpus_mask=0x1\b", text):
+            problems.append("cpus-mask")
+    else:
         mask = profile["EXPECT_CPUS_MASK"]
         if not re.search(rf"cpus_mask={re.escape(mask)}\b", text):
             problems.append("cpus-mask")
@@ -319,6 +326,12 @@ def _smp_problems(text):
             lost = re.search(r"lost=(\d+)", line)
             if lost and int(lost.group(1)) != 0:
                 problems.append("sigstress-fail")
+            # case=all is a rollup and prints zeros. A real case that only
+            # posts a pending token, with no wakeup, is not a pass.
+            if "case=all" not in line and "result=PASS" in line:
+                recv = re.search(r"recv=(\d+)", line)
+                if recv is None or int(recv.group(1)) == 0:
+                    problems.append("sigstress-fail")
         if line.startswith("smp cores="):
             saw_smp = True
             if "result=FAIL" in line:
@@ -390,12 +403,18 @@ def _nested_qemu_problems(text):
     blocked = "NESTED_QEMU_BLOCKED" in text
     allowed = "PARALLEL_QEMU_ALLOWED" in text or "parallel-qemu kind=vm-c-demo" in text
     vmc_off = "vmc=off" in text
-    vm_ops = len(re.findall(r"op=vm -c(?:\s|$)", text))
-    skipped = len(re.findall(r"op=vm -c skipped vmc=off", text))
+    # A line carrying the skip token is one skip, even if it also contains
+    # `op=vm -c`. Do not count that line again as a launch.
+    vm_ops = 0
+    for line in text.splitlines():
+        if "op=vm -c skipped vmc=off" in line:
+            continue
+        if re.search(r"op=vm -c(?:\s|$)", line):
+            vm_ops += 1
     problems = []
     if blocked:
         problems.append("nested-qemu-blocked")
-    if vmc_off and (allowed or vm_ops > skipped):
+    if vmc_off and (allowed or vm_ops > 0):
         problems.append("nested-qemu-seen")
     if allowed and vm_ops == 0:
         problems.append("nested-qemu-seen")
@@ -417,7 +436,18 @@ def _post_guest_problems(text, post_guest_text):
         marked = name in deferred
         passed = f"Post-guest stage {name} PASS" in post_guest_text
         failed = f"Post-guest stage {name} FAIL" in post_guest_text
-        if marked and not passed:
+        not_run = f"Post-guest stage {name} not-run" in post_guest_text
+        result_lines = [
+            line for line in text.splitlines() if line.startswith("Hermes test-all result:")
+        ]
+        campaign_failed = (
+            "overall=FAIL" in text
+            or any(line.endswith("FAIL") for line in result_lines)
+            or not result_lines
+        )
+        if marked and not_run and not campaign_failed:
+            problems.append(f"post-guest-{name}")
+        if marked and not passed and not not_run:
             problems.append(f"post-guest-{name}")
         if failed:
             problems.append(f"post-guest-{name}-fail")
@@ -885,12 +915,116 @@ def main():
         if "random-count" not in wrong:
             print("profile check missed random=9/10", file=sys.stderr)
             return 1
+        cpu0 = sample.replace("cpus_mask=0xf", "cpus_mask=0x1")
+        if _profile_problems(cpu0, profile, 10, True):
+            print("cpu0 placement mask 0x1 was rejected", file=sys.stderr)
+            return 1
+        if "cpus-mask" not in _profile_problems(sample, profile, 10, True):
+            print("allow-cpu0-only accepted a full mask", file=sys.stderr)
+            return 1
+        sparse = (
+            "Online CPUs: 4/8\n"
+            "CPU0: Online\nCPU1: Online\nCPU2: Online\nCPU3: Online\n"
+            "smp cores=4 result=PASS\n"
+            "SMPSTRESS ok cpus_mask=0xf\n"
+            "Hermes test-all suite=sop iterations=100 hostjobs_every=50\n"
+            "Hermes test-all summary random=100/100 host-ut=2/0 host-it=2/0 overall=PASS\n"
+        )
+        if _profile_problems(sparse, profile, 100, False):
+            print("ceil(iterations/hostjobs_every) host jobs were rejected", file=sys.stderr)
+            return 1
+        if "host-job-count" not in _profile_problems(
+            sparse.replace("host-ut=2/0", "host-ut=100/0"), profile, 100, False
+        ):
+            print("host jobs equal to iterations were accepted when every=50", file=sys.stderr)
+            return 1
+        if "missing-suite" not in _suite_problems("Hermes test-all summary overall=PASS\n", 10):
+            print("a log without suite= was accepted", file=sys.stderr)
+            return 1
+        smoke_banner = (
+            "Hermes test-all suite=smoke iterations=10 hostjobs_every=1 vmc=on policy=rr\n"
+            "Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 "
+            "unresolved=0 timeout=0 launch_errors=0\n"
+            "Hermes host-ping rounds=10 ok=10 fail=0\n"
+        )
+        if _suite_problems(smoke_banner, 10):
+            print("suite=smoke banner was rejected", file=sys.stderr)
+            return 1
+        if _verus_stage_problems(
+            smoke_banner + "Hermes test-all summary overall=PASS\n",
+            ["Hermes test-all summary overall=PASS"],
+        ):
+            print("suite=smoke was not exempt from Verus", file=sys.stderr)
+            return 1
+        if "missing-verus-phase" not in _verus_stage_problems(
+            "Hermes test-all suite=sop iterations=10000\nHermes test-all summary overall=PASS\n",
+            ["Hermes test-all summary overall=PASS"],
+        ):
+            print("suite=sop skipped Verus", file=sys.stderr)
+            return 1
+        skip_only = "Hermes test-all vmc=off\nop=vm -c skipped vmc=off\n"
+        if _nested_qemu_problems(skip_only):
+            print("one vm -c skip line was counted as a nested QEMU", file=sys.stderr)
+            return 1
+        real_and_skip = skip_only + "op=vm -c /shared/vm-demo.xml\n"
+        if "nested-qemu-seen" not in _nested_qemu_problems(real_and_skip):
+            print("a real vm -c under vmc=off was ignored", file=sys.stderr)
+            return 1
+        doubled = "vmc=off\nop=vm -c /shared/vm-demo.xml op=vm -c skipped vmc=off\n"
+        if _nested_qemu_problems(doubled):
+            print("one line with op=vm -c and the skip token was counted twice", file=sys.stderr)
+            return 1
         deferred = "Hermes test-all phase skt deferred-to-host\n"
         if _post_guest_problems(deferred, "Post-guest stage skt FAIL\n") == []:
             print("post-guest FAIL was accepted", file=sys.stderr)
             return 1
         if _post_guest_problems(deferred, "Post-guest stage skt PASS\n") != []:
             print("post-guest PASS was rejected", file=sys.stderr)
+            return 1
+        failed_deferred = (
+            "Hermes test-all phase el0 deferred-to-host\n"
+            "Hermes test-all phase skt deferred-to-host\n"
+            "Hermes test-all phase st deferred-to-host\n"
+            "Hermes test-all summary overall=FAIL\n"
+            "Hermes test-all result: FAIL\n"
+        )
+        not_run = "".join(
+            f"Post-guest stage {name} not-run\n" for name in ("el0", "skt", "st")
+        )
+        if _post_guest_problems(failed_deferred, not_run):
+            print("post-guest not-run after FAIL was rejected", file=sys.stderr)
+            return 1
+        if not _post_guest_problems(failed_deferred.replace("FAIL", "PASS"), not_run):
+            print("post-guest not-run after PASS was accepted", file=sys.stderr)
+            return 1
+        hung = (
+            "suite=sop\n"
+            "sigstress case=wake_xcpu cpus=4 iters=32 sent=32 recv=0 pending=32 "
+            "lost=0 timeouts=0 result=PASS\n"
+        )
+        if "sigstress-fail" not in _smp_problems(hung):
+            print("sigstress PASS with recv=0 was accepted", file=sys.stderr)
+            return 1
+        woke = hung.replace("recv=0 pending=32", "recv=32 pending=0")
+        if "sigstress-fail" in _smp_problems(woke):
+            print("sigstress PASS with recv>0 was rejected", file=sys.stderr)
+            return 1
+        rotated = "suite=sop\nHermes test-all iteration 1/10000 policy=rr place=rr\n"
+        if "policy-coverage" not in _suite_problems(rotated, 10000):
+            print("rotate place=rr was accepted", file=sys.stderr)
+            return 1
+        names = ("rr", "edf", "credit", "fair")
+        covered = "\n".join(
+            f"Hermes test-all iteration {index + 1}/10000 policy={names[index % 4]} place=cpu0"
+            for index in range(4000)
+        )
+        covered = (
+            "suite=sop\n"
+            "Hermes host-ping rounds=10000 ok=10000 fail=0\n" + covered + "\n"
+        )
+        covered_problems = _suite_problems(covered, 10000)
+        if "policy-coverage" in covered_problems:
+            print(f"cpu0-only rotate was rejected: {covered_problems}", file=sys.stderr)
             return 1
         return 0
     profile_name = _argv_value("--profile")

@@ -5523,7 +5523,7 @@ fn print_hermes_usage(ctx: &mut ShellContext) {
         "       hermes random [seed=<n>] [iterations=<positive-n>] [mode=ops|syscall]\n",
     );
     ctx.serial.write_str(
-        "       hermes test-all smoke|sop [seed=<n>] [iterations=<positive-n>] [hostjobs_every=<n>] [vmc=on|off] [policy=rr|rotate]\n",
+        "       hermes test-all suite=smoke|sop [seed=<n>] [iterations=<positive-n>] [hostjobs_every=<n>] [vmc=on|off] [policy=rr|rotate] [place=rr|cpu0]\n",
     );
     ctx.serial.write_str("       hermes ask <prompt>\n");
     ctx.serial
@@ -6236,7 +6236,26 @@ fn run_hermes_test_all(ctx: &mut ShellContext, args: &[&str]) {
         );
         return;
     };
-    crate::user_level::services::hermes_shell_logic_shared::remember_campaign_options(&options);
+    let suite_name = match options.suite {
+        crate::user_level::services::hermes_shell_logic_shared::HERMES_SUITE_SMOKE => "smoke",
+        crate::user_level::services::hermes_shell_logic_shared::HERMES_SUITE_SOP => "sop",
+        _ => "none",
+    };
+    ctx.serial.write_str("Hermes test-all suite=");
+    ctx.serial.write_str(suite_name);
+    ctx.serial.write_str(" iterations=");
+    print_usize(&mut ctx.serial, options.iterations);
+    ctx.serial.write_str(" hostjobs_every=");
+    print_usize(&mut ctx.serial, options.hostjobs_every);
+    ctx.serial.write_str(" vmc=");
+    ctx.serial.write_str(if options.vmc { "on" } else { "off" });
+    ctx.serial.write_str(" policy=");
+    ctx.serial
+        .write_str(if options.policy_rotate { "rotate" } else { "rr" });
+    ctx.serial.write_str(" place=");
+    ctx.serial
+        .write_str(if options.el0_place == 1 { "rr" } else { "cpu0" });
+    ctx.serial.write_str("\n");
     let seed = options.seed.unwrap_or(1);
     run_hermes_test_all_inner(ctx, seed, options, None);
 }
@@ -6298,6 +6317,12 @@ fn run_hermes_test_all_inner(
                 host_ut_fail: 0,
                 host_it_pass: 0,
                 host_it_fail: 0,
+                hostjobs_every: options.hostjobs_every,
+                vmc: options.vmc,
+                policy_rotate: options.policy_rotate,
+                el0_place: options.el0_place,
+                ping_ok: 0,
+                ping_fail: 0,
                 host_jobs_pending: false,
                 host_session: current_hermes_host_session(),
                 op_running: false,
@@ -6338,8 +6363,9 @@ fn run_hermes_test_all_inner(
     ];
     let start_round = resume.map(|state| state.next_round).unwrap_or(0);
     let mut op_timeouts = resume.map(|state| state.op_timeouts).unwrap_or(0);
-    let mut ping_ok = 0usize;
-    let mut ping_fail = 0usize;
+    let mut ping_ok = resume.map(|state| state.ping_ok).unwrap_or(0);
+    let mut ping_fail = resume.map(|state| state.ping_fail).unwrap_or(0);
+    scheduler::set_el0_place(options.el0_place);
 
     for round in start_round..options.iterations {
         let iteration = round.saturating_add(1);
@@ -6366,13 +6392,50 @@ fn run_hermes_test_all_inner(
         print_usize(&mut ctx.serial, iteration);
         ctx.serial.write_str("/");
         print_usize(&mut ctx.serial, options.iterations);
-        ctx.serial.write_str(" op=");
-        ctx.serial.write_str(op_label);
         if !options.vmc && op_label.starts_with("vm -c") {
             ctx.serial.write_str(" op=vm -c skipped vmc=off\n");
             random_completed = random_completed.saturating_add(1);
+            if crate::user_level::vm_host::ping_launcher() {
+                ping_ok = ping_ok.saturating_add(1);
+            } else {
+                ping_fail = ping_fail.saturating_add(1);
+            }
+            if iteration % options.hostjobs_every == 0 || iteration == options.iterations {
+                run_hermes_host_jobs(ctx, iteration, &mut host_passes, &mut host_failures);
+            }
+            persist_hermes_resume_state(&HermesResumeState {
+                kind: HermesResumeKind::TestAll,
+                seed,
+                iterations: options.iterations,
+                mode: options.mode,
+                next_round: round.saturating_add(1),
+                native_ok,
+                completed: random_completed,
+                denied: random_denied,
+                invalid: random_invalid,
+                unknown: random_unknown,
+                host_ut_pass: host_passes[0],
+                host_ut_fail: host_failures[0],
+                host_it_pass: host_passes[1],
+                host_it_fail: host_failures[1],
+                hostjobs_every: options.hostjobs_every,
+                vmc: options.vmc,
+                policy_rotate: options.policy_rotate,
+                el0_place: options.el0_place,
+                ping_ok,
+                ping_fail,
+                host_jobs_pending: false,
+                host_session: current_hermes_host_session(),
+                op_running: false,
+                op_timeouts,
+                pending_op_len: 0,
+                pending_op: [0; 64],
+                suites: phases,
+            });
             continue;
         }
+        ctx.serial.write_str(" op=");
+        ctx.serial.write_str(op_label);
         let heap = crate::kernel_heap_stats();
         ctx.serial.write_str(" heap_used=");
         print_usize(&mut ctx.serial, heap.used_bytes);
@@ -6404,6 +6467,12 @@ fn run_hermes_test_all_inner(
             host_ut_fail: host_failures[0],
             host_it_pass: host_passes[1],
             host_it_fail: host_failures[1],
+            hostjobs_every: options.hostjobs_every,
+            vmc: options.vmc,
+            policy_rotate: options.policy_rotate,
+            el0_place: options.el0_place,
+            ping_ok,
+            ping_fail,
             host_jobs_pending: true,
             host_session: current_hermes_host_session(),
             op_running: !campaign_case_is_reboot(case.command),
@@ -6458,6 +6527,12 @@ fn run_hermes_test_all_inner(
             host_ut_fail: host_failures[0],
             host_it_pass: host_passes[1],
             host_it_fail: host_failures[1],
+            hostjobs_every: options.hostjobs_every,
+            vmc: options.vmc,
+            policy_rotate: options.policy_rotate,
+            el0_place: options.el0_place,
+            ping_ok,
+            ping_fail,
             host_jobs_pending: true,
             host_session: current_hermes_host_session(),
             op_running: false,
@@ -6475,13 +6550,12 @@ fn run_hermes_test_all_inner(
         let iteration = round.saturating_add(1);
         if options.policy_rotate {
             let names = ["rr", "edf", "credit", "fair"];
-            let places = ["rr", "cpu0"];
             let name = names[(seed as usize).wrapping_add(round) % 4];
-            let place = places[(seed as usize).wrapping_add(round / 4) % 2];
+            let place = if options.el0_place == 1 { "rr" } else { "cpu0" };
             if let Some(policy) = scheduler::SchedulePolicy::from_str(name) {
                 scheduler::scheduler().set_policy(policy);
             }
-            scheduler::set_el0_place(if place == "rr" { 1 } else { 0 });
+            scheduler::set_el0_place(options.el0_place);
             ctx.serial.write_str("Hermes test-all iteration ");
             print_usize(&mut ctx.serial, iteration);
             ctx.serial.write_str(" policy=");
@@ -6526,6 +6600,12 @@ fn run_hermes_test_all_inner(
             host_ut_fail: host_failures[0],
             host_it_pass: host_passes[1],
             host_it_fail: host_failures[1],
+            hostjobs_every: options.hostjobs_every,
+            vmc: options.vmc,
+            policy_rotate: options.policy_rotate,
+            el0_place: options.el0_place,
+            ping_ok,
+            ping_fail,
             host_jobs_pending: false,
             host_session: current_hermes_host_session(),
             op_running: false,
@@ -6537,7 +6617,7 @@ fn run_hermes_test_all_inner(
     }
 
     ctx.serial.write_str("Hermes host-ping rounds=");
-    print_usize(&mut ctx.serial, options.iterations);
+    print_usize(&mut ctx.serial, ping_ok.saturating_add(ping_fail));
     ctx.serial.write_str(" ok=");
     print_usize(&mut ctx.serial, ping_ok);
     ctx.serial.write_str(" fail=");
@@ -6556,6 +6636,7 @@ fn run_hermes_test_all_inner(
         random_unknown,
         &host_passes,
         &host_failures,
+        options.hostjobs_every,
         op_timeouts,
         phases,
         shm_mode,
@@ -6641,6 +6722,12 @@ fn run_hermes_random_inner(
                 host_ut_fail: 0,
                 host_it_pass: 0,
                 host_it_fail: 0,
+                hostjobs_every: options.hostjobs_every,
+                vmc: options.vmc,
+                policy_rotate: options.policy_rotate,
+                el0_place: options.el0_place,
+                ping_ok: 0,
+                ping_fail: 0,
                 host_jobs_pending: false,
                 host_session: current_hermes_host_session(),
                 op_running: false,
@@ -6680,6 +6767,12 @@ fn run_hermes_random_inner(
             host_ut_fail: 0,
             host_it_pass: 0,
             host_it_fail: 0,
+            hostjobs_every: options.hostjobs_every,
+            vmc: options.vmc,
+            policy_rotate: options.policy_rotate,
+            el0_place: options.el0_place,
+            ping_ok: 0,
+            ping_fail: 0,
             host_jobs_pending: false,
             host_session: current_hermes_host_session(),
             op_running: false,
@@ -6928,9 +7021,11 @@ fn maybe_resume_hermes_campaign(ctx: &mut ShellContext) {
                 run_posixtest: false,
                 run_sectest: false,
                 skip_extra: 0,
-                vmc: crate::user_level::services::hermes_shell_logic_shared::resume_vmc_on(),
-                hostjobs_every: crate::user_level::services::hermes_shell_logic_shared::resume_hostjobs_every(),
-                policy_rotate: crate::user_level::services::hermes_shell_logic_shared::resume_policy_rotate(),
+                vmc: state.vmc,
+                hostjobs_every: state.hostjobs_every.max(1),
+                policy_rotate: state.policy_rotate,
+                el0_place: state.el0_place,
+                suite: 0,
             };
             if resume_should_continue(&state) {
                 match state.kind {
@@ -7071,6 +7166,16 @@ native=",
     report.push_str("resumed_from=");
     append_usize_shell(&mut report, state.next_round);
     report.push('\n');
+    ctx.serial.write_str("Hermes host-ping rounds=");
+    print_usize(
+        &mut ctx.serial,
+        state.ping_ok.saturating_add(state.ping_fail),
+    );
+    ctx.serial.write_str(" ok=");
+    print_usize(&mut ctx.serial, state.ping_ok);
+    ctx.serial.write_str(" fail=");
+    print_usize(&mut ctx.serial, state.ping_fail);
+    ctx.serial.write_str("\n");
     let phases = run_hermes_closing_phases(ctx, state.suites);
     let shm_mode = run_hermes_shm_mode_phase(ctx);
     finish_hermes_test_all(
@@ -7084,6 +7189,7 @@ native=",
         state.unknown,
         &[state.host_ut_pass, state.host_it_pass],
         &[state.host_ut_fail, state.host_it_fail],
+        state.hostjobs_every.max(1),
         state.op_timeouts,
         phases,
         shm_mode,
@@ -7191,6 +7297,7 @@ fn finish_hermes_test_all(
     random_unknown: usize,
     host_passes: &[usize; 2],
     host_failures: &[usize; 2],
+    hostjobs_every: usize,
     op_timeouts: usize,
     suites: crate::user_level::services::hermes_shell_logic_shared::HermesSuitePhases,
     shm_mode: u32,
@@ -7253,6 +7360,7 @@ fn finish_hermes_test_all(
         random_completed,
         iterations,
         [host_passes[0], host_passes[1]],
+        hostjobs_every,
         &suites,
         shm_mode_ok,
     ) && notify_late_ok;
@@ -13309,7 +13417,7 @@ fn emit_sigstress_line(ctx: &mut ShellContext, case: &str, iters: usize) -> &'st
         sigstress_run_case(case, iters, online as usize)
     };
     let lost = user_logic::sigstress_lost(sent, recv, pending);
-    let result = user_logic::sigstress_result(skip, lost, timeouts, created);
+    let result = user_logic::sigstress_result(skip, lost, timeouts, created, recv);
     ctx.serial.write_str("sigstress case=");
     ctx.serial.write_str(if case == "all" { "all" } else { case });
     ctx.serial.write_str(" cpus=");

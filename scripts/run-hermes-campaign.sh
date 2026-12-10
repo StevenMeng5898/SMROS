@@ -4,8 +4,8 @@
 # Usage:
 #   scripts/run-hermes-campaign.sh [--profile smpN] [--iterations N] [--seed S]
 #                                  [--total-timeout SECONDS]
-# A result line that is not PASS exits 1 before the summarizer. The summarizer
-# exit code is this script's exit code.
+# A result line stops this QEMU immediately. PASS and FAIL both run the
+# summarizer. FAIL marks post-guest stages not-run instead of launching them.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -74,22 +74,24 @@ campaign_timeout() {
 
 finish_log() {
     local log="$1"
+    local rc=0
     local result
-    result="$(grep -F 'Hermes test-all result:' "$log" | tail -n 1 || true)"
+    result="$(grep -F 'Hermes test-all result:' "$log" | tail -n 1 | tr -d '\r' || true)"
     if [ -z "$result" ]; then
         note "campaign produced no result line"
-        return 1
+        rc=1
+    else
+        note "$result"
+        case "$result" in
+            *"PASS") ;;
+            *)
+                note "campaign result is not PASS"
+                rc=1
+                ;;
+        esac
     fi
-    note "$result"
-    case "$result" in
-        *"PASS") ;;
-        *)
-            note "campaign result is not PASS"
-            return 1
-            ;;
-    esac
     if [ -z "$PROFILE" ]; then
-        return 0
+        return "$rc"
     fi
     local summary_args=(
         --profile "$PROFILE"
@@ -103,7 +105,10 @@ finish_log() {
     if [ -f "$post_guest" ]; then
         summary_args+=(--post-guest "$post_guest")
     fi
-    python3 "$ROOT/scripts/summarize-hermes-campaign.py" "${summary_args[@]}" "$log"
+    if ! python3 "$ROOT/scripts/summarize-hermes-campaign.py" "${summary_args[@]}" "$log"; then
+        rc=1
+    fi
+    return "$rc"
 }
 
 post_guest_stages() {
@@ -132,6 +137,81 @@ post_guest_stages() {
         fi
     done
     return "$rc"
+}
+
+mark_post_guest_not_run() {
+    local dir="$ROOT/target/hermes-sop/${PROFILE:-none}"
+    local log="$dir/post-guest.log"
+    mkdir -p "$dir"
+    : >"$log"
+    local stage
+    for stage in el0 skt st; do
+        printf 'Post-guest stage %s not-run\n' "$stage" | tee -a "$log"
+    done
+}
+
+stop_own_qemu() {
+    local qmp="$lock_dir/qmp.sock"
+    if [ -z "$qemu_pid" ] || ! kill -0 "$qemu_pid" >/dev/null 2>&1; then
+        qemu_pid=""
+        return 0
+    fi
+    python3 - "$qmp" <<'PY' || note "qmp quit failed"
+import socket
+import sys
+
+path = sys.argv[1]
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.settimeout(2)
+sock.connect(path)
+try:
+    sock.recv(4096)
+except OSError:
+    pass
+sock.sendall(b'{"execute":"qmp_capabilities"}\n')
+try:
+    sock.recv(4096)
+except OSError:
+    pass
+sock.sendall(b'{"execute":"quit"}\n')
+try:
+    sock.recv(4096)
+except OSError:
+    pass
+sock.close()
+PY
+    local spins=0
+    while [ "$spins" -lt 10 ] && kill -0 "$qemu_pid" >/dev/null 2>&1; do
+        sleep 0.2
+        spins=$((spins + 1))
+    done
+    if kill -0 "$qemu_pid" >/dev/null 2>&1; then
+        kill "$qemu_pid" >/dev/null 2>&1 || true
+        sleep 1
+        kill -9 "$qemu_pid" >/dev/null 2>&1 || true
+    fi
+    wait "$qemu_pid" >/dev/null 2>&1 || true
+    qemu_pid=""
+}
+
+conclude_campaign() {
+    local rc=0
+    local result
+    stop_own_qemu
+    result="$(grep -F 'Hermes test-all result:' "$LOG" | tail -n 1 | tr -d '\r' || true)"
+    case "$result" in
+        *"PASS")
+            if grep -Fq "deferred-to-host" "$LOG"; then
+                post_guest_stages || rc=1
+            fi
+            ;;
+        *)
+            mark_post_guest_not_run
+            rc=1
+            ;;
+    esac
+    finish_log "$LOG" || rc=1
+    exit "$rc"
 }
 
 if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
@@ -261,9 +341,9 @@ if [ -n "${SMROS_HERMES_RESUME:-}" ]; then
     python3 "$ROOT/scripts/smros-vm-launcher.py" --expect-reboot 10.0.2.2 7070 \
         >/dev/null 2>&1 || note "resume cookie was not armed; guest may drop the checkpoint"
 fi
-printf 'hermes test-all %s seed=%s iterations=%s hostjobs_every=%s vmc=%s policy=%s\n' \
+printf 'hermes test-all suite=%s seed=%s iterations=%s hostjobs_every=%s vmc=%s policy=%s place=%s\n' \
     "${SMROS_HERMES_SUITE:-smoke}" "$SEED" "$ITERATIONS" "${SMROS_HERMES_HOSTJOBS:-1}" \
-    "${SMROS_HERMES_VMC:-on}" "$policy" >&3
+    "${SMROS_HERMES_VMC:-on}" "$policy" "${SMROS_HERMES_PLACE:-cpu0}" >&3
 python3 "$ROOT/scripts/slice-serial.py" "$LOG" &
 slice_pid=$!
 
@@ -275,32 +355,16 @@ fi
 while [ "$end" -eq 0 ] || [ "$SECONDS" -lt "$end" ]; do
     if grep -Fq "Hermes test-all result:" "$LOG"; then
         note "campaign_finished"
-        grep -F "Hermes test-all summary" "$LOG" | tail -n 1
-        result_line="$(grep -F 'Hermes test-all result:' "$LOG" | tail -n 1)"
-        wait "$qemu_pid" >/dev/null 2>&1 || true
-        qemu_pid=""
-        case "$result_line" in
-            *"PASS") ;;
-            *)
-                note "campaign result is not PASS"
-                exit 1
-                ;;
-        esac
-        # The guest is gone. el0/skt/st may boot their own QEMU now.
-        post_rc=0
-        if grep -Fq "deferred-to-host" "$LOG"; then
-            post_guest_stages || post_rc=1
-        fi
-        finish_log "$LOG" || post_rc=1
-        exit "$post_rc"
+        grep -F "Hermes test-all summary" "$LOG" | tail -n 1 || true
+        conclude_campaign
     fi
     if ! kill -0 "$qemu_pid" >/dev/null 2>&1; then
         note "qemu exited before campaign result"
         tail -n 40 "$LOG" >&2
-        exit 1
+        conclude_campaign
     fi
     sleep 5
 done
 note "campaign timeout"
 tail -n 40 "$LOG" >&2
-exit 1
+conclude_campaign

@@ -279,10 +279,12 @@ def launch_qemu(values: dict[str, str]) -> str:
                 flush=True,
             )
             try:
+                env = qemu_environment()
+                env["SMROS_QEMU_ALLOW"] = "vm-c-demo"
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(ROOT),
-                    env=qemu_environment(),
+                    env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=log_file,
                     stderr=subprocess.STDOUT,
@@ -1080,7 +1082,7 @@ def qemu_environment() -> dict[str, str]:
     guard = str(ROOT / "scripts" / "qemu-guard")
     env: dict[str, str] = {
         "PATH": guard + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "SMROS_QEMU_ALLOW": "vm-c-demo",
+        "SMROS_HERMES_LOCK": str(ACTIVE_QEMU_LOCK.resolve()),
         "SMROS_QEMU_REAL": "/usr/bin/qemu-system-aarch64",
     }
     for key in keep:

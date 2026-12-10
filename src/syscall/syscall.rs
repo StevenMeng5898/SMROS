@@ -15555,7 +15555,8 @@ fn process_memory_guard(
 /// Zircon `zx_process_read_memory` placeholder (M2).
 ///
 /// Does not translate `vaddr` in the target process. A rights-checked caller
-/// receives `len` zero bytes. This is not a memory peek.
+/// receives `len` zero bytes. This is not a memory peek. The zero fill does
+/// not allocate: a 64 KiB read must not touch the kernel heap.
 pub fn sys_process_read_memory(
     proc_handle: u32,
     vaddr: usize,
@@ -15563,11 +15564,22 @@ pub fn sys_process_read_memory(
     len: usize,
 ) -> ZxResult<usize> {
     process_memory_guard(proc_handle, vaddr, buffer, len, Rights::Read as u32)?;
-    for offset in 0..len {
+    // Word stores, not a byte loop. A byte-indexed volatile loop was widened
+    // into word accesses that kept the byte trip count and walked off the buffer.
+    let mut offset = 0usize;
+    while offset + 8 <= len {
+        let address = buffer.checked_add(offset).ok_or(ZxError::ErrInvalidArgs)?;
+        unsafe {
+            core::ptr::write_volatile(address as *mut u64, 0);
+        }
+        offset += 8;
+    }
+    while offset < len {
         let address = buffer.checked_add(offset).ok_or(ZxError::ErrInvalidArgs)?;
         unsafe {
             core::ptr::write_volatile(address as *mut u8, 0);
         }
+        offset += 1;
     }
     Ok(len)
 }
