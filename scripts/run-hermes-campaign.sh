@@ -9,13 +9,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [ "${1:-}" = "--check-log" ]; then
-    PROFILE="${2:-smp4}"
-    ITERATIONS="${3:-10}"
-    SEED="${4:-check}"
-    CHECK_LOG="${5:?log}"
-    SMROS_HERMES_CHECK_ONLY=1
-fi
+# Environment defaults first. --check-log values below must win over them;
+# otherwise PROFILE falls back to empty and finish_log skips the summarizer.
 KERNEL="${KERNEL_IMAGE:-$ROOT/kernel8.img}"
 DISK="${FXFS_DISK:-$ROOT/target/hermes-campaign-fxfs.img}"
 LOG="${SMROS_ST_LOG:-$ROOT/target/hermes-campaign-serial.log}"
@@ -24,6 +19,13 @@ SEED="${SMROS_HERMES_SEED:-$(date +%s)}"
 PROFILE="${SMROS_HERMES_PROFILE:-}"
 TOTAL_TIMEOUT=""
 QEMU="${QEMU_SYSTEM:-qemu-system-aarch64}"
+if [ "${1:-}" = "--check-log" ]; then
+    PROFILE="${2:-smp4}"
+    ITERATIONS="${3:-10}"
+    SEED="${4:-check}"
+    CHECK_LOG="${5:?log}"
+    SMROS_HERMES_CHECK_ONLY=1
+fi
 
 if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
     set --
@@ -91,6 +93,11 @@ finish_log() {
         esac
     fi
     if [ -z "$PROFILE" ]; then
+        if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
+            note "check-log needs a profile; refusing to skip the summarizer"
+            return 1
+        fi
+        note "no --profile: summarizer profile checks were NOT run"
         return "$rc"
     fi
     local summary_args=(
