@@ -2531,8 +2531,12 @@ fn test_layer_commands_and_docs_are_wired() {
         .contains("linker-layout-test:\n\t@python3 scripts/test-check-aarch64-link-layout.py"));
     assert!(makefile.contains("python3 scripts/check-aarch64-link-layout.py '$(BUILD_DIR)/smros'"));
     assert!(makefile.contains(
-        "test: host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test build-test"
+        "test: host-fmt-check script-check launcher-test smoke-script-test linker-layout-test ut it posix-tool-test build-test"
     ));
+    assert!(makefile.contains("smoke-script-test:\n\t@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-smoke-qemu.py"));
+    assert!(smoke.contains("fail_on_fatal_output"));
+    assert!(smoke.contains("fatal synchronous exception"));
+    assert!(smoke.contains("TESTSC_SUCCESS_MARKER=\"[MEM] after:\""));
     assert!(makefile.contains("MAKEFLAGS += -rR"));
     assert!(makefile.contains("GNU make -d/-p prints make's rule database, not QEMU logs"));
 

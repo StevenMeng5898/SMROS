@@ -118,6 +118,37 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# Guest output that fails the run as soon as it appears, whatever the
+# required patterns say. `[FAIL]` is the shell's failure prefix; the AArch64
+# fatal exception handler and the panic handler both halt the guest.
+SMROS_ST_FATAL_REGEX="${SMROS_ST_FATAL_REGEX:-KERNEL PANIC|\[PANIC\]|fatal synchronous exception|\[ERROR\] System halted|lock-order violation|lock held across|ZXSMOKE FAIL|PIPESMOKE FAIL|SMPSTRESS FAIL|\[FAIL\]}"
+# testsc prints `=== Test Complete ===` from a Drop guard even after an early
+# `[FAIL] ... return`. Only TestCompleteGuard::finish (the success path)
+# prints the `[MEM] after:` snapshot right before it, so require that line.
+TESTSC_SUCCESS_MARKER="[MEM] after:"
+testsc_requested=0
+case $'\n'"$SMROS_ST_COMMANDS"$'\n' in
+    *$'\n'testsc$'\n'*) testsc_requested=1 ;;
+esac
+
+fail_on_fatal_output() {
+    if grep -Eq "$SMROS_ST_FATAL_REGEX" "$SMROS_ST_LOG" 2>/dev/null; then
+        echo "SMROS QEMU smoke test failed: fatal guest output (panic, fatal exception, or [FAIL])." >&2
+        grep -En "$SMROS_ST_FATAL_REGEX" "$SMROS_ST_LOG" | tail -n 20 >&2 || true
+        exit 1
+    fi
+}
+
+testsc_succeeded() {
+    [ "$testsc_requested" -eq 1 ] || return 0
+    awk -v marker="$TESTSC_SUCCESS_MARKER" '
+        index($0, "=== Memory Syscall Test ===") { inside = 1; seen = 0; next }
+        inside && index($0, marker) { seen = 1 }
+        inside && index($0, "=== Test Complete ===") { inside = 0; if (seen) ok = 1 }
+        END { exit ok ? 0 : 1 }
+    ' "$SMROS_ST_LOG"
+}
+
 # missing_patterns is filled by the latest check. Intermediate polls stay quiet:
 # a pattern that has not been printed yet is not a failure until the deadline.
 missing_patterns=()
@@ -149,6 +180,7 @@ report_missing_patterns() {
 }
 
 pass_if_smoke_complete() {
+    fail_on_fatal_output
     if ! grep -Fq "$SMROS_ST_PROMPT" "$SMROS_ST_LOG"; then
         return
     fi
@@ -204,6 +236,16 @@ pass_if_smoke_complete() {
         exit 1
     fi
     if ! required_patterns_missing; then
+        if ! testsc_succeeded; then
+            if grep -Fq "=== Test Complete ===" "$SMROS_ST_LOG"; then
+                echo "SMROS QEMU smoke test failed: testsc printed '=== Test Complete ===' without its success marker '$TESTSC_SUCCESS_MARKER'." >&2
+                exit 1
+            fi
+            return
+        fi
+        # Let the guest flush anything printed with the last line, then re-check.
+        sleep 1
+        fail_on_fatal_output
         echo "SMROS QEMU smoke test passed: found '$SMROS_ST_PROMPT' and every required serial pattern."
         echo "Log: $SMROS_ST_LOG"
         exit 0

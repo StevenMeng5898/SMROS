@@ -305,6 +305,14 @@ separate guest runs `testsc`, bounded `fuzzsc`, `hermes random seed=1
 iterations=1`, and `hermes exec kill`, and it must see those four results.
 Official POSIX remains host-controlled `make posix-run`.
 
+`scripts/smoke-qemu.sh` (used by `make skt` and `make st`) also fails at once
+on `[FAIL]`, `KERNEL PANIC`/`[PANIC]`, `fatal synchronous exception`, or
+`[ERROR] System halted` anywhere in the serial log. When `testsc` is one of the
+commands, its `=== Test Complete ===` only counts if the same section also has
+the success-only `[MEM] after:` snapshot, because a Drop guard prints the banner
+after an early `[FAIL]` return too. `make smoke-script-test` checks this with a
+fake QEMU against the `make st` command list and patterns.
+
 Run the constrained host-launcher protocol tests separately with:
 
 ```bash
@@ -369,7 +377,7 @@ Run the fast local confidence suite:
 make test
 ```
 
-`make test` runs scoped formatting checks, script syntax checks, unit tests,
+`make test` runs scoped formatting checks, script syntax checks, the fake-QEMU `smoke-script-test`, unit tests,
 integration tests, the offline `posix-tool-test`, and the kernel build test. It
 intentionally does not fetch sources, cross-build the POSIX suite, run
 qemu-user, or boot QEMU, so it stays suitable for quick local and CI checks.
