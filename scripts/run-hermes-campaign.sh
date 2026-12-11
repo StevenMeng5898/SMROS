@@ -24,6 +24,8 @@ if [ "${1:-}" = "--check-log" ]; then
     ITERATIONS="${3:-10}"
     SEED="${4:-check}"
     CHECK_LOG="${5:?log}"
+    # Optional 6th argument: the suite the log must declare (smoke|sop).
+    CHECK_SUITE="${6:-}"
     SMROS_HERMES_CHECK_ONLY=1
 fi
 
@@ -105,6 +107,14 @@ finish_log() {
         --iterations "$ITERATIONS"
         --seed "$SEED"
     )
+    # The summarizer cross-checks the guest suite banner against this.
+    local declared_suite="${SMROS_HERMES_SUITE:-smoke}"
+    if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
+        declared_suite="${CHECK_SUITE:-}"
+    fi
+    if [ -n "$declared_suite" ]; then
+        summary_args+=(--suite "$declared_suite")
+    fi
     if [ -n "${SMROS_HERMES_ALLOW_CPU0_ONLY:-}" ]; then
         summary_args+=(--allow-cpu0-only)
     fi

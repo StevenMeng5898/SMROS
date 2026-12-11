@@ -215,18 +215,51 @@ def _load_profile(name):
     return values
 
 
-def _suite_problems(text, iterations):
-    """Smoke stays at 10 rounds. SOP requires rotate coverage and every ping."""
-    problems = []
-    match = re.search(r"\bsuite=(smoke|sop)\b", text)
-    if match is None:
-        problems.append("missing-suite")
+# Spec values per suite: (random rounds, host ut/it cadence).
+SUITE_SPEC = {"smoke": (10, 1), "sop": (10000, 50)}
+# Guest banner printed by `hermes test-all` after it parsed its arguments.
+SUITE_BANNER = re.compile(r"^Hermes test-all suite=(\S+)(.*)$", re.M)
+# The command the runner typed, echoed by the guest shell. `smoke|sop` in the
+# usage text is not a typed suite.
+TYPED_SUITE = re.compile(r"(?:^|[\s>])hermes test-all (?:suite=)?(smoke|sop)(?=\s|$)", re.M)
+
+
+def resolve_suite(text, declared=None):
+    """Return (suite, problems). The guest banner names the suite; the typed
+    command and an explicit --suite must agree with it."""
+    banners = SUITE_BANNER.findall(text)
+    if not banners:
+        return None, ["missing-suite"]
+    names = {name for name, _rest in banners}
+    if len(names) != 1:
+        return None, ["suite-mismatch"]
+    suite = names.pop()
+    if suite not in SUITE_SPEC:
+        return None, ["suite-unnamed"]
+    typed = set(TYPED_SUITE.findall(text))
+    if typed and typed != {suite}:
+        return None, ["suite-mismatch"]
+    if declared and declared != suite:
+        return None, ["suite-mismatch"]
+    return suite, []
+
+
+def _suite_problems(text, iterations, declared=None):
+    """Smoke is 10 rounds, every host job. SOP is 10000 rounds, host jobs
+    every 50, rotate coverage, and every ping."""
+    suite, problems = resolve_suite(text, declared)
+    if suite is None:
         return problems
-    suite = match.group(1)
-    if suite == "sop" and iterations != 10000:
-        problems.append("sop-iterations")
-    if suite == "smoke" and iterations not in {1, 8, 10}:
-        problems.append("smoke-iterations")
+    want_iterations, want_every = SUITE_SPEC[suite]
+    if iterations != want_iterations:
+        problems.append(f"{suite}-iterations")
+    for _name, rest in SUITE_BANNER.findall(text):
+        found_iterations = re.search(r"\biterations=(\d+)", rest)
+        found_every = re.search(r"\bhostjobs_every=(\d+)", rest)
+        if found_iterations is None or int(found_iterations.group(1)) != want_iterations:
+            problems.append(f"{suite}-iterations")
+        if found_every is None or int(found_every.group(1)) != want_every:
+            problems.append(f"{suite}-hostjobs-every")
     if suite == "smoke":
         posix = re.search(
             r"Hermes phase posixtest phase=done selected=1600 pass=1600 "
@@ -236,7 +269,12 @@ def _suite_problems(text, iterations):
         if posix is None:
             problems.append("smoke-posix")
     ping = re.search(r"Hermes host-ping rounds=(\d+) ok=(\d+) fail=(\d+)", text)
-    if ping is None or ping.group(1) != ping.group(2) or ping.group(3) != "0":
+    if (
+        ping is None
+        or int(ping.group(1)) != iterations
+        or ping.group(1) != ping.group(2)
+        or ping.group(3) != "0"
+    ):
         problems.append("host-ping")
     if suite == "sop":
         counts = {}
@@ -363,7 +401,7 @@ def _posix_event_problems(text, diff_paths=None):
     return problems
 
 
-def _verus_stage_problems(text, summaries):
+def _verus_stage_problems(text, summaries, suite=None):
     """A passing campaign must show a finished Verus stage and a PASS summary.
 
     `phase=skip` is not accepted: a full `hermes test-all` runs Verus, and a
@@ -371,7 +409,9 @@ def _verus_stage_problems(text, summaries):
     """
     if not any("overall=PASS" in line for line in summaries):
         return []
-    if re.search(r"\bsuite=smoke\b", text):
+    if suite is None:
+        suite, _problems = resolve_suite(text)
+    if suite == "smoke":
         return []
     phases = [line for line in text.splitlines() if line.startswith("Hermes phase verus ")]
     if not phases:
@@ -480,7 +520,8 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     ):
         problems.append("contradiction")
     problems.extend(_smp_problems(text))
-    problems.extend(_verus_stage_problems(text, summaries))
+    declared = profile_check.get("suite") if profile_check else None
+    problems.extend(_verus_stage_problems(text, summaries, resolve_suite(text, declared)[0]))
     if any("overall=FAIL" in line for line in summaries) and any(
         line.endswith("PASS") for line in results
     ):
@@ -527,7 +568,9 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     problems.extend(_post_guest_problems(text, post_guest_text))
     problems.extend(_nested_qemu_problems(text))
     if profile_check is not None:
-        problems.extend(_suite_problems(text, profile_check["iterations"]))
+        problems.extend(
+            _suite_problems(text, profile_check["iterations"], profile_check.get("suite"))
+        )
     if profile_check is not None:
         problems.extend(
             _profile_problems(
@@ -1009,7 +1052,10 @@ def main():
         if "sigstress-fail" in _smp_problems(woke):
             print("sigstress PASS with recv>0 was rejected", file=sys.stderr)
             return 1
-        rotated = "suite=sop\nHermes test-all iteration 1/10000 policy=rr place=rr\n"
+        rotated = (
+            "Hermes test-all suite=sop iterations=10000 hostjobs_every=50 vmc=off policy=rotate place=cpu0\n"
+            "Hermes test-all iteration 1/10000 policy=rr place=rr\n"
+        )
         if "policy-coverage" not in _suite_problems(rotated, 10000):
             print("rotate place=rr was accepted", file=sys.stderr)
             return 1
@@ -1019,7 +1065,7 @@ def main():
             for index in range(4000)
         )
         covered = (
-            "suite=sop\n"
+            "Hermes test-all suite=sop iterations=10000 hostjobs_every=50 vmc=off policy=rotate place=cpu0\n"
             "Hermes host-ping rounds=10000 ok=10000 fail=0\n" + covered + "\n"
         )
         covered_problems = _suite_problems(covered, 10000)
@@ -1041,12 +1087,15 @@ def main():
                 "profile": _load_profile(profile_name),
                 "iterations": int(iterations_text),
                 "allow_cpu0_only": "--allow-cpu0-only" in sys.argv,
+                "suite": _argv_value("--suite"),
             }
+            if profile_check["suite"] not in (None, *SUITE_SPEC):
+                raise ValueError(f"unknown --suite {profile_check['suite']}")
         except ValueError as error:
             print(str(error), file=sys.stderr)
             return 2
     consumed = set()
-    for flag in ("--profile", "--iterations", "--seed", "--post-guest"):
+    for flag in ("--profile", "--iterations", "--seed", "--post-guest", "--suite"):
         if flag in sys.argv:
             consumed.add(sys.argv[sys.argv.index(flag) + 1])
     positionals = [
@@ -1054,7 +1103,7 @@ def main():
     ]
     if len(positionals) != 1:
         print(
-            "usage: summarize-hermes-campaign.py [--profile smpN --iterations N] SERIAL",
+            "usage: summarize-hermes-campaign.py [--profile smpN --iterations N [--suite smoke|sop]] SERIAL",
             file=sys.stderr,
         )
         return 2
@@ -1067,9 +1116,7 @@ def main():
     out = ROOT / "verification/logs/campaign-summary.txt"
     if profile_name is not None:
         seed = _argv_value("--seed") or "noseed"
-        suite = "smoke"
-        if "suite=sop" in text:
-            suite = "sop"
+        suite = resolve_suite(text, profile_check.get("suite"))[0] or "unknown"
         out = ROOT / "verification" / "logs" / f"summary-{suite}.txt"
     rendered, problems = summarize(
         text, raw, profile_check=profile_check, post_guest_text=post_guest_text
