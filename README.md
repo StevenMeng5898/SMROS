@@ -42,6 +42,20 @@ Versions and the commands that do not run in GitHub Actions are in
 
 ### Recommended Setup
 
+After a fresh clone, from the repository root:
+
+```bash
+./scripts/setup-dev.sh
+```
+
+That installs the pinned nightly (and makes it the default toolchain, which
+`make ut` and `make it` need), the QEMU and cross-gcc packages, the pinned
+Verus release, herd7, CBMC when the distro package is absent, and
+`cargo-llvm-cov`. `make setup` is the same command. `--core` stops after the
+nightly and host packages. rustup itself must already be installed.
+
+The manual equivalent of the nightly pin is:
+
 ```bash
 rustup show
 ```

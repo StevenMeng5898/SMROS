@@ -14,7 +14,10 @@ The kernel nightly is `rust-toolchain.toml`. `.cargo/config.toml` turns on
 compiler is `rustc 1.96.0-nightly (23903d01c 2026-03-26)`, LLVM 22.1.2, which
 is the compiler recorded for the AArch64 EL0 fault results. The channel date
 is the nightly release day, one day after the rustc commit date. `rustup show`
-in the repository root installs it. That file does not change Verus.
+in the repository root installs it. `./scripts/setup-dev.sh` (or `make setup`)
+does that, points the default toolchain at the same pin, and installs the
+QEMU, cross-gcc, Verus, herd7, CBMC, and `cargo-llvm-cov` pieces below. That
+file does not change Verus.
 
 Verus is already pinned in `verification/verus-toolchain.env`:
 
@@ -253,6 +256,8 @@ separate cleanup milestones.
 `scripts/hermes-sop.sh --suite smoke` runs a full `hermes test-all` once each on
 2 and then 4 vCPUs, with 10 random rounds and host `ut`/`it` every round.
 Smoke always runs `posixtest all` (1600 tests) and does not run Verus.
+The runner strips the serial CR before it compares `Hermes test-all result:`;
+the regression test is `scripts/test-hermes-result-line.sh`.
 `posixtest=skip` is rejected,
 and the summary fails unless that phase is `selected=1600 pass=1600` with no
 failures, unresolved results, timeouts, or launch errors.

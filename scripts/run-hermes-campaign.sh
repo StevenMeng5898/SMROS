@@ -9,6 +9,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC1091
+. "$ROOT/scripts/hermes-result-line.sh"
 # Environment defaults first. --check-log values below must win over them;
 # otherwise PROFILE falls back to empty and finish_log skips the summarizer.
 KERNEL="${KERNEL_IMAGE:-$ROOT/kernel8.img}"
@@ -80,19 +82,16 @@ finish_log() {
     local log="$1"
     local rc=0
     local result
-    result="$(grep -F 'Hermes test-all result:' "$log" | tail -n 1 | tr -d '\r' || true)"
+    result="$(hermes_result_line "$log" || true)"
     if [ -z "$result" ]; then
         note "campaign produced no result line"
         rc=1
     else
         note "$result"
-        case "$result" in
-            *"PASS") ;;
-            *)
-                note "campaign result is not PASS"
-                rc=1
-                ;;
-        esac
+        if ! hermes_result_is_pass "$result"; then
+            note "campaign result is not PASS"
+            rc=1
+        fi
     fi
     if [ -z "$PROFILE" ]; then
         if [ -n "${SMROS_HERMES_CHECK_ONLY:-}" ]; then
@@ -215,18 +214,15 @@ conclude_campaign() {
     local rc=0
     local result
     stop_own_qemu
-    result="$(grep -F 'Hermes test-all result:' "$LOG" | tail -n 1 | tr -d '\r' || true)"
-    case "$result" in
-        *"PASS")
-            if grep -Fq "deferred-to-host" "$LOG"; then
-                post_guest_stages || rc=1
-            fi
-            ;;
-        *)
-            mark_post_guest_not_run
-            rc=1
-            ;;
-    esac
+    result="$(hermes_result_line "$LOG" || true)"
+    if hermes_result_is_pass "$result"; then
+        if grep -Fq "deferred-to-host" "$LOG"; then
+            post_guest_stages || rc=1
+        fi
+    else
+        mark_post_guest_not_run
+        rc=1
+    fi
     finish_log "$LOG" || rc=1
     exit "$rc"
 }

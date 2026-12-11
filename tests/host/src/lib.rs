@@ -13227,7 +13227,7 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
 #[test]
 fn hermes_opening_suites_gate_test_all_and_round_trip() {
     use hermes_shell_logic::{
-        expected_host_job_count, extra_phases_pass, extra_stage_allows_unavailable,
+        expected_host_job_count, extra_phases_pass, extra_stage_allows_unavailable, host_job_due,
         extra_stage_is_campaign, extra_stage_name, format_resume_state, fresh_extra_stages,
         parse_campaign_options, parse_resume_state, posix_phase_pass, sectest_phase_pass,
         test_all_overall_pass, HermesCampaignMode, HERMES_PLACE_CPU0, HERMES_PLACE_RR,
@@ -13312,6 +13312,10 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     assert_eq!(expected_host_job_count(10000, 50), 200);
     assert_eq!(expected_host_job_count(51, 50), 2);
     assert_eq!(expected_host_job_count(10, 50), 1);
+    assert!(host_job_due(50, 10000, 50));
+    assert!(host_job_due(10000, 10000, 50));
+    assert!(!host_job_due(49, 10000, 50));
+    assert!(!host_job_due(1, 10000, 50));
     assert_eq!(parse_campaign_options(&["sectest=1"]), None);
     assert_eq!(
         parse_campaign_options(&["posixtest=run", "posixtest=skip"]),
