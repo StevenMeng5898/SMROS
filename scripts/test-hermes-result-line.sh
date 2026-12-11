@@ -34,4 +34,34 @@ if hermes_result_is_pass "$line"; then
     fail "empty line was treated as a pass"
 fi
 
-echo "hermes result line: 4 assertions passed"
+printf 'Hermes test-all result: PASS FAIL\r\n' >"$tmp/pass-fail"
+line="$(hermes_result_line "$tmp/pass-fail")"
+if hermes_result_is_pass "$line"; then
+    fail "PASS FAIL was treated as a pass"
+fi
+printf 'Hermes test-all result: PASS (skipped)\r\n' >"$tmp/pass-skipped"
+line="$(hermes_result_line "$tmp/pass-skipped")"
+if hermes_result_is_pass "$line"; then
+    fail "PASS (skipped) was treated as a pass"
+fi
+printf 'Hermes test-all result: PASS   \r\n' >"$tmp/pass-pad"
+line="$(hermes_result_line "$tmp/pass-pad")"
+hermes_result_is_pass "$line" || fail "PASS with trailing spaces was not a pass"
+
+printf 'Hermes test-all result: PASS\r\nHermes test-all result: FAIL\r\n' >"$tmp/multi"
+line="$(hermes_result_line "$tmp/multi")"
+printf '%s' "$line" | grep -q 'result: FAIL' || fail "hermes_result_line did not keep the last line"
+if hermes_result_is_pass "$line"; then
+    fail "the last FAIL line was treated as a pass"
+fi
+
+set +e
+out="$(bash "$root/scripts/run-hermes-campaign.sh" --check-log smp4 10 check "$tmp/empty" 2>&1)"
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "--check-log accepted a log with no result line"
+printf '%s\n' "$out" | grep -q 'campaign produced no result line' || fail "missing-result path did not say so"
+grep -F 'hermes_result_line "$LOG" || true' "$root/scripts/run-hermes-campaign.sh" >/dev/null \
+    || fail "conclude_campaign does not guard hermes_result_line with || true"
+
+echo "hermes result line: 7 assertions passed"

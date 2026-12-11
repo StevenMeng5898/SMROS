@@ -214,7 +214,7 @@ conclude_campaign() {
     local rc=0
     local result
     stop_own_qemu
-    result="$(hermes_result_line "$LOG")"
+    result="$(hermes_result_line "$LOG" || true)"
     if hermes_result_is_pass "$result"; then
         if grep -Fq "deferred-to-host" "$LOG"; then
             post_guest_stages || rc=1
