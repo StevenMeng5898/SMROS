@@ -399,6 +399,7 @@ verus-final-summary:
 # notify-gate lates must exit 1. A passing serial exits 0.
 campaign-summary-self-test:
 	@python3 scripts/summarize-hermes-campaign.py --self-test
+	@bash scripts/test-hermes-result-line.sh
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-hermes-campaign-gate.py
 
 # Negative: MUT_PRECHECK must drop a wake. The guest SKT of that kernel must fail.

@@ -253,6 +253,8 @@ separate cleanup milestones.
 `scripts/hermes-sop.sh --suite smoke` runs a full `hermes test-all` once each on
 2 and then 4 vCPUs, with 10 random rounds and host `ut`/`it` every round.
 Smoke always runs `posixtest all` (1600 tests) and does not run Verus.
+The runner strips the serial CR before it compares `Hermes test-all result:`;
+the regression test is `scripts/test-hermes-result-line.sh`.
 `posixtest=skip` is rejected,
 and the summary fails unless that phase is `selected=1600 pass=1600` with no
 failures, unresolved results, timeouts, or launch errors.
