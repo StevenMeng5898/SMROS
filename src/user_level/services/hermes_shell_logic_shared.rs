@@ -163,6 +163,14 @@ pub fn expected_host_job_count(iterations: usize, every: usize) -> usize {
     iterations.saturating_add(every - 1) / every
 }
 
+/// This round owes one host ut/it pair. A reboot checkpoint must use this:
+/// marking every reboot pending runs a pair on resume and counts it twice
+/// as often as the cadence.
+pub fn host_job_due(iteration: usize, iterations: usize, every: usize) -> bool {
+    let every = every.max(1);
+    iteration == iterations || (iteration > 0 && iteration % every == 0)
+}
+
 /// Guest and host suites orchestrated once per `hermes test-all`, outside the
 /// per-iteration `ut`/`it` jobs. Index matches `HermesSuitePhases::extra`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

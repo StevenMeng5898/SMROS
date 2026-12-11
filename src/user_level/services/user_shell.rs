@@ -6267,7 +6267,7 @@ fn run_hermes_test_all_inner(
     resume: Option<crate::user_level::services::hermes_shell_logic_shared::HermesResumeState>,
 ) {
     use crate::user_level::services::hermes_shell_logic_shared::{
-        campaign_case_is_reboot, HermesResumeKind, HermesResumeState,
+        campaign_case_is_reboot, host_job_due, HermesResumeKind, HermesResumeState,
     };
 
     let resumed = resume.is_some();
@@ -6400,7 +6400,7 @@ fn run_hermes_test_all_inner(
             } else {
                 ping_fail = ping_fail.saturating_add(1);
             }
-            if iteration % options.hostjobs_every == 0 || iteration == options.iterations {
+            if host_job_due(iteration, options.iterations, options.hostjobs_every) {
                 run_hermes_host_jobs(ctx, iteration, &mut host_passes, &mut host_failures);
             }
             persist_hermes_resume_state(&HermesResumeState {
@@ -6446,6 +6446,14 @@ fn run_hermes_test_all_inner(
         ctx.serial.write_str("\n");
 
         random_completed = random_completed.saturating_add(1);
+        let job_due = host_job_due(iteration, options.iterations, options.hostjobs_every);
+        if campaign_case_is_reboot(case.command) {
+            if crate::user_level::vm_host::ping_launcher() {
+                ping_ok = ping_ok.saturating_add(1);
+            } else {
+                ping_fail = ping_fail.saturating_add(1);
+            }
+        }
         let op_started = crate::kernel_lowlevel::timer::get_nanoseconds();
         crate::kernel_objects::campaign_watch::arm(
             op_started.saturating_add(crate::kernel_objects::campaign_watch::OP_DEADLINE_NANOS),
@@ -6473,7 +6481,7 @@ fn run_hermes_test_all_inner(
             el0_place: options.el0_place,
             ping_ok,
             ping_fail,
-            host_jobs_pending: true,
+            host_jobs_pending: job_due,
             host_session: current_hermes_host_session(),
             op_running: !campaign_case_is_reboot(case.command),
             op_timeouts,
@@ -6488,7 +6496,7 @@ fn run_hermes_test_all_inner(
         if campaign_case_is_reboot(case.command) {
             record_hermes_campaign_round(round, seed, &case, &mut report);
             persist_hermes_resume_state(&HermesResumeState {
-                host_jobs_pending: true,
+                host_jobs_pending: job_due,
                 host_session: current_hermes_host_session(),
                 op_running: false,
                 pending_op_len: 0,
@@ -6577,7 +6585,7 @@ fn run_hermes_test_all_inner(
         } else {
             ping_fail = ping_fail.saturating_add(1);
         }
-        if iteration % options.hostjobs_every == 0 || iteration == options.iterations {
+        if host_job_due(iteration, options.iterations, options.hostjobs_every) {
             run_hermes_host_jobs(
                 ctx,
                 iteration,
