@@ -6541,7 +6541,7 @@ fn run_hermes_test_all_inner(
             el0_place: options.el0_place,
             ping_ok,
             ping_fail,
-            host_jobs_pending: true,
+            host_jobs_pending: job_due,
             host_session: current_hermes_host_session(),
             op_running: false,
             op_timeouts,

@@ -7310,11 +7310,19 @@ fn hermes_test_resumes_after_reboot() {
         .expect("random campaign function");
     let test_all = &shell[test_all_start..test_all_end];
     let reboot_pos = test_all
-        .find("if campaign_case_is_reboot(case.command)")
+        .rfind("if campaign_case_is_reboot(case.command)")
         .expect("reboot campaign branch");
     let reboot_if = braced_body(&test_all[reboot_pos..]);
-    assert!(reboot_if.contains("host_jobs_pending: true"));
+    assert!(
+        reboot_if.contains("host_jobs_pending: job_due"),
+        "a reboot checkpoint records a host job only when that round owes one"
+    );
+    assert!(!reboot_if.contains("host_jobs_pending: true"));
     assert!(!reboot_if.contains("run_hermes_host_jobs("));
+    assert!(
+        test_all.contains("ping_launcher"),
+        "a reboot round counts its host ping before the guest restarts"
+    );
     assert!(docs.contains("resume after reboot"));
     assert!(docs.contains("host reboot cookie"));
     assert!(docs.contains("nested"));
@@ -7520,8 +7528,8 @@ fn hermes_host_jobs_retry_after_launcher_contention() {
         .expect("random campaign function");
     let test_all = &shell[test_all_start..test_all_end];
     assert!(
-        test_all.matches("host_jobs_pending: true").count() >= 2,
-        "every campaign round must persist pending host jobs before execute"
+        test_all.matches("host_jobs_pending: job_due").count() >= 2,
+        "host jobs stay pending only on rounds that owe them"
     );
     assert!(
         test_all.contains("host_jobs_pending: false"),
