@@ -168,7 +168,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖，精化在 M7。
 - `src/kernel_objects/cap_lock.rs`
   - 公理或可信计算基
-    Spinlock trusted computing base for capability globals. SMP replaces this module.
+    Spinlock trusted computing base for capability globals. IRQs are masked and the acquire records LOCK_RANK_CAP. SMP replaces this module.
 - `src/kernel_objects/cap_logic_shared.rs`
   - 待证明
     Included for `smros_cap_koid_step_body`. The harness function is `verified_koid_step`.
@@ -325,7 +325,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/syscall/lock_order_logic_shared.rs`
   - 待证明
     Rank bitmask predicates. Included inside the syscall `verus!` harness.
-    Ranks are kobj=1, MEM=2, task=4, process=8, sched=16, cap=32. MEM is reserved and not acquired. `verified_lock_order_allows` requires power-of-two ranks, `held < next` except cap exclusive (`32u8`), and `held & CAP != 0 ==> !out`. A compile-time table ties the named constants to those literals. `after_acquire` / `after_release` call the const fns. The AtomicU8 tracker in `lock_order.rs` stays runtime-only.
+    Ranks are kobj=1, MEM=2, task=4, process=8, sched=16, cap=32. MEM is reserved and not acquired. `verified_lock_order_allows` requires power-of-two ranks, `held < next` for every rank; cap (`32u8`) is the innermost leaf: `held & CAP != 0 ==> !out`. A compile-time table ties the named constants to those literals. `after_acquire` / `after_release` call the const fns. The AtomicU8 tracker in `lock_order.rs` stays runtime-only.
 - `src/syscall/memory_state_logic_shared.rs`
   - 已证明
     `smros_cpu0_only_gate_allows_body` and `smros_memory_state_access_allowed_body` are `verified_cpu0_only_gate_allows` and `verified_memory_state_access_allowed`. The predicates only. They do not prove every reader calls them, and they do not prove the `static mut` alias.

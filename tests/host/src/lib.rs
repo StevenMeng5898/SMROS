@@ -15737,14 +15737,35 @@ mod lock_order_logic {
             LOCK_RANK_KOBJ
         ));
         assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_KOBJ));
-        assert!(!lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_CAP));
+        assert!(lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_CAP));
         assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_KOBJ));
         assert!(!lock_order_allows(LOCK_RANK_PROCESS, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_SCHED, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_TASK));
         assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_TASK));
-        assert!(!lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_CAP));
+        assert!(lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_CAP));
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_CAP));
+    }
+
+    #[test]
+    fn cap_is_the_innermost_rank() {
+        let lower = [
+            LOCK_RANK_KOBJ,
+            LOCK_RANK_MEM,
+            LOCK_RANK_TASK,
+            LOCK_RANK_PROCESS,
+            LOCK_RANK_SCHED,
+            LOCK_RANK_KOBJ | LOCK_RANK_TASK | LOCK_RANK_PROCESS | LOCK_RANK_SCHED,
+        ];
+        for held in lower {
+            assert!(lock_order_allows(held, LOCK_RANK_CAP));
+            assert!(!lock_order_allows(LOCK_RANK_CAP, held));
+        }
+        assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_CAP));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_CAP));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_MEM));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_PROCESS));
+        assert!(!lock_order_allows(LOCK_RANK_CAP, LOCK_RANK_SCHED));
     }
 
     #[test]
@@ -15783,6 +15804,13 @@ mod lock_order_logic {
         assert!(reverse);
         let (held, _) = lock_order_after_acquire(LOCK_RANK_PROCESS, LOCK_RANK_TASK);
         assert_eq!(held, LOCK_RANK_PROCESS | LOCK_RANK_TASK);
+
+        let below = LOCK_RANK_KOBJ | LOCK_RANK_TASK | LOCK_RANK_PROCESS | LOCK_RANK_SCHED;
+        let (held, violated) = lock_order_after_acquire(below, LOCK_RANK_CAP);
+        assert!(!violated);
+        assert_eq!(held, below | LOCK_RANK_CAP);
+        let (_, violated) = lock_order_after_acquire(LOCK_RANK_CAP, LOCK_RANK_TASK);
+        assert!(violated);
     }
 }
 
