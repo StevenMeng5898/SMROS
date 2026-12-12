@@ -7729,12 +7729,12 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     assert!(shell.contains("test_all_overall_pass"));
     assert!(shell.contains("Hermes resume kept opening phases"));
     assert!(policy.contains("HERMES_POSIXTEST_ALL_EXPECTED: usize = 1600"));
-    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 101"));
+    assert!(policy.contains("HERMES_SECTEST_ALL_CASES: usize = 103"));
     let sectest = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/user_level/services/security_case.rs"
     ));
-    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 95"));
+    assert!(sectest.contains("pub const LISTED_CASE_COUNT: usize = 97"));
     assert!(sectest.contains("\"resource-create-el0\""));
     assert!(sectest.contains("\"bti-pin-el0\""));
     assert!(sectest.contains("\"resource-create-guard\""));
@@ -7746,10 +7746,12 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
         sectest.contains("a0: 0x0C40_0000"),
         "oversize VMO probe must exceed ZX_VMO_MAX_SIZE (192 MiB)"
     );
-    assert!(testing.contains("sectest=101/0/0/0"));
-    assert!(testing.contains("SECTEST SUMMARY pass=101 fail=0 xfail=0 xpass=0"));
+    assert!(testing.contains("sectest=103/0/0/0"));
+    assert!(testing.contains("SECTEST SUMMARY pass=103 fail=0 xfail=0 xpass=0"));
     assert!(sectest.contains("id: \"vmo-koid-collision\""));
     assert!(sectest.contains("id: \"handle-gen-wrap\""));
+    assert!(sectest.contains("id: \"channel-transfer-dup\""));
+    assert!(sectest.contains("id: \"channel-write-precheck\""));
     assert!(sectest.contains("\"vmo-physical-guard\""));
     assert!(sectest.contains("fn run_vmo_physical_case("));
     let physical_guard = braced_body(

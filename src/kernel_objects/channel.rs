@@ -15,6 +15,7 @@ use crate::kernel_objects::types::{
 };
 use crate::syscall::{syscall_logic, HandleValue, ZxError, ZxResult};
 use alloc::collections::VecDeque;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -152,37 +153,43 @@ impl Channel {
             .unwrap_or(false)
     }
 
-    /// Write a message to the channel
-    pub fn write(&mut self, endpoint: HandleValue, data: &[u8], handles: &[u32]) -> ZxResult {
+    /// 写入前的全部检查，与 write_owned 的检查顺序一致。成功表示目标队列可用；不修改任何状态。
+    pub fn check_write(
+        &self,
+        endpoint: HandleValue,
+        data_len: usize,
+        handle_count: usize,
+    ) -> ZxResult {
         if self.state != ChannelState::Active {
             return Err(ZxError::ErrPeerClosed);
         }
         if !self.has_rights(endpoint, Rights::Write as u32) {
             return Err(ZxError::ErrAccessDenied);
         }
-
         if !object_logic::channel_message_fits(
-            data.len(),
-            handles.len(),
+            data_len,
+            handle_count,
             self.max_msg_size,
             MAX_CHANNEL_MSG_HANDLES,
         ) {
             return Err(ZxError::ErrInvalidArgs);
         }
-
-        // Deliver to the opposite endpoint's queue
         let queue = if endpoint == self.handle0 {
-            &mut self.queue1
+            &self.queue1
         } else if endpoint == self.handle1 {
-            &mut self.queue0
+            &self.queue0
         } else {
             return Err(ZxError::ErrInvalidArgs);
         };
-
         if queue.len() >= MAX_CHANNEL_QUEUE_MESSAGES {
             return Err(ZxError::ErrShouldWait);
         }
+        Ok(())
+    }
 
+    /// Write a message to the channel
+    pub fn write(&mut self, endpoint: HandleValue, data: &[u8], handles: &[u32]) -> ZxResult {
+        self.check_write(endpoint, data.len(), handles.len())?;
         self.write_owned(endpoint, data.to_vec(), handles.to_vec())
     }
 
@@ -192,20 +199,7 @@ impl Channel {
         data: Vec<u8>,
         handles: Vec<u32>,
     ) -> ZxResult {
-        if self.state != ChannelState::Active {
-            return Err(ZxError::ErrPeerClosed);
-        }
-        if !self.has_rights(endpoint, Rights::Write as u32) {
-            return Err(ZxError::ErrAccessDenied);
-        }
-        if !object_logic::channel_message_fits(
-            data.len(),
-            handles.len(),
-            self.max_msg_size,
-            MAX_CHANNEL_MSG_HANDLES,
-        ) {
-            return Err(ZxError::ErrInvalidArgs);
-        }
+        self.check_write(endpoint, data.len(), handles.len())?;
         let queue = if endpoint == self.handle0 {
             &mut self.queue1
         } else if endpoint == self.handle1 {
@@ -213,11 +207,24 @@ impl Channel {
         } else {
             return Err(ZxError::ErrInvalidArgs);
         };
-        if queue.len() >= MAX_CHANNEL_QUEUE_MESSAGES {
-            return Err(ZxError::ErrShouldWait);
-        }
         queue.push_back(ChannelMessage::from_parts(data, handles));
         Ok(())
+    }
+
+    pub fn write_with_transfer(
+        &mut self,
+        endpoint: HandleValue,
+        data: Vec<u8>,
+        handles: Vec<u32>,
+        transfer: impl FnOnce(&[u32]) -> ZxResult<Vec<u32>>,
+    ) -> ZxResult {
+        self.check_write(endpoint, data.len(), handles.len())?;
+        let handles = if handles.is_empty() {
+            handles
+        } else {
+            transfer(&handles)?
+        };
+        self.write_owned(endpoint, data, handles)
     }
 
     /// Read a message from the channel
@@ -661,15 +668,17 @@ pub fn sys_channel_write(
         }
         out
     };
-    let handles = if crate::syscall::uaccess::el0_syscall_active() && !handles.is_empty() {
-        crate::syscall::transfer_channel_handles(handle, &handles)?
+    let transfer_requested = crate::syscall::uaccess::el0_syscall_active() && !handles.is_empty();
+    let mut table = channel_table();
+    let peer = table.peer_endpoint(h).ok_or(ZxError::ErrBadHandle)?;
+    let channel = table.get_channel(h).ok_or(ZxError::ErrBadHandle)?;
+    if transfer_requested {
+        channel.write_with_transfer(h, data, handles, |hs| {
+            crate::syscall::transfer_channel_handles_to(peer.0, hs)
+        })
     } else {
-        handles
-    };
-    channel_table()
-        .get_channel(h)
-        .ok_or(ZxError::ErrBadHandle)?
-        .write_owned(h, data, handles)
+        channel.write_owned(h, data, handles)
+    }
 }
 
 /// Zircon sys_channel_call_noretry implementation
@@ -702,4 +711,73 @@ pub fn sys_channel_call_noretry(
         out_actual_bytes,
         out_actual_handles,
     )
+}
+
+pub(crate) fn security_probe_channel_write_precheck() -> bool {
+    use core::cell::Cell;
+    let calls = Cell::new(0u32);
+    let mut channel = Channel::new(HandleValue(1), HandleValue(2));
+    if !channel.set_endpoint_rights(HandleValue(1), Rights::Write as u32) {
+        return false;
+    }
+    for _ in 0..MAX_CHANNEL_QUEUE_MESSAGES {
+        if channel
+            .write_owned(HandleValue(1), Vec::new(), Vec::new())
+            .is_err()
+        {
+            return false;
+        }
+    }
+    let full = channel.write_with_transfer(HandleValue(1), Vec::new(), vec![7], |handles| {
+        calls.set(calls.get().saturating_add(1));
+        Ok(handles.to_vec())
+    });
+    if full != Err(ZxError::ErrShouldWait) || calls.get() != 0 {
+        return false;
+    }
+    if channel.queue1.len() != MAX_CHANNEL_QUEUE_MESSAGES {
+        return false;
+    }
+    if !channel.set_endpoint_rights(HandleValue(1), 0) {
+        return false;
+    }
+    let denied = channel.write_with_transfer(HandleValue(1), Vec::new(), vec![7], |handles| {
+        calls.set(calls.get().saturating_add(1));
+        Ok(handles.to_vec())
+    });
+    if denied != Err(ZxError::ErrAccessDenied) || calls.get() != 0 {
+        return false;
+    }
+    if !channel.set_endpoint_rights(HandleValue(1), Rights::Write as u32) {
+        return false;
+    }
+    let too_many = channel.write_with_transfer(
+        HandleValue(1),
+        Vec::new(),
+        alloc::vec![0; MAX_CHANNEL_MSG_HANDLES + 1],
+        |handles| {
+            calls.set(calls.get().saturating_add(1));
+            Ok(handles.to_vec())
+        },
+    );
+    if too_many != Err(ZxError::ErrInvalidArgs) || calls.get() != 0 {
+        return false;
+    }
+    channel.state = ChannelState::PeerClosed;
+    let closed = channel.write_with_transfer(HandleValue(1), Vec::new(), vec![7], |handles| {
+        calls.set(calls.get().saturating_add(1));
+        Ok(handles.to_vec())
+    });
+    if closed != Err(ZxError::ErrPeerClosed) || calls.get() != 0 {
+        return false;
+    }
+    let mut fresh = Channel::new(HandleValue(3), HandleValue(4));
+    if !fresh.set_endpoint_rights(HandleValue(3), Rights::Write as u32) {
+        return false;
+    }
+    let wrote = fresh.write_with_transfer(HandleValue(3), Vec::new(), vec![7], |handles| {
+        calls.set(calls.get().saturating_add(1));
+        Ok(handles.to_vec())
+    });
+    wrote.is_ok() && calls.get() == 1 && fresh.queue1.len() == 1
 }

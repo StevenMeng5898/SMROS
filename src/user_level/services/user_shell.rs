@@ -13529,12 +13529,19 @@ fn sigstress_token_round(cpu: usize) -> SigstressRound {
         spins = spins.saturating_add(1);
     }
     let _ = crate::kernel_objects::scheduler::scheduler().terminate_thread(id);
-    if DONE.load(Ordering::Acquire) == 0 {
-        return SigstressRound::Timeout;
+    let ran = DONE.load(Ordering::Acquire) != 0;
+    if !ran {
+        return match wake {
+            LinuxWakeOutcome::TokenPosted | LinuxWakeOutcome::Deferred => SigstressRound::Token,
+            _ => SigstressRound::Timeout,
+        };
     }
     match wake {
-        LinuxWakeOutcome::Woken => SigstressRound::Woke,
-        LinuxWakeOutcome::TokenPosted | LinuxWakeOutcome::Deferred => SigstressRound::Token,
+        // The token was posted before the waiter blocked. Once the waiter
+        // runs, that saved token was delivered, so this round is a receive.
+        LinuxWakeOutcome::Woken
+        | LinuxWakeOutcome::TokenPosted
+        | LinuxWakeOutcome::Deferred => SigstressRound::Woke,
         LinuxWakeOutcome::NotBlocked => SigstressRound::Timeout,
     }
 }

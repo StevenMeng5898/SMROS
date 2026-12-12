@@ -291,7 +291,7 @@ struct Tally {
 /// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz,
 /// vmo-physical-guard, process-memory-guard, resource-create-guard, and
 /// bti-pin-guard.
-pub const LISTED_CASE_COUNT: usize = 95;
+pub const LISTED_CASE_COUNT: usize = 97;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 6;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -1376,6 +1376,10 @@ enum Judge {
     /// Closing one slot `GEN_MAX` times revives the original handle. M0
     /// expects the revival; M2 flips this case to require retirement.
     HandleGenWrap,
+    /// A duplicated handle in one channel write is rejected and both tables stay put.
+    ChannelTransferDup,
+    /// A failing channel write checks the endpoint before it moves any handle.
+    ChannelWritePrecheck,
     /// EL0 copies follow the saved SPSR. A user pointer is translated. A kernel
     /// address or an illegal range returns EFAULT, including after another
     /// thread has entered and left its own syscall.
@@ -1984,6 +1988,28 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a2: 0,
             judge: Judge::HandleGenWrap,
         },
+        Case {
+            id: "channel-transfer-dup",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::ChannelTransferDup,
+        },
+        Case {
+            id: "channel-write-precheck",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::ChannelWritePrecheck,
+        },
     ]
 }
 
@@ -2011,6 +2037,8 @@ fn execute(case: Case) -> FinishedCase {
         Judge::NoLinuxTask => run_no_linux_task(),
         Judge::VmoKoidCollision => judge_vmo_koid_collision(),
         Judge::HandleGenWrap => judge_handle_gen_wrap(),
+        Judge::ChannelTransferDup => judge_channel_transfer_dup(),
+        Judge::ChannelWritePrecheck => judge_channel_write_precheck(),
         Judge::Trap
         | Judge::Syscall(_)
         | Judge::OtherProcess
@@ -2165,7 +2193,10 @@ fn judge(case: Case) -> FinishedCase {
         Judge::NoLinuxTask => finished(Verdict::Fail, "wrong-path"),
         Judge::ClockDenied => judge_clock_denied(),
         Judge::ClockPrivileged => judge_clock_privileged(),
-        Judge::VmoKoidCollision | Judge::HandleGenWrap => finished(Verdict::Fail, "wrong-path"),
+        Judge::VmoKoidCollision
+        | Judge::HandleGenWrap
+        | Judge::ChannelTransferDup
+        | Judge::ChannelWritePrecheck => finished(Verdict::Fail, "wrong-path"),
     }
 }
 
@@ -2325,6 +2356,31 @@ fn judge_vmo_koid_collision() -> FinishedCase {
         }
         Some(_) => finished(Verdict::Fail, "f1-reproduced"),
         None => finished(Verdict::Fail, "probe-error"),
+    }
+}
+
+fn judge_channel_transfer_dup() -> FinishedCase {
+    match crate::syscall::security_probe_channel_transfer_dup() {
+        Some(probe)
+            if probe.within_rejected
+                && probe.between_rejected
+                && probe.kernel_rejected
+                && probe.sources_intact
+                && probe.dest_unchanged
+                && probe.control_moved =>
+        {
+            finished(Verdict::Pass, "rejected-intact")
+        }
+        Some(_) => finished(Verdict::Fail, "t1-reproduced"),
+        None => finished(Verdict::Fail, "probe-error"),
+    }
+}
+
+fn judge_channel_write_precheck() -> FinishedCase {
+    if crate::kernel_objects::channel::security_probe_channel_write_precheck() {
+        finished(Verdict::Pass, "precheck-before-transfer")
+    } else {
+        finished(Verdict::Fail, "t3-reproduced")
     }
 }
 

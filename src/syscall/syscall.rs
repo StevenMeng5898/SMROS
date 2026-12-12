@@ -107,6 +107,7 @@ pub use crate::kernel_objects::{
 };
 
 include!("handle_namespace_logic_shared.rs");
+include!("handle_namespace.rs");
 include!("memory_state_logic_shared.rs");
 
 const LINUX_MAX_PROCESS_FDS: usize = 1024;
@@ -2258,7 +2259,7 @@ impl MemorySyscallState {
     fn lookup_process_handle(&self, pid: usize, handle: u32) -> Option<ProcessHandleObject> {
         self.process_resources(pid)?
             .handles
-            .lookup(handle, process_object_id)
+            .lookup(handle)
             .copied()
     }
 
@@ -2273,7 +2274,7 @@ impl MemorySyscallState {
         };
         let koid = crate::kernel_objects::cap::alloc_koid();
         let object = crate::kernel_objects::cap::object_key_for_koid(koid);
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid,
             object,
             obj_type,
@@ -2294,7 +2295,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid,
             object,
             obj_type,
@@ -2348,7 +2349,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid: object as u64,
             object,
             obj_type,
@@ -2373,7 +2374,7 @@ impl MemorySyscallState {
                 })
                 .collect::<Vec<_>>();
             for handle in stale {
-                let _ = resources.handles.close(handle, process_object_id);
+                let _ = resources.handles.close(handle);
             }
         }
     }
@@ -2382,7 +2383,7 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             if let Ok(pid) = linux_process::current_pid() {
                 if let Some(handles) = self.process_handles_mut(pid) {
-                    let _ = handles.close(handle, process_object_id);
+                    let _ = handles.close(handle);
                 }
             }
             return;
@@ -2576,7 +2577,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return false;
         };
-        handles.close(handle, process_object_id).is_ok()
+        handles.close(handle).is_ok()
     }
 
     /// Drop the encoded process slot that `publish_created_handle` installed
@@ -2609,6 +2610,9 @@ impl MemorySyscallState {
         peer_object: u32,
         handles: &[u32],
     ) -> ZxResult<Vec<u32>> {
+        if handles_contain_duplicate(handles) {
+            return Err(ZxError::ErrBadHandle);
+        }
         for handle in handles {
             let record = self
                 .lookup_process_handle(src, *handle)
@@ -2640,21 +2644,9 @@ impl MemorySyscallState {
         }
     }
 
-    fn reborn_process_object(value: &ProcessHandleObject, _user: u32) -> ProcessHandleObject {
-        ProcessHandleObject {
-            koid: value.koid,
-            object: value.object,
-            obj_type: value.obj_type,
-            rights: value.rights,
-            owns_object: value.owns_object,
-        }
-    }
-
     fn transfer_within_pid(&mut self, pid: usize, handles: &[u32]) -> ZxResult<Vec<u32>> {
         let table = self.process_handles_mut(pid).ok_or(ZxError::ErrBadHandle)?;
-        table
-            .transfer_within(handles, process_object_id, Self::reborn_process_object)
-            .map_err(namespace_error)
+        table.transfer_within(handles).map_err(namespace_error)
     }
 
     fn transfer_between_pids(
@@ -2684,12 +2676,7 @@ impl MemorySyscallState {
             (&mut right[0].handles, &mut left[dest_index].handles)
         };
         src_handles
-            .transfer_to(
-                dest_handles,
-                handles,
-                process_object_id,
-                Self::reborn_process_object,
-            )
+            .transfer_to(dest_handles, handles)
             .map_err(namespace_error)
     }
 
@@ -4517,13 +4504,24 @@ pub(crate) fn with_raw_object_close<R>(operation: impl FnOnce() -> R) -> R {
     operation()
 }
 
-pub(crate) fn transfer_channel_handles(endpoint_user: u32, handles: &[u32]) -> ZxResult<Vec<u32>> {
+pub(crate) fn transfer_channel_handles_to(peer_object: u32, handles: &[u32]) -> ZxResult<Vec<u32>> {
     let src = linux_process::current_pid().map_err(|_| ZxError::ErrBadHandle)?;
-    let endpoint = el0_resolve_handle(endpoint_user).ok_or(ZxError::ErrBadHandle)?;
-    let peer = channel::channel_table()
-        .peer_endpoint(HandleValue(endpoint))
-        .ok_or(ZxError::ErrBadHandle)?;
-    memory_state().move_user_handles(src, peer.0, handles)
+    memory_state().move_user_handles(src, peer_object, handles)
+}
+
+fn handles_contain_duplicate(handles: &[u32]) -> bool {
+    let mut i = 0;
+    while i < handles.len() {
+        let mut j = i + 1;
+        while j < handles.len() {
+            if handles[i] == handles[j] {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn namespace_error(error: HandleNamespaceError) -> ZxError {
@@ -4639,23 +4637,85 @@ fn security_probe_vmo_cleanup(
 /// Returns true when the original encoded handle resolves again.
 pub(crate) fn security_probe_handle_generation_wrap() -> bool {
     let mut table = HandleNamespace::<u32>::new(1);
-    let Ok(original) = table.insert_encoded(|user| user) else {
+    let Ok(original) = table.insert_encoded(0u32) else {
         return false;
     };
     let mut current = original;
     for _ in 0..PROCESS_HANDLE_GENERATION_MAX {
-        if table.close(current, |value| *value).is_err() {
+        if table.close(current).is_err() {
             return false;
         }
-        current = match table.insert_encoded(|user| user) {
+        current = match table.insert_encoded(0u32) {
             Ok(handle) => handle,
             Err(_) => return false,
         };
         if current == original {
-            return table.lookup(original, |value| *value).is_some();
+            return table.lookup(original).is_some();
         }
     }
-    table.lookup(original, |value| *value).is_some()
+    table.lookup(original).is_some()
+}
+
+pub(crate) struct SecurityTransferDup {
+    pub within_rejected: bool,
+    pub between_rejected: bool,
+    pub kernel_rejected: bool,
+    pub sources_intact: bool,
+    pub dest_unchanged: bool,
+    pub control_moved: bool,
+}
+
+pub(crate) fn security_probe_channel_transfer_dup() -> Option<SecurityTransferDup> {
+    const PID_A: usize = 0x00c0_f1c1;
+    const PID_B: usize = 0x00c0_f1d2;
+    let state = memory_state();
+    if state.process_resources(PID_A).is_some() || state.process_resources(PID_B).is_some() {
+        return None;
+    }
+    let _ = state.process_resources_mut(PID_A);
+    let _ = state.process_resources_mut(PID_B);
+    let outcome = (|| {
+        let h = state
+            .insert_owned_process_handle(PID_A, ObjectType::Vmo, Rights::Transfer as u32)
+            .ok()?;
+        let hc_a = state
+            .insert_owned_process_handle(PID_A, ObjectType::Channel, Rights::Transfer as u32)
+            .ok()?;
+        let hc_b = state
+            .insert_owned_process_handle(PID_B, ObjectType::Channel, Rights::Transfer as u32)
+            .ok()?;
+        let obj_a = state.lookup_process_handle(PID_A, hc_a)?.object;
+        let obj_b = state.lookup_process_handle(PID_B, hc_b)?.object;
+        let dest_before = state.process_resources(PID_B)?.handles.len();
+        let src_before = state.process_resources(PID_A)?.handles.len();
+        let within_rejected = state.move_user_handles(PID_A, obj_a, &[h, h])
+            == Err(ZxError::ErrBadHandle)
+            && state.lookup_process_handle(PID_A, h).is_some();
+        let between_rejected = state.move_user_handles(PID_A, obj_b, &[h, h])
+            == Err(ZxError::ErrBadHandle)
+            && state.lookup_process_handle(PID_A, h).is_some();
+        let kernel_rejected = state.move_user_handles(PID_A, 0xFFFF_FFF0, &[h, h])
+            == Err(ZxError::ErrBadHandle)
+            && state.lookup_process_handle(PID_A, h).is_some();
+        let dest_unchanged = state.process_resources(PID_B)?.handles.len() == dest_before
+            && state.process_resources(PID_A)?.handles.len() == src_before;
+        let sources_intact = state.lookup_process_handle(PID_A, h).is_some();
+        let control = state.move_user_handles(PID_A, obj_b, &[h]);
+        let control_moved = control.as_ref().map(|moved| moved.len() == 1).unwrap_or(false)
+            && state.lookup_process_handle(PID_A, h).is_none();
+        Some(SecurityTransferDup {
+            within_rejected,
+            between_rejected,
+            kernel_rejected,
+            sources_intact,
+            dest_unchanged,
+            control_moved,
+        })
+    })();
+    state
+        .linux_process_resources
+        .retain(|resources| resources.pid != PID_A && resources.pid != PID_B);
+    outcome
 }
 
 pub(crate) fn security_create_process_vmo(pid: usize, rights: u32) -> Result<u32, ()> {
