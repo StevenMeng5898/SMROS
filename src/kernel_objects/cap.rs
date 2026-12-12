@@ -8,6 +8,17 @@
 
 include!("cap_logic_shared.rs");
 
+#[macro_use]
+#[allow(unused_macros)]
+mod ko_rights_for_cap {
+    include!("object_logic_shared.rs");
+}
+
+use alloc::vec::Vec;
+
+include!("cap_arena_logic_shared.rs");
+include!("cap_arena.rs");
+
 use core::sync::atomic::{AtomicU64, Ordering};
 
 static KOIDS: AtomicU64 = AtomicU64::new(KOID_FIRST);

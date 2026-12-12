@@ -16439,3 +16439,631 @@ mod signal_wake_real_protocol {
 }
 
 mod smp_sched;
+mod cap_arena {
+    use std::vec::Vec;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/object_logic_shared.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/cap_arena_logic_shared.rs"
+    ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/kernel_objects/cap_arena.rs"
+    ));
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        *state = x;
+        x
+    }
+
+    fn decode(arena: &CapArena, id: CapId) -> Option<(usize, u32)> {
+        smros_cap_id_decode_body!(id, arena.nodes.len())
+    }
+
+    fn consistent(arena: &CapArena, seed: u64, step: u64) {
+        let audit = arena.audit();
+        let naive = naive_ok(arena);
+        if audit.is_err() || !naive {
+            panic!("seed={seed} step={step} audit={audit:?} naive={naive}");
+        }
+        let stats = audit.unwrap();
+        if stats.nodes != arena.nodes.len() || stats.live + stats.revoked + stats.zombie != arena.used
+        {
+            panic!("seed={seed} step={step} stats={stats:?} used={}", arena.used);
+        }
+    }
+
+    fn naive_ok(arena: &CapArena) -> bool {
+        if !accounting_ok(arena) || !ancestor_ok(arena) {
+            return false;
+        }
+        let mut seen_child = vec![false; arena.nodes.len()];
+        let mut index = 0usize;
+        while index < arena.nodes.len() {
+            let node = arena.nodes[index];
+            if node.state == CapState::Free {
+                if node.children != 0
+                    || node.slot_refs != 0
+                    || node.depth != 0
+                    || node.parent != CAP_LINK_NONE
+                    || node.first_child != CAP_LINK_NONE
+                {
+                    return false;
+                }
+                index += 1;
+                continue;
+            }
+            if node.parent == CAP_LINK_NONE {
+                if node.depth != 0 {
+                    return false;
+                }
+            } else {
+                if node.parent as usize >= arena.nodes.len() {
+                    return false;
+                }
+                let parent = arena.nodes[node.parent as usize];
+                if parent.state == CapState::Free || node.depth != parent.depth + 1 {
+                    return false;
+                }
+                if !smros_ko_rights_subset_body!(node.rights, parent.rights) {
+                    return false;
+                }
+            }
+            let mut child = node.first_child;
+            let mut prev = CAP_LINK_NONE;
+            let mut count = 0u32;
+            let mut guard = 0usize;
+            while child != CAP_LINK_NONE {
+                guard += 1;
+                if guard > arena.nodes.len() || child as usize >= arena.nodes.len() {
+                    return false;
+                }
+                let child_node = arena.nodes[child as usize];
+                if child_node.state == CapState::Free
+                    || child_node.parent != index as u32
+                    || child_node.prev_sibling != prev
+                    || seen_child[child as usize]
+                {
+                    return false;
+                }
+                seen_child[child as usize] = true;
+                prev = child;
+                child = child_node.next_sibling;
+                count += 1;
+            }
+            if count != node.children {
+                return false;
+            }
+            index += 1;
+        }
+        index = 0;
+        while index < arena.nodes.len() {
+            let node = arena.nodes[index];
+            if node.state != CapState::Free && node.parent != CAP_LINK_NONE && !seen_child[index] {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+
+    fn accounting_ok(arena: &CapArena) -> bool {
+        let mut seen = vec![false; arena.nodes.len()];
+        let mut free = 0usize;
+        let mut cur = arena.free_head;
+        let mut guard = 0usize;
+        while cur != CAP_LINK_NONE {
+            guard += 1;
+            if guard > arena.nodes.len() || cur as usize >= arena.nodes.len() || seen[cur as usize] {
+                return false;
+            }
+            seen[cur as usize] = true;
+            let node = arena.nodes[cur as usize];
+            if node.state != CapState::Free || node.retired {
+                return false;
+            }
+            free += 1;
+            cur = node.next_free;
+        }
+        let mut retired = 0usize;
+        let mut used = 0usize;
+        let mut index = 0usize;
+        while index < arena.nodes.len() {
+            let node = arena.nodes[index];
+            if node.retired {
+                retired += 1;
+                if node.state != CapState::Free || seen[index] {
+                    return false;
+                }
+            }
+            if node.state == CapState::Free {
+                if !node.retired && !seen[index] {
+                    return false;
+                }
+            } else {
+                used += 1;
+                if seen[index] {
+                    return false;
+                }
+            }
+            index += 1;
+        }
+        used == arena.used && used + free + retired == arena.nodes.len()
+    }
+
+    fn ancestor_ok(arena: &CapArena) -> bool {
+        let mut index = 0usize;
+        while index < arena.nodes.len() {
+            let node = arena.nodes[index];
+            if node.state != CapState::Free {
+                let mut cur = node.parent;
+                let mut depth = 0u32;
+                let mut rights = node.rights;
+                let mut guard = 0usize;
+                while cur != CAP_LINK_NONE {
+                    guard += 1;
+                    if guard > arena.nodes.len() || cur as usize >= arena.nodes.len() {
+                        return false;
+                    }
+                    let parent = arena.nodes[cur as usize];
+                    if parent.state == CapState::Free
+                        || !smros_ko_rights_subset_body!(rights, parent.rights)
+                    {
+                        return false;
+                    }
+                    rights = parent.rights;
+                    depth += 1;
+                    cur = parent.parent;
+                }
+                if node.depth as u32 != depth {
+                    return false;
+                }
+            }
+            index += 1;
+        }
+        true
+    }
+
+    fn subtree_ids(arena: &CapArena, root: usize) -> Vec<CapId> {
+        let mut ids = Vec::new();
+        let mut stack = Vec::new();
+        stack.push(root as u32);
+        while let Some(idx) = stack.pop() {
+            let node = arena.nodes[idx as usize];
+            ids.push(smros_cap_id_encode_body!(idx, node.gen));
+            let mut child = node.first_child;
+            while child != CAP_LINK_NONE {
+                stack.push(child);
+                child = arena.nodes[child as usize].next_sibling;
+            }
+        }
+        ids
+    }
+
+    fn note_unresolved(arena: &CapArena, live: &mut Vec<CapId>, dead: &mut Vec<CapId>) {
+        let mut kept = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < live.len() {
+            let id = live[cursor];
+            if arena.get(id).is_some() {
+                kept.push(id);
+            } else if !dead.contains(&id) {
+                dead.push(id);
+            }
+            cursor += 1;
+        }
+        *live = kept;
+    }
+
+    fn random_rights(rng: &mut u64) -> u32 {
+        let masks = [0u32, 1, 0b11, 0b111, 0b1111, 0xffff_ffff];
+        masks[(xorshift64(rng) as usize) % masks.len()]
+    }
+
+    fn pick<'a>(ids: &'a [CapId], rng: &mut u64) -> Option<CapId> {
+        if ids.is_empty() {
+            None
+        } else {
+            Some(ids[(xorshift64(rng) as usize) % ids.len()])
+        }
+    }
+
+    fn random_op(arena: &mut CapArena, live: &mut Vec<CapId>, rng: &mut u64) -> Result<(), CapError> {
+        let kind = xorshift64(rng) % 5;
+        if kind == 0 || live.is_empty() {
+            let id = arena.mint_root(
+                xorshift64(rng),
+                xorshift64(rng) as u32,
+                xorshift64(rng) as u8,
+                random_rights(rng),
+                xorshift64(rng) as u32,
+            )?;
+            live.push(id);
+            return Ok(());
+        }
+        let id = pick(live, rng).unwrap();
+        if kind == 1 {
+            let child = arena.derive(id, random_rights(rng), xorshift64(rng) as u32)?;
+            live.push(child);
+            return Ok(());
+        }
+        if kind == 2 {
+            return arena.close(id);
+        }
+        if kind == 3 {
+            arena.revoke(id, xorshift64(rng) % 2 == 0)?;
+            return Ok(());
+        }
+        arena.set_owner(id, xorshift64(rng) as u32)
+    }
+
+    fn run_random(seed: u64, revoke_probe: bool) {
+        let mut rng = seed;
+        let mut arena = CapArena::new(8);
+        let mut live = Vec::new();
+        let mut dead = Vec::new();
+        let mut step = 0u64;
+        while step < 4000 {
+            let before = arena.clone();
+            let outcome = random_op(&mut arena, &mut live, &mut rng);
+            if outcome.is_err() && arena != before {
+                panic!("seed={seed} step={step} failed op changed the arena");
+            }
+            note_unresolved(&arena, &mut live, &mut dead);
+            let mut dead_index = 0usize;
+            while dead_index < dead.len() {
+                if arena.get(dead[dead_index]).is_some() {
+                    panic!("seed={seed} step={step} freed id resolved");
+                }
+                dead_index += 1;
+            }
+            consistent(&arena, seed, step);
+            if revoke_probe && step % 7 == 0 {
+                if let Some(id) = pick(&live, &mut rng) {
+                    let Some((index, _)) = decode(&arena, id) else {
+                        panic!("seed={seed} step={step} live id did not decode");
+                    };
+                    let ids = subtree_ids(&arena, index);
+                    let snapshot = arena.clone();
+                    match arena.revoke(id, false) {
+                        Ok(_) => {
+                            let mut id_index = 0usize;
+                            while id_index < ids.len() {
+                                if arena.get(ids[id_index]).is_some() {
+                                    panic!("seed={seed} step={step} revoked id still resolves");
+                                }
+                                id_index += 1;
+                            }
+                        }
+                        Err(_) => {
+                            if arena != snapshot {
+                                panic!("seed={seed} step={step} failed revoke changed the arena");
+                            }
+                        }
+                    }
+                    note_unresolved(&arena, &mut live, &mut dead);
+                    consistent(&arena, seed, step);
+                }
+            }
+            step += 1;
+        }
+    }
+
+    fn run_seeds(revoke_probe: bool) {
+        let mut seed = 1u64;
+        while seed <= 64 {
+            run_random(seed, revoke_probe);
+            seed += 1;
+        }
+    }
+
+    #[test]
+    fn mint_root_is_live_and_resolves() {
+        let mut arena = CapArena::new(4);
+        let id = arena.mint_root(9, 3, 2, 0b111, 8).unwrap();
+        let view = arena.get(id).unwrap();
+        assert_eq!(view.koid, 9);
+        assert_eq!(view.object, 3);
+        assert_eq!(view.otype, 2);
+        assert_eq!(view.rights, 0b111);
+        assert_eq!(view.owner, 8);
+        assert_ne!(id, CAP_NONE);
+        let stats = arena.audit().unwrap();
+        assert_eq!(stats.live, 1);
+        assert_eq!(stats.nodes, 1);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn derive_requires_subset_rights() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(1, 1, 1, 0b0111, 1).unwrap();
+        let before = arena.clone();
+        assert_eq!(
+            arena.derive(parent, 0b1000, 2),
+            Err(CapError::AccessDenied)
+        );
+        assert_eq!(arena, before);
+        let child = arena.derive(parent, 0b0101, 2).unwrap();
+        assert_eq!(arena.get(child).unwrap().rights, 0b0101);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn derive_from_revoked_or_zombie_fails() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(parent, 0x0f, 1).unwrap();
+        arena.revoke(child, false).unwrap();
+        let before = arena.clone();
+        assert_eq!(arena.derive(child, 0x01, 3), Err(CapError::BadState));
+        assert_eq!(arena, before);
+
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(parent, 0x0f, 1).unwrap();
+        arena.close(parent).unwrap();
+        assert!(arena.get(parent).is_none());
+        assert!(arena.get(child).is_some());
+        let before = arena.clone();
+        assert_eq!(arena.derive(parent, 0x01, 3), Err(CapError::BadState));
+        assert_eq!(arena, before);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn close_leaf_frees_and_bumps_generation() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(1, 1, 1, 1, 1).unwrap();
+        let (index, gen) = decode(&arena, id).unwrap();
+        arena.close(id).unwrap();
+        assert!(arena.get(id).is_none());
+        assert_eq!(arena.nodes[index].state, CapState::Free);
+        assert_eq!(arena.nodes[index].gen, gen + 1);
+        assert_eq!(arena.used, 0);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn close_with_children_becomes_zombie() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(parent, 0x0f, 2).unwrap();
+        let (index, _) = decode(&arena, parent).unwrap();
+        arena.close(parent).unwrap();
+        assert_eq!(arena.nodes[index].state, CapState::Zombie);
+        assert_ne!(arena.nodes[index].state, CapState::Free);
+        assert!(arena.get(parent).is_none());
+        assert!(arena.get(child).is_some());
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn zombie_is_reclaimed_when_its_last_child_closes() {
+        let mut arena = CapArena::new(4);
+        let c1 = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let c2 = arena.derive(c1, 0x7f, 1).unwrap();
+        let c3 = arena.derive(c2, 0x01, 1).unwrap();
+        arena.close(c1).unwrap();
+        arena.close(c2).unwrap();
+        assert!(arena.get(c1).is_none());
+        assert!(arena.get(c2).is_none());
+        assert!(arena.get(c3).is_some());
+        let (i1, _) = decode(&arena, c1).unwrap();
+        assert_eq!(arena.nodes[i1].state, CapState::Zombie);
+        arena.close(c3).unwrap();
+        assert_eq!(arena.used, 0);
+        assert!(arena.get(c1).is_none());
+        assert!(arena.get(c2).is_none());
+        assert!(arena.get(c3).is_none());
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn revoke_marks_every_descendant_at_any_depth() {
+        let mut arena = CapArena::new(8);
+        let mut rights = 0xffffu32;
+        let mut id = arena.mint_root(1, 1, 1, rights, 1).unwrap();
+        let mut depth = 1usize;
+        while depth < 4 {
+            rights >>= 1;
+            id = arena.derive(id, rights, 1).unwrap();
+            depth += 1;
+        }
+        let root = {
+            let mut current = id;
+            loop {
+                let (index, _) = decode(&arena, current).unwrap();
+                if arena.nodes[index].parent == CAP_LINK_NONE {
+                    break current;
+                }
+                let parent = arena.nodes[index].parent;
+                current = smros_cap_id_encode_body!(parent, arena.nodes[parent as usize].gen);
+            }
+        };
+        let (root_index, _) = decode(&arena, root).unwrap();
+        let ids = subtree_ids(&arena, root_index);
+        assert_eq!(ids.len(), 4);
+        assert_eq!(arena.revoke(root, false).unwrap(), 4);
+        let mut cursor = 0usize;
+        while cursor < ids.len() {
+            let (index, _) = decode(&arena, ids[cursor]).unwrap();
+            assert_eq!(arena.nodes[index].state, CapState::Revoked);
+            assert_ne!(arena.nodes[index].state, CapState::Free);
+            assert!(arena.get(ids[cursor]).is_none());
+            cursor += 1;
+        }
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn revoke_keep_root_keeps_the_root_live() {
+        let mut arena = CapArena::new(4);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(root, 0x0f, 1).unwrap();
+        let grand = arena.derive(child, 0x01, 1).unwrap();
+        assert_eq!(arena.revoke(root, true).unwrap(), 2);
+        assert!(arena.get(root).is_some());
+        assert!(arena.get(child).is_none());
+        assert!(arena.get(grand).is_none());
+        let (index, _) = decode(&arena, root).unwrap();
+        assert_eq!(arena.nodes[index].state, CapState::Live);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn revoked_node_held_by_a_slot_is_freed_on_close() {
+        let mut arena = CapArena::new(4);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(root, 0x0f, 1).unwrap();
+        let (index, gen) = decode(&arena, child).unwrap();
+        arena.revoke(child, false).unwrap();
+        assert_eq!(arena.nodes[index].state, CapState::Revoked);
+        assert_eq!(arena.nodes[index].slot_refs, 1);
+        assert!(arena.get(child).is_none());
+        arena.close(child).unwrap();
+        assert_eq!(arena.nodes[index].state, CapState::Free);
+        assert_eq!(arena.nodes[index].gen, gen + 1);
+        assert!(arena.get(child).is_none());
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn stale_cap_id_is_rejected_after_index_reuse() {
+        let mut arena = CapArena::new(1);
+        let first = arena.mint_root(1, 1, 1, 1, 1).unwrap();
+        arena.close(first).unwrap();
+        let second = arena.mint_root(2, 1, 1, 1, 1).unwrap();
+        assert_ne!(first, second);
+        assert!(arena.get(first).is_none());
+        assert_eq!(arena.get(second).unwrap().koid, 2);
+        assert_eq!(arena.close(first), Err(CapError::BadHandle));
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn generation_exhaustion_retires_the_index() {
+        let mut arena = CapArena::new(1);
+        let id = arena.mint_root(1, 1, 1, 1, 1).unwrap();
+        let (index, _) = decode(&arena, id).unwrap();
+        arena.nodes[index].gen = CAP_GEN_MAX;
+        let retired_id = smros_cap_id_encode_body!(index as u32, CAP_GEN_MAX);
+        arena.close(retired_id).unwrap();
+        assert!(arena.nodes[index].retired);
+        assert_eq!(arena.nodes[index].state, CapState::Free);
+        let before = arena.clone();
+        assert_eq!(
+            arena.mint_root(2, 1, 1, 1, 1),
+            Err(CapError::NoMemory)
+        );
+        assert_eq!(arena, before);
+        let stats = arena.audit().unwrap();
+        assert_eq!(stats.retired, 1);
+        assert_eq!(stats.free, 0);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn arena_full_returns_no_memory_and_changes_nothing() {
+        let mut arena = CapArena::new(2);
+        arena.mint_root(1, 1, 1, 1, 1).unwrap();
+        arena.mint_root(2, 1, 1, 1, 1).unwrap();
+        let before = arena.clone();
+        assert_eq!(
+            arena.mint_root(3, 1, 1, 1, 1),
+            Err(CapError::NoMemory)
+        );
+        assert_eq!(arena, before);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn set_owner_changes_only_the_owner() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(4, 5, 6, 7, 8).unwrap();
+        let (index, _) = decode(&arena, id).unwrap();
+        let before = arena.nodes[index];
+        arena.set_owner(id, 99).unwrap();
+        let after = arena.nodes[index];
+        assert_eq!(after.owner, 99);
+        assert_eq!(after.gen, before.gen);
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.koid, before.koid);
+        assert_eq!(after.object, before.object);
+        assert_eq!(after.otype, before.otype);
+        assert_eq!(after.rights, before.rights);
+        assert_eq!(after.parent, before.parent);
+        assert_eq!(after.first_child, before.first_child);
+        assert_eq!(after.children, before.children);
+        assert_eq!(after.slot_refs, before.slot_refs);
+        assert_eq!(after.depth, before.depth);
+        assert_eq!(arena.get(id).unwrap().owner, 99);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn tlc_unsafe_free_counterexample_is_rejected() {
+        let mut arena = CapArena::new(8);
+        let c1 = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let c2 = arena.derive(c1, 0x0f, 1).unwrap();
+        let c4 = arena.derive(c2, 0x01, 1).unwrap();
+        let (i2, _) = decode(&arena, c2).unwrap();
+        let (i4, _) = decode(&arena, c4).unwrap();
+        arena.revoke(c2, false).unwrap();
+        arena.close(c2).unwrap();
+        assert_ne!(arena.nodes[i2].state, CapState::Free);
+        assert_ne!(arena.nodes[i4].state, CapState::Free);
+        assert_eq!(arena.nodes[i4].parent, i2 as u32);
+        assert_eq!(arena.nodes[i2].gen, decode(&arena, c2).unwrap().1);
+        assert!(arena.get(c1).is_some());
+        assert!(arena.get(c2).is_none());
+        assert!(arena.get(c4).is_none());
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn prop_random_ops_preserve_i1_attenuation() {
+        run_seeds(false);
+    }
+
+    #[test]
+    fn prop_random_ops_preserve_i2_shape() {
+        run_seeds(false);
+    }
+
+    #[test]
+    fn prop_random_ops_preserve_i3_no_orphan() {
+        run_seeds(false);
+    }
+
+    #[test]
+    fn prop_revoke_is_transitive_r1() {
+        run_seeds(true);
+    }
+
+    #[test]
+    fn prop_freed_ids_never_resolve_g1() {
+        run_seeds(false);
+    }
+
+    #[test]
+    fn prop_failed_ops_change_nothing_s5() {
+        run_seeds(false);
+    }
+
+    #[test]
+    fn prop_accounting_matches() {
+        run_seeds(false);
+    }
+}

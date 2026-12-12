@@ -159,7 +159,13 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Armed deadline comparison. Serial output and system_reset are not in this file.
 - `src/kernel_objects/cap.rs`
   - 待证明
-    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step.
+    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step. M4-1 起 include 了 arena，尚未被调用。
+- `src/kernel_objects/cap_arena.rs`
+  - 待证明
+    Arena and capability derivation tree. The loops stay here; local decisions are the proved macros. Nothing else in the kernel calls it yet.
+- `src/kernel_objects/cap_arena_logic_shared.rs`
+  - 已证明
+    小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖，精化在 M7。
 - `src/kernel_objects/cap_lock.rs`
   - 公理或可信计算基
     Spinlock trusted computing base for capability globals. SMP replaces this module.
