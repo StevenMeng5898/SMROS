@@ -36,9 +36,9 @@ POSIX_FINAL = (
     "launch-errors=0 timeout=0 scope=selected"
 )
 # Keep this equal to hermes_shell_logic_shared.rs HERMES_SECTEST_ALL_CASES.
-# 95 listed probes plus heap-fork, elf-memsz, vmo-physical-guard,
+# 97 listed probes plus heap-fork, elf-memsz, vmo-physical-guard,
 # process-memory-guard, resource-create-guard, and bti-pin-guard.
-SECTEST_ALL_CASES = 101
+SECTEST_ALL_CASES = 103
 SECTEST_FINAL = f"SECTEST SUMMARY pass={SECTEST_ALL_CASES} fail=0 xfail=0 xpass=0"
 # One late sample may be retried. A larger total fails the campaign.
 NOTIFY_GATE_LATE_MAX = 1
