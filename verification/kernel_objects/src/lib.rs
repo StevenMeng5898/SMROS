@@ -11,6 +11,7 @@ verus! {
 
 include!("../../../src/kernel_objects/object_logic_shared.rs");
 include!("../../../src/kernel_objects/cap_logic_shared.rs");
+include!("../../../src/kernel_objects/cap_arena_logic_shared.rs");
 include!("../../../src/kernel_objects/fifo_logic_shared.rs");
 include!("../../../src/kernel_objects/futex_logic_shared.rs");
 include!("../../../src/kernel_objects/port_logic_shared.rs");
@@ -3542,6 +3543,197 @@ proof fn lemma_kobj_sample_before_mask_can_be_stale(s: KobjCpuModel, to: int)
     ensures
         kobj_model_migrate(s, to).cpu != s.cpu,
 {
+}
+
+pub open spec fn spec_cap_count_prefix(nodes: Seq<u8>, state: u8, end: int) -> int
+    decreases end
+{
+    if end <= 0 || end > nodes.len() {
+        0
+    } else {
+        spec_cap_count_prefix(nodes, state, end - 1) + if nodes[end - 1] == state {
+            1int
+        } else {
+            0int
+        }
+    }
+}
+
+pub open spec fn spec_count(nodes: Seq<u8>, state: u8) -> int {
+    spec_cap_count_prefix(nodes, state, nodes.len() as int)
+}
+
+fn verified_cap_id_encode(index: u32, gen: u32) -> (id: u64)
+    requires
+        index < 0xffff_ffff,
+    ensures
+        id / 0x1_0000_0000 == index as u64 + 1,
+        id % 0x1_0000_0000 == gen as u64,
+{
+    smros_cap_id_encode_body!(index, gen)
+}
+
+fn verified_cap_id_decode(id: u64, len: usize) -> (r: Option<(usize, u32)>)
+    ensures
+        match r {
+            None => id / 0x1_0000_0000 == 0 || id / 0x1_0000_0000 > len as u64,
+            Some((i, g)) => i as u64 + 1 == id / 0x1_0000_0000 && g as u64 == id % 0x1_0000_0000,
+        },
+        r is None <==> id / 0x1_0000_0000 == 0 || id / 0x1_0000_0000 > len as u64,
+{
+    smros_cap_id_decode_body!(id, len)
+}
+
+proof fn lemma_cap_id_injective(i1: u64, g1: u64, i2: u64, g2: u64)
+    requires
+        i1 < 0xffff_ffff,
+        i2 < 0xffff_ffff,
+        g1 <= 0xffff_ffff,
+        g2 <= 0xffff_ffff,
+        0x1_0000_0000u64 * (i1 + 1) + g1 == 0x1_0000_0000u64 * (i2 + 1) + g2,
+    ensures
+        i1 == i2 && g1 == g2,
+{
+    assert(i1 == i2 && g1 == g2) by (bit_vector)
+        requires
+            i1 < 0xffff_ffffu64,
+            i2 < 0xffff_ffffu64,
+            g1 <= 0xffff_ffffu64,
+            g2 <= 0xffff_ffffu64,
+            0x1_0000_0000u64 * (i1 + 1) + g1 == 0x1_0000_0000u64 * (i2 + 1) + g2,
+    ;
+}
+
+fn verified_cap_gen_step(gen: u32, max: u32) -> (r: Option<u32>)
+    requires
+        1 <= gen <= max,
+    ensures
+        r is None <==> gen == max,
+        match r {
+            Some(next) => next == gen + 1,
+            None => gen == max,
+        },
+{
+    smros_cap_gen_step_body!(gen, max)
+}
+
+fn verified_cap_derive_rights(requested: u32, existing: u32) -> (ok: bool)
+    ensures
+        ok == ((requested & !existing) == 0),
+{
+    smros_ko_rights_subset_body!(requested, existing)
+}
+
+proof fn lemma_derive_chain_attenuates(a: u32, b: u32, c: u32)
+    requires
+        (a & !b) == 0,
+        (b & !c) == 0,
+    ensures
+        (a & !c) == 0,
+{
+    assert((a & !c) == 0) by (bit_vector)
+        requires
+            (a & !b) == 0u32,
+            (b & !c) == 0u32,
+    ;
+}
+
+fn verified_cap_release_decision(slot_refs_after: u16, children: u32) -> (d: u8)
+    ensures
+        slot_refs_after > 0 ==> d == 0,
+        slot_refs_after == 0 && children == 0 ==> d == 1,
+        slot_refs_after == 0 && children > 0 ==> d == 2,
+        children > 0 ==> d != 1,
+{
+    smros_cap_release_decision_body!(slot_refs_after, children)
+}
+
+spec fn cap_audit_local(
+    state: u8,
+    retired: bool,
+    slot_refs: u16,
+    children: u32,
+    depth: u16,
+    parent: u32,
+    rights: u32,
+    parent_state: u8,
+    parent_rights: u32,
+    parent_depth: u16,
+    has_parent: bool,
+) -> bool {
+    let state_ok = state <= 3u8;
+    let retired_ok = !retired || state == 0u8;
+    let live_ok = state != 1u8 || slot_refs > 0;
+    let zombie_ok = state != 3u8 || (slot_refs == 0 && children > 0);
+    let free_ok = state != 0u8
+        || (slot_refs == 0 && children == 0 && depth == 0 && parent == 0xffff_ffffu32);
+    let root_ok = has_parent || (parent == 0xffff_ffffu32 && (state == 0u8 || depth == 0));
+    let parent_ok = !has_parent
+        || (parent != 0xffff_ffffu32
+            && state != 0u8
+            && parent_state != 0u8
+            && (depth as u32) == (parent_depth as u32) + 1
+            && (rights & !parent_rights) == 0);
+    state_ok && retired_ok && live_ok && zombie_ok && free_ok && root_ok && parent_ok
+}
+
+fn verified_cap_audit_node(
+    state: u8,
+    retired: bool,
+    slot_refs: u16,
+    children: u32,
+    depth: u16,
+    parent: u32,
+    rights: u32,
+    parent_state: u8,
+    parent_rights: u32,
+    parent_depth: u16,
+    has_parent: bool,
+) -> (ok: bool)
+    ensures
+        ok == cap_audit_local(
+            state,
+            retired,
+            slot_refs,
+            children,
+            depth,
+            parent,
+            rights,
+            parent_state,
+            parent_rights,
+            parent_depth,
+            has_parent,
+        ),
+{
+    smros_cap_audit_node_body!(
+        state,
+        retired,
+        slot_refs,
+        children,
+        depth,
+        parent,
+        rights,
+        parent_state,
+        parent_rights,
+        parent_depth,
+        has_parent
+    )
+}
+
+fn verified_cap_count_state(nodes: &Vec<u8>, state: u8) -> (n: usize)
+    requires
+        nodes.len() < usize::MAX,
+    ensures
+        n as int == spec_count(nodes@, state),
+{
+    smros_cap_count_state_body!(verus_exec_expr, nodes, state, i, n, [
+        invariant
+            i <= nodes.len(),
+            n <= i,
+            nodes.len() < usize::MAX,
+            n as int == spec_cap_count_prefix(nodes@, state, i as int),
+        decreases nodes.len() - i,
+    ])
 }
 
 } // verus!
