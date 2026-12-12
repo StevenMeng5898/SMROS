@@ -107,6 +107,7 @@ pub use crate::kernel_objects::{
 };
 
 include!("handle_namespace_logic_shared.rs");
+include!("handle_namespace.rs");
 include!("memory_state_logic_shared.rs");
 
 const LINUX_MAX_PROCESS_FDS: usize = 1024;

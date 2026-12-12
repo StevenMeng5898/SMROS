@@ -61,14 +61,6 @@ impl<T> HandleNamespace<T> {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(|slot| slot.value.is_none())
-    }
-
     pub fn free_slots(&self) -> usize {
         let holes = self
             .slots
@@ -81,19 +73,6 @@ impl<T> HandleNamespace<T> {
 
     pub fn slots(&self) -> &[HandleSlot<T>] {
         &self.slots
-    }
-
-    pub fn try_clone(&self) -> Result<Self, ()>
-    where
-        T: Clone,
-    {
-        let mut slots = Vec::new();
-        slots.try_reserve_exact(self.slots.len()).map_err(|_| ())?;
-        slots.extend_from_slice(&self.slots);
-        Ok(Self {
-            slots,
-            limit: self.limit,
-        })
     }
 }
 
@@ -108,37 +87,12 @@ impl<T: Copy> HandleNamespace<T> {
         slot.value.as_ref()
     }
 
-    /// Kernel-internal scan for an adopted object id. User lookup does not call this.
-    pub fn find_by_object(&self, object: u32, object_id: impl Fn(&T) -> u32) -> Option<&T> {
-        self.slots.iter().find_map(|slot| {
-            slot.value
-                .as_ref()
-                .filter(|value| !slot.retired && object_id(value) == object)
-        })
-    }
-
-    pub fn encoded_handle_for_object(&self, object: u32, object_id: impl Fn(&T) -> u32) -> Option<u32> {
-        self.slots.iter().enumerate().find_map(|(index, slot)| {
-            let value = slot.value.as_ref()?;
-            if slot.retired || object_id(value) != object {
-                return None;
-            }
-            encode_process_handle(index, slot.generation)
-        })
-    }
-
     pub fn insert_encoded(&mut self, make: impl FnOnce(u32) -> T) -> Result<u32, HandleNamespaceError> {
         let index = self.reserve_slot()?;
         let generation = self.slots[index].generation;
         let handle = encode_process_handle(index, generation).ok_or(HandleNamespaceError::Invalid)?;
         self.slots[index].value = Some(make(handle));
         Ok(handle)
-    }
-
-    pub fn insert_external(&mut self, value: T) -> Result<(), HandleNamespaceError> {
-        let index = self.reserve_slot()?;
-        self.slots[index].value = Some(value);
-        Ok(())
     }
 
     pub fn close(&mut self, handle: u32, object_id: impl Fn(&T) -> u32) -> Result<T, HandleNamespaceError> {
@@ -153,25 +107,6 @@ impl<T: Copy> HandleNamespace<T> {
         {
             return Err(HandleNamespaceError::Missing);
         }
-        self.take_slot(index)
-    }
-
-    pub fn close_by_object(
-        &mut self,
-        object: u32,
-        object_id: impl Fn(&T) -> u32,
-    ) -> Result<T, HandleNamespaceError> {
-        let index = self
-            .slots
-            .iter()
-            .position(|slot| {
-                !slot.retired
-                    && slot
-                        .value
-                        .as_ref()
-                        .is_some_and(|value| object_id(value) == object)
-            })
-            .ok_or(HandleNamespaceError::Missing)?;
         self.take_slot(index)
     }
 

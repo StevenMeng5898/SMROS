@@ -15165,6 +15165,10 @@ mod handle_namespace {
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/syscall/handle_namespace_logic_shared.rs"
     ));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/handle_namespace.rs"
+    ));
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Object {
@@ -15395,6 +15399,40 @@ mod handle_namespace {
         assert!(decode_process_handle(parent_next).is_some());
         assert_ne!(parent_next, 0x8000_0000);
         assert_ne!(child_next, 0x8000_0001);
+    }
+
+    #[test]
+    fn for_each_value_visits_only_occupied_slots() {
+        let mut table = HandleNamespace::new(8);
+        let first = table.insert_encoded(|user| user).unwrap();
+        let second = table.insert_encoded(|user| user).unwrap();
+        let third = table.insert_encoded(|user| user).unwrap();
+        table.close(second, |_| 0).unwrap();
+        let mut seen = Vec::new();
+        table.for_each_value(|index, generation, value| seen.push((index, generation, *value)));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], (0, table.slots()[0].generation, first));
+        assert_eq!(seen[1], (2, table.slots()[2].generation, third));
+        assert!(table.slots()[1].value.is_none());
+    }
+
+    #[test]
+    fn for_each_value_mut_edits_in_place_and_keeps_generations() {
+        let mut table = HandleNamespace::new(4);
+        let handle = table.insert_encoded(|_| 7u32).unwrap();
+        let before: Vec<_> = table
+            .slots()
+            .iter()
+            .map(|slot| (slot.generation, slot.retired, slot.value.is_some()))
+            .collect();
+        table.for_each_value_mut(|value| *value += 1);
+        assert_eq!(table.lookup(handle, |_| 0), Some(&8));
+        let after: Vec<_> = table
+            .slots()
+            .iter()
+            .map(|slot| (slot.generation, slot.retired, slot.value.is_some()))
+            .collect();
+        assert_eq!(before, after);
     }
 }
 
