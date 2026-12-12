@@ -262,6 +262,9 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/syscall/handle_namespace_logic_shared.rs`
   - 待证明
     The Vec slot table is not in the Verus AST. `verified_handle_next_generation` returns `None` exactly at `gen_max` and otherwise `generation + 1`. `handle_encode_decode_round_trip` checks the prefix `0x4000_0000`, the index, and the generation. `handle_encode_injective` is the injectivity lemma. `lookup` and `close` call `smros_handle_generation_matches_body` and do not scan by object id. Object-id scans moved to `handle_namespace.rs`.
+- `src/syscall/handle_namespace_macros.rs`
+  - 待证明
+    句柄表的查找、关闭、插入和转移宏。M3-3 和 M3-4 把它们迁进共享文件后删除本文件。
 - `src/syscall/handle_namespace.rs`
   - 待证明
     按对象 id 线性扫描、整表克隆和外部槽插入。内核与主机 UT 专用，不进 Verus；M5 统一入口后删除或改写。

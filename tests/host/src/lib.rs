@@ -15177,53 +15177,45 @@ mod handle_namespace {
         rights: u32,
     }
 
-    fn object_id(object: &Object) -> u32 {
-        object.object
-    }
-
-    fn reborn(value: &Object, _user: u32) -> Object {
-        *value
-    }
-
     #[test]
     fn reused_slot_rejects_the_previous_handle_value() {
         let mut table = HandleNamespace::new(4);
         let first = table
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
-        assert!(table.lookup(first, object_id).is_some());
-        table.close(first, object_id).unwrap();
-        assert!(table.lookup(first, object_id).is_none());
+        assert!(table.lookup(first).is_some());
+        table.close(first).unwrap();
+        assert!(table.lookup(first).is_none());
         let second = table
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
         assert_ne!(first, second);
-        assert!(table.lookup(first, object_id).is_none());
-        assert_eq!(table.lookup(second, object_id).unwrap().object, second);
+        assert!(table.lookup(first).is_none());
+        assert_eq!(table.lookup(second).unwrap().object, 1);
     }
 
     #[test]
     fn another_process_table_does_not_authorize_a_handle() {
         let mut owner = HandleNamespace::new(4);
-        let foreign = HandleNamespace::new(4);
+        let foreign = HandleNamespace::<Object>::new(4);
         let handle = owner
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
-        assert!(owner.lookup(handle, object_id).is_some());
-        assert!(foreign.lookup(handle, object_id).is_none());
-        assert!(foreign.lookup(0x1000, object_id).is_none());
+        assert!(owner.lookup(handle).is_some());
+        assert!(foreign.lookup(handle).is_none());
+        assert!(foreign.lookup(0x1000).is_none());
     }
 
     #[test]
@@ -15231,41 +15223,42 @@ mod handle_namespace {
         let mut source = HandleNamespace::new(2);
         let mut dest = HandleNamespace::new(1);
         let handle = source
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 3,
                 rights: 0b111,
             })
             .unwrap();
         let _filled = dest
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 1,
             })
             .unwrap();
         let before = source.clone();
+        let dest_before = dest.clone();
         let error = source
-            .transfer_to(&mut dest, &[handle], object_id, reborn)
+            .transfer_to(&mut dest, &[handle])
             .unwrap_err();
         assert_eq!(error, HandleNamespaceError::Full);
         assert_eq!(source, before);
-        assert!(source.lookup(handle, object_id).is_some());
+        assert_eq!(dest, dest_before);
     }
 
     #[test]
     fn same_table_transfer_keeps_the_source_when_no_free_slot_exists() {
         let mut table = HandleNamespace::new(1);
         let handle = table
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 3,
                 rights: 0b111,
             })
             .unwrap();
         let before = table.clone();
         let error = table
-            .transfer_within(&[handle], object_id, reborn)
+            .transfer_within(&[handle])
             .unwrap_err();
         assert_eq!(error, HandleNamespaceError::Full);
         assert_eq!(table, before);
@@ -15305,23 +15298,23 @@ mod handle_namespace {
     fn encoded_handles_still_match_across_fork_clones() {
         let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
         let _seeded = parent
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
         let mut child = parent.try_clone().unwrap();
         let parent_handle = parent
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
         let child_handle = child
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
@@ -15335,31 +15328,31 @@ mod handle_namespace {
     fn f2_generation_retires_instead_of_reviving_a_closed_handle() {
         let mut table = HandleNamespace::new(1);
         let original = table
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 0b111,
             })
             .unwrap();
         let mut current = original;
         for _ in 1..PROCESS_HANDLE_GENERATION_MAX {
-            table.close(current, object_id).unwrap();
+            table.close(current).unwrap();
             current = table
-                .insert_encoded(|user| Object {
-                    object: user,
+                .insert_encoded(Object {
+                    object: 1,
                     obj_type: 1,
                     rights: 0b111,
                 })
                 .unwrap();
             assert_ne!(current, original);
         }
-        table.close(current, object_id).unwrap();
-        assert!(table.lookup(original, object_id).is_none());
-        assert!(table.lookup(current, object_id).is_none());
+        table.close(current).unwrap();
+        assert!(table.lookup(original).is_none());
+        assert!(table.lookup(current).is_none());
         assert_eq!(
             table
-                .insert_encoded(|user| Object {
-                    object: user,
+                .insert_encoded(Object {
+                    object: 1,
                     obj_type: 1,
                     rights: 0b111,
                 })
@@ -15374,23 +15367,23 @@ mod handle_namespace {
     fn fork_clone_mints_the_same_encoded_handle_for_the_next_slot() {
         let mut parent = HandleNamespace::new(PROCESS_HANDLE_SLOTS);
         let _seed = parent
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 1,
             })
             .unwrap();
         let mut child = parent.try_clone().unwrap();
         let parent_next = parent
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 1,
             })
             .unwrap();
         let child_next = child
-            .insert_encoded(|user| Object {
-                object: user,
+            .insert_encoded(Object {
+                object: 1,
                 obj_type: 1,
                 rights: 1,
             })
@@ -15404,29 +15397,30 @@ mod handle_namespace {
     #[test]
     fn for_each_value_visits_only_occupied_slots() {
         let mut table = HandleNamespace::new(8);
-        let first = table.insert_encoded(|user| user).unwrap();
-        let second = table.insert_encoded(|user| user).unwrap();
-        let third = table.insert_encoded(|user| user).unwrap();
-        table.close(second, |_| 0).unwrap();
+        let first = table.insert_encoded(11u32).unwrap();
+        let second = table.insert_encoded(22u32).unwrap();
+        let third = table.insert_encoded(33u32).unwrap();
+        table.close(second).unwrap();
         let mut seen = Vec::new();
         table.for_each_value(|index, generation, value| seen.push((index, generation, *value)));
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0], (0, table.slots()[0].generation, first));
-        assert_eq!(seen[1], (2, table.slots()[2].generation, third));
+        assert_eq!(seen[0], (0, table.slots()[0].generation, 11));
+        assert_eq!(seen[1], (2, table.slots()[2].generation, 33));
+        let _ = (first, third);
         assert!(table.slots()[1].value.is_none());
     }
 
     #[test]
     fn for_each_value_mut_edits_in_place_and_keeps_generations() {
         let mut table = HandleNamespace::new(4);
-        let handle = table.insert_encoded(|_| 7u32).unwrap();
+        let handle = table.insert_encoded(7u32).unwrap();
         let before: Vec<_> = table
             .slots()
             .iter()
             .map(|slot| (slot.generation, slot.retired, slot.value.is_some()))
             .collect();
         table.for_each_value_mut(|value| *value += 1);
-        assert_eq!(table.lookup(handle, |_| 0), Some(&8));
+        assert_eq!(table.lookup(handle), Some(&8));
         let after: Vec<_> = table
             .slots()
             .iter()
@@ -15434,6 +15428,77 @@ mod handle_namespace {
             .collect();
         assert_eq!(before, after);
     }
+    #[test]
+    fn transfer_rejects_a_repeated_handle_and_changes_nothing() {
+        let mut source = HandleNamespace::new(4);
+        let mut dest = HandleNamespace::new(4);
+        let handle = source.insert_encoded(Object { object: 3, obj_type: 1, rights: 1 }).unwrap();
+        let before = source.clone();
+        let dest_before = dest.clone();
+        let error = source.transfer_to(&mut dest, &[handle, handle]).unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Missing);
+        assert_eq!(source, before);
+        assert_eq!(dest, dest_before);
+    }
+
+    #[test]
+    fn same_table_transfer_rejects_a_repeated_handle() {
+        let mut table = HandleNamespace::new(4);
+        let handle = table.insert_encoded(Object { object: 3, obj_type: 1, rights: 1 }).unwrap();
+        let before = table.clone();
+        let error = table.transfer_within(&[handle, handle]).unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Missing);
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn insert_failure_leaves_the_table_identical() {
+        let mut table = HandleNamespace::new(1);
+        table.insert_encoded(Object { object: 1, obj_type: 1, rights: 1 }).unwrap();
+        let before = table.clone();
+        assert_eq!(
+            table.insert_encoded(Object { object: 2, obj_type: 1, rights: 1 }).unwrap_err(),
+            HandleNamespaceError::Full
+        );
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn close_of_a_stale_generation_changes_nothing() {
+        let mut table = HandleNamespace::new(2);
+        let handle = table.insert_encoded(Object { object: 1, obj_type: 1, rights: 1 }).unwrap();
+        table.close(handle).unwrap();
+        let before = table.clone();
+        assert_eq!(table.close(handle).unwrap_err(), HandleNamespaceError::Missing);
+        assert_eq!(table, before);
+    }
+
+    #[test]
+    fn transfer_moves_each_value_exactly_once() {
+        let mut source = HandleNamespace::new(4);
+        let mut dest = HandleNamespace::new(4);
+        let first = source.insert_encoded(Object { object: 11, obj_type: 1, rights: 1 }).unwrap();
+        let second = source.insert_encoded(Object { object: 22, obj_type: 1, rights: 1 }).unwrap();
+        let created = source.transfer_to(&mut dest, &[first, second]).unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(source.lookup(first).is_none());
+        assert!(source.lookup(second).is_none());
+        let mut values = Vec::new();
+        dest.for_each_value(|_index, _generation, value| values.push(value.object));
+        values.sort();
+        assert_eq!(values, vec![11, 22]);
+    }
+
+    #[test]
+    fn macro_literals_match_the_handle_constants() {
+        assert_eq!(PROCESS_HANDLE_PREFIX, 0x4000_0000);
+        assert_eq!(PROCESS_HANDLE_PREFIX_MASK, 0xC000_0000);
+        assert_eq!(PROCESS_HANDLE_INDEX_MASK, 0x3ff);
+        assert_eq!(PROCESS_HANDLE_INDEX_BITS, 10);
+        assert_eq!(PROCESS_HANDLE_SLOTS, 1024);
+        assert_eq!(PROCESS_HANDLE_GENERATION_MAX, 0x000f_ffff);
+    }
+
 }
 
 mod cap_koid {

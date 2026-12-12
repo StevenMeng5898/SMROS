@@ -2259,7 +2259,7 @@ impl MemorySyscallState {
     fn lookup_process_handle(&self, pid: usize, handle: u32) -> Option<ProcessHandleObject> {
         self.process_resources(pid)?
             .handles
-            .lookup(handle, process_object_id)
+            .lookup(handle)
             .copied()
     }
 
@@ -2274,7 +2274,7 @@ impl MemorySyscallState {
         };
         let koid = crate::kernel_objects::cap::alloc_koid();
         let object = crate::kernel_objects::cap::object_key_for_koid(koid);
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid,
             object,
             obj_type,
@@ -2295,7 +2295,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid,
             object,
             obj_type,
@@ -2349,7 +2349,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        handles.insert_encoded(|_user| ProcessHandleObject {
+        handles.insert_encoded(ProcessHandleObject {
             koid: object as u64,
             object,
             obj_type,
@@ -2374,7 +2374,7 @@ impl MemorySyscallState {
                 })
                 .collect::<Vec<_>>();
             for handle in stale {
-                let _ = resources.handles.close(handle, process_object_id);
+                let _ = resources.handles.close(handle);
             }
         }
     }
@@ -2383,7 +2383,7 @@ impl MemorySyscallState {
         if crate::syscall::uaccess::el0_syscall_active() {
             if let Ok(pid) = linux_process::current_pid() {
                 if let Some(handles) = self.process_handles_mut(pid) {
-                    let _ = handles.close(handle, process_object_id);
+                    let _ = handles.close(handle);
                 }
             }
             return;
@@ -2577,7 +2577,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return false;
         };
-        handles.close(handle, process_object_id).is_ok()
+        handles.close(handle).is_ok()
     }
 
     /// Drop the encoded process slot that `publish_created_handle` installed
@@ -2644,21 +2644,9 @@ impl MemorySyscallState {
         }
     }
 
-    fn reborn_process_object(value: &ProcessHandleObject, _user: u32) -> ProcessHandleObject {
-        ProcessHandleObject {
-            koid: value.koid,
-            object: value.object,
-            obj_type: value.obj_type,
-            rights: value.rights,
-            owns_object: value.owns_object,
-        }
-    }
-
     fn transfer_within_pid(&mut self, pid: usize, handles: &[u32]) -> ZxResult<Vec<u32>> {
         let table = self.process_handles_mut(pid).ok_or(ZxError::ErrBadHandle)?;
-        table
-            .transfer_within(handles, process_object_id, Self::reborn_process_object)
-            .map_err(namespace_error)
+        table.transfer_within(handles).map_err(namespace_error)
     }
 
     fn transfer_between_pids(
@@ -2688,12 +2676,7 @@ impl MemorySyscallState {
             (&mut right[0].handles, &mut left[dest_index].handles)
         };
         src_handles
-            .transfer_to(
-                dest_handles,
-                handles,
-                process_object_id,
-                Self::reborn_process_object,
-            )
+            .transfer_to(dest_handles, handles)
             .map_err(namespace_error)
     }
 
@@ -4654,23 +4637,23 @@ fn security_probe_vmo_cleanup(
 /// Returns true when the original encoded handle resolves again.
 pub(crate) fn security_probe_handle_generation_wrap() -> bool {
     let mut table = HandleNamespace::<u32>::new(1);
-    let Ok(original) = table.insert_encoded(|user| user) else {
+    let Ok(original) = table.insert_encoded(0u32) else {
         return false;
     };
     let mut current = original;
     for _ in 0..PROCESS_HANDLE_GENERATION_MAX {
-        if table.close(current, |value| *value).is_err() {
+        if table.close(current).is_err() {
             return false;
         }
-        current = match table.insert_encoded(|user| user) {
+        current = match table.insert_encoded(0u32) {
             Ok(handle) => handle,
             Err(_) => return false,
         };
         if current == original {
-            return table.lookup(original, |value| *value).is_some();
+            return table.lookup(original).is_some();
         }
     }
-    table.lookup(original, |value| *value).is_some()
+    table.lookup(original).is_some()
 }
 
 pub(crate) struct SecurityTransferDup {
