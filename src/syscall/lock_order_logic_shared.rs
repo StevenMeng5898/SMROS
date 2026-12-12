@@ -1,6 +1,7 @@
-// Unique global lock rank: kobj → MEM → task_rt → process_rt → sched.
+// Unique global lock rank: kobj → MEM → task_rt → process_rt → sched → cap.
 // MEM is reserved for a future `MEMORY_SYSCALL_STATE` lock (O2-S2). No kernel
-// lock takes it yet. Cap is a separate class and must not nest with the others.
+// lock takes it yet. Cap is the innermost leaf: any lower rank may be held
+// when it is taken, and nothing registered may be taken while it is held.
 //
 // N-6 hotfix (F1): kobj is the OUTERMOST rank. Object-table methods run
 // `el0_resolve_handle` under the kobj guard, which takes task_rt then
@@ -38,19 +39,17 @@ const _: () = {
 };
 
 /// `held` is a bitmask of ranks already owned on this CPU. `next` is one rank.
-/// Held ranks must all be strictly less than `next`. Cap is exclusive. The
-/// same lock cannot re-enter.
+/// Every held rank must be strictly below `next`. Cap (32) is the innermost
+/// leaf, so the same comparison covers it. The same lock cannot re-enter.
 #[allow(unused_macros)]
 macro_rules! smros_lock_order_allows_body {
     ($held:expr, $next:expr) => {{
         let held = $held;
         let next = $next;
-        if next == 0 || (next & next.wrapping_sub(1)) != 0 {
+        if next == 0 || next > 32u8 || (next & next.wrapping_sub(1)) != 0 {
             false
         } else if held & next != 0 {
             false
-        } else if next == 32u8 || held & 32u8 != 0 {
-            held == 0 && next == 32u8
         } else {
             held < next
         }

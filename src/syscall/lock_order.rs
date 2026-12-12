@@ -1,5 +1,5 @@
 //! Runtime lock-order tracker. Panic on inverted ranks
-//! (`kobj → MEM → task_rt → process_rt → SCHED_LOCK`; cap is exclusive).
+//! (`kobj → MEM → task_rt → process_rt → SCHED_LOCK → cap`; cap is the innermost leaf).
 //! MEM is reserved and not acquired yet.
 //! `assert_not_held` rejects a rank held across wake / block / schedule.
 

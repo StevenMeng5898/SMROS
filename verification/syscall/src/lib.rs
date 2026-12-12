@@ -2798,9 +2798,8 @@ fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
         (next & next.wrapping_sub(1)) != 0 ==> !out,
         held & next != 0 ==> !out,
         held & 32u8 != 0 ==> !out,
-        next == 32u8 && out ==> held == 0,
-        next == 32u8 && held != 0 ==> !out,
-        out && next != 32u8 ==> held < next,
+        out ==> held < next,
+        next == 32u8 && (held & 32u8) == 0 && held < 32u8 && (next & next.wrapping_sub(1)) == 0 ==> out,
         // MEM (rank 2) sits strictly between kobj (1) and task (4).
         next == 2u8 && out ==> (held == 0 || held == 1u8),
         next == 1u8 && held != 0 ==> !out,
@@ -2815,6 +2814,9 @@ fn verified_lock_order_allows(held: u8, next: u8) -> (out: bool)
                 && (held & 32u8) == 0u8
             )
         ) by (bit_vector);
+        assert((next == 32u8 && held == 3u8) ==> (held & next) == 0u8) by (bit_vector);
+        assert((held & 32u8) != 0 ==> held >= 32u8) by (bit_vector);
+        assert(held >= 32u8 && next <= 32u8 ==> !(held < next));
     }
     smros_lock_order_allows_body!(held, next)
 }

@@ -757,6 +757,21 @@ def audit_production_macro_mutants(bin_path, env):
         if kind != "killed":
             status |= fail(f"lock-order <= mutant survived ({kind})")
         lock_path.write_text(lock_original)
+        leaf_mutant = "held & !32u8 < next"
+        assert lock_needle in lock_original
+        lock_path.write_text(lock_original.replace(lock_needle, leaf_mutant, 1))
+        code, out = run_verus(
+            bin_path,
+            HARNESS["verus-syscall.log"],
+            "verified_lock_order_allows",
+            env,
+            timeout=90,
+        )
+        kind = classify(code, out)
+        print(f"cap-leaf-allows-nesting {kind}")
+        if kind != "killed":
+            status |= fail(f"cap-leaf-allows-nesting mutant survived ({kind})")
+        lock_path.write_text(lock_original)
         precheck_path.write_text(
             precheck_original.replace(precheck_needle, precheck_mutant, 1)
         )

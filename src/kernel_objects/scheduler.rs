@@ -1118,6 +1118,10 @@ impl Scheduler {
             crate::syscall::lock_order::LOCK_RANK_KOBJ,
             "block",
         );
+        crate::syscall::lock_order::assert_not_held(
+            crate::syscall::lock_order::LOCK_RANK_CAP,
+            "block",
+        );
         let cpu = self
             .threads
             .get(id.0)
@@ -1172,6 +1176,10 @@ impl Scheduler {
     fn wake_step(&mut self, id: ThreadId, post_token: bool) -> SchedWake {
         crate::syscall::lock_order::assert_not_held(
             crate::syscall::lock_order::LOCK_RANK_KOBJ,
+            "wake",
+        );
+        crate::syscall::lock_order::assert_not_held(
+            crate::syscall::lock_order::LOCK_RANK_CAP,
             "wake",
         );
         let cpu = self
@@ -2590,6 +2598,10 @@ extern "C" fn idle_thread_entry() -> ! {
 pub fn schedule() {
     crate::syscall::lock_order::assert_not_held(
         crate::syscall::lock_order::LOCK_RANK_KOBJ,
+        "schedule",
+    );
+    crate::syscall::lock_order::assert_not_held(
+        crate::syscall::lock_order::LOCK_RANK_CAP,
         "schedule",
     );
     schedule_on_cpu(current_logical_cpu());
