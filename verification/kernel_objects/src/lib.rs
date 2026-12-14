@@ -3737,3 +3737,958 @@ fn verified_cap_count_state(nodes: &Vec<u8>, state: u8) -> (n: usize)
 }
 
 } // verus!
+
+verus! {
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CapModelNode {
+    pub present: bool,
+    pub gen: u32,
+    pub state: u8,
+    pub koid: u64,
+    pub object: u32,
+    pub otype: u8,
+    pub rights: u32,
+    pub owner: u32,
+    pub parent: u32,
+    pub depth: u16,
+    pub children: u32,
+    pub slot_refs: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CapShadowSlot {
+    pub pid: u32,
+    pub handle: u32,
+    pub cap: u64,
+    pub koid: u64,
+    pub object: u32,
+    pub otype: u8,
+    pub rights: u32,
+}
+
+include!("../../../src/kernel_objects/cap_shadow_model_shared.rs");
+include!("../../../src/kernel_objects/cap_shadow_policy_logic_shared.rs");
+
+fn verified_cap_close_slot_policy(cap: u64, arena_ok: bool) -> (drop_slot: bool)
+    ensures
+        drop_slot == (cap == 0 || arena_ok),
+{
+    smros_cap_close_slot_policy_body!(cap, arena_ok)
+}
+
+fn verified_cap_error_namespace(tag: u8) -> (out: u8)
+    ensures
+        tag == 2u8 ==> out == 2u8,
+        tag == 0u8 ==> out == 3u8,
+        tag != 2u8 && tag != 0u8 ==> out == 4u8,
+{
+    smros_cap_error_namespace_body!(tag)
+}
+
+pub open spec fn cm_id(i: int, gen: u32) -> u64 {
+    ((i + 1) * 0x1_0000_0000int + gen as int) as u64
+}
+
+pub open spec fn cm_live(n: CapModelNode) -> bool {
+    n.present && n.state == 1u8
+}
+
+/// I1: every present non-root node has a present parent whose rights contain its rights.
+pub open spec fn cm_i1(nodes: Seq<CapModelNode>) -> bool {
+    forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present && nodes[i].parent != 0xFFFF_FFFFu32 ==>
+        nodes[i].parent < nodes.len()
+        && nodes[nodes[i].parent as int].present
+        && (nodes[i].rights & !nodes[nodes[i].parent as int].rights) == 0
+}
+
+/// I2: roots have depth 0; non-roots sit one level below a present parent.
+pub open spec fn cm_i2(nodes: Seq<CapModelNode>) -> bool {
+    forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present ==>
+        if nodes[i].parent == 0xFFFF_FFFFu32 {
+            nodes[i].depth == 0
+        } else {
+            nodes[i].parent < nodes.len()
+            && nodes[nodes[i].parent as int].present
+            && nodes[i].depth as int == nodes[nodes[i].parent as int].depth as int + 1
+        }
+}
+
+pub open spec fn cm_child_count(nodes: Seq<CapModelNode>, p: int, hi: int) -> int
+    decreases hi
+{
+    if hi <= 0 {
+        0
+    } else {
+        cm_child_count(nodes, p, hi - 1)
+        + if nodes[hi - 1].present && nodes[hi - 1].parent as int == p { 1int } else { 0int }
+    }
+}
+
+pub open spec fn cm_refs(slots: Seq<CapShadowSlot>, id: u64, hi: int) -> int
+    decreases hi
+{
+    if hi <= 0 {
+        0
+    } else {
+        cm_refs(slots, id, hi - 1) + if slots[hi - 1].cap == id { 1int } else { 0int }
+    }
+}
+
+/// I3: no orphans. children equals the number of present nodes naming it as
+/// parent; live nodes are referenced by exactly slot_refs > 0 slots; zombies
+/// have no slot refs and at least one child; absent nodes are named by nobody.
+pub open spec fn cm_i3(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>) -> bool {
+    &&& forall|p: int| 0 <= p < nodes.len() && (#[trigger] nodes[p]).present ==>
+        nodes[p].children as int == cm_child_count(nodes, p, nodes.len() as int)
+    &&& forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present ==> {
+        &&& nodes[i].state == 1u8 || nodes[i].state == 3u8
+        &&& nodes[i].state == 1u8 ==> nodes[i].slot_refs > 0
+        &&& nodes[i].state == 3u8 ==> (nodes[i].slot_refs == 0 && nodes[i].children > 0)
+        &&& nodes[i].slot_refs as int == cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int)
+    }
+    &&& forall|i: int| 0 <= i < nodes.len() && !(#[trigger] nodes[i]).present ==>
+        nodes.len() <= 0xFFFF_FFFEusize
+        && cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int) == 0
+        && cm_child_count(nodes, i, nodes.len() as int) == 0
+    &&& forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 ==>
+        slots[s].cap / 0x1_0000_0000u64 >= 1
+        && slots[s].cap / 0x1_0000_0000u64 <= nodes.len()
+}
+
+/// S: every non-NONE shadow names a live node with identical koid/object/otype/
+/// rights and owner == pid, and a (pid, handle) names at most one slot.
+pub open spec fn cm_shadow(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>) -> bool {
+    &&& forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 ==> {
+        let k = (slots[s].cap / 0x1_0000_0000u64) - 1;
+        &&& slots[s].cap / 0x1_0000_0000u64 >= 1
+        &&& k < nodes.len()
+        &&& cm_live(nodes[k])
+        &&& nodes[k].gen as u64 == slots[s].cap % 0x1_0000_0000u64
+        &&& nodes[k].koid == slots[s].koid
+        &&& nodes[k].object == slots[s].object
+        &&& nodes[k].otype == slots[s].otype
+        &&& nodes[k].rights == slots[s].rights
+        &&& nodes[k].owner == slots[s].pid
+    }
+    &&& forall|a: int, b: int| #![trigger slots[a].pid, slots[b].pid] 0 <= a < b < slots.len() ==>
+        !((#[trigger] slots[a]).pid == (#[trigger] slots[b]).pid && slots[a].handle == slots[b].handle)
+}
+
+pub open spec fn cm_inv(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>) -> bool {
+    cm_i1(nodes) && cm_i2(nodes) && cm_i3(nodes, slots) && cm_shadow(nodes, slots)
+}
+
+pub open spec fn cm_keys_unique_below(slots: Seq<CapShadowSlot>, hi: int) -> bool {
+    forall|a: int, b: int| 0 <= a < b < hi ==>
+        !((#[trigger] slots[a]).pid == (#[trigger] slots[b]).pid && slots[a].handle == slots[b].handle)
+}
+
+// ---------------------------------------------------------------- lemmas
+
+proof fn lemma_cm_child_count_push(old: Seq<CapModelNode>, new: Seq<CapModelNode>, p: int)
+    requires
+        new.len() == old.len() + 1,
+        forall|j: int| 0 <= j < old.len() ==> new[j] == old[j],
+    ensures
+        cm_child_count(new, p, new.len() as int) == cm_child_count(old, p, old.len() as int)
+            + if new[old.len() as int].present && new[old.len() as int].parent as int == p { 1int } else { 0int },
+{
+    lemma_cm_child_count_same(new, old, p, old.len() as int);
+}
+
+proof fn lemma_cm_child_count_same(a: Seq<CapModelNode>, b: Seq<CapModelNode>, p: int, hi: int)
+    requires
+        0 <= hi <= a.len(),
+        hi <= b.len(),
+        forall|j: int| 0 <= j < hi ==> a[j].present == b[j].present && a[j].parent == b[j].parent,
+    ensures
+        cm_child_count(a, p, hi) == cm_child_count(b, p, hi),
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_child_count_same(a, b, p, hi - 1);
+    }
+}
+
+proof fn lemma_cm_refs_push(old: Seq<CapShadowSlot>, new: Seq<CapShadowSlot>, id: u64)
+    requires
+        new.len() == old.len() + 1,
+        forall|j: int| 0 <= j < old.len() ==> new[j] == old[j],
+    ensures
+        cm_refs(new, id, new.len() as int) == cm_refs(old, id, old.len() as int) + if new[old.len() as int].cap == id {
+ 1int } else { 0int },
+{
+    lemma_cm_refs_same(new, old, id, old.len() as int);
+}
+
+proof fn lemma_cm_refs_same(a: Seq<CapShadowSlot>, b: Seq<CapShadowSlot>, id: u64, hi: int)
+    requires
+        0 <= hi <= a.len(),
+        hi <= b.len(),
+        forall|j: int| 0 <= j < hi ==> a[j].cap == b[j].cap,
+    ensures
+        cm_refs(a, id, hi) == cm_refs(b, id, hi),
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_refs_same(a, b, id, hi - 1);
+    }
+}
+
+proof fn lemma_cm_id_injective(i: int, g1: u32, j: int, g2: u32)
+    requires
+        0 <= i < 0xFFFF_FFFEint,
+        0 <= j < 0xFFFF_FFFEint,
+        cm_id(i, g1) == cm_id(j, g2),
+    ensures
+        i == j && g1 == g2,
+{
+    let a: u64 = cm_id(i, g1);
+    let b: u64 = cm_id(j, g2);
+    assert((i + 1) * 0x1_0000_0000int + g1 as int == (j + 1) * 0x1_0000_0000int + g2 as int);
+    if i < j {
+        assert((i + 1) * 0x1_0000_0000int + g1 as int <= (i + 1) * 0x1_0000_0000int + 0xFFFF_FFFFint) ;
+        assert((i + 1) * 0x1_0000_0000int + 0xFFFF_FFFFint < (j + 1) * 0x1_0000_0000int) by (nonlinear_arith)
+            requires i + 1 <= j;
+    }
+    if j < i {
+        assert((j + 1) * 0x1_0000_0000int + 0xFFFF_FFFFint < (i + 1) * 0x1_0000_0000int) by (nonlinear_arith)
+            requires j + 1 <= i;
+    }
+}
+
+proof fn lemma_cm_refs_zero_absent(slots: Seq<CapShadowSlot>, nodes: Seq<CapModelNode>, i: int, hi: int)
+    requires
+        cm_inv(nodes, slots),
+        0 <= i < nodes.len(),
+        !nodes[i].present,
+        0 <= hi <= slots.len(),
+    ensures
+        cm_refs(slots, cm_id(i, nodes[i].gen), hi) == 0,
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_refs_zero_absent(slots, nodes, i, hi - 1);
+        if slots[hi - 1].cap == cm_id(i, nodes[i].gen) {
+            let s = slots[hi - 1];
+            assert(s.cap != 0) by {
+                assert((i + 1) * 0x1_0000_0000int + nodes[i].gen as int >= 0x1_0000_0000int) by (nonlinear_arith)
+                    requires i >= 0;
+                assert(cm_id(i, nodes[i].gen) >= 0x1_0000_0000u64);
+            }
+            let k = (s.cap / 0x1_0000_0000u64) - 1;
+            assert(cm_live(nodes[k]));
+            assert(nodes[k].gen as u64 == s.cap % 0x1_0000_0000u64);
+            assert(s.cap / 0x1_0000_0000u64 == (k + 1) as u64);
+            assert(s.cap as int == (k + 1) * 0x1_0000_0000int + nodes[k].gen as int) by {
+                let tag = s.cap / 0x1_0000_0000u64;
+                let g = s.cap % 0x1_0000_0000u64;
+                assert(s.cap as int == tag as int * 0x1_0000_0000int + g as int);
+            }
+            assert(k < 0xFFFF_FFFEint);
+            assert(i < 0xFFFF_FFFEint);
+            lemma_cm_id_injective(k, nodes[k].gen, i, nodes[i].gen);
+            assert(false);
+        }
+    }
+}
+
+
+proof fn lemma_cm_no_children_of_new(nodes: Seq<CapModelNode>, p: int, hi: int)
+    requires
+        cm_i1(nodes),
+        p >= nodes.len(),
+        p < 0xFFFF_FFFFint,
+        0 <= hi <= nodes.len(),
+    ensures
+        cm_child_count(nodes, p, hi) == 0,
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_no_children_of_new(nodes, p, hi - 1);
+        if nodes[hi - 1].present && nodes[hi - 1].parent as int == p {
+            assert(nodes[hi - 1].parent != 0xFFFF_FFFFu32);
+            assert(nodes[hi - 1].parent < nodes.len());
+        }
+    }
+}
+
+proof fn lemma_cm_refs_unreferenced_id(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>, id: u64, hi: int)
+    requires
+        cm_shadow(nodes, slots),
+        id != 0,
+        forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present ==> cm_id(i, nodes[i].gen) != id,
+        0 <= hi <= slots.len(),
+    ensures
+        cm_refs(slots, id, hi) == 0,
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_refs_unreferenced_id(nodes, slots, id, hi - 1);
+        if slots[hi - 1].cap == id {
+            let s = slots[hi - 1];
+            assert(s.cap != 0);
+            let k = (s.cap / 0x1_0000_0000u64) - 1;
+            assert(cm_live(nodes[k]));
+            assert(nodes[k].present);
+            assert(nodes[k].gen as u64 == s.cap % 0x1_0000_0000u64);
+            assert(s.cap as int == (k + 1) * 0x1_0000_0000int + nodes[k].gen as int) by {
+                let tag = s.cap / 0x1_0000_0000u64;
+                let g = s.cap % 0x1_0000_0000u64;
+                assert(s.cap as int == tag as int * 0x1_0000_0000int + g as int);
+            }
+            assert(cm_id(k, nodes[k].gen) == s.cap);
+        }
+    }
+}
+
+proof fn lemma_cm_child_count_update(a: Seq<CapModelNode>, b: Seq<CapModelNode>, p: int, hi: int)
+    requires
+        hi <= a.len(),
+        hi <= b.len(),
+        0 <= hi,
+    ensures
+        cm_child_count(b, p, hi) == cm_child_count(a, p, hi)
+            + cm_delta_children(a, b, p, hi),
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_child_count_update(a, b, p, hi - 1);
+    }
+}
+
+pub open spec fn cm_delta_children(a: Seq<CapModelNode>, b: Seq<CapModelNode>, p: int, hi: int) -> int
+    decreases hi
+{
+    if hi <= 0 {
+        0
+    } else {
+        cm_delta_children(a, b, p, hi - 1)
+        + (if b[hi - 1].present && b[hi - 1].parent as int == p { 1int } else { 0int })
+        - (if a[hi - 1].present && a[hi - 1].parent as int == p { 1int } else { 0int })
+    }
+}
+
+pub open spec fn cm_delta_refs(a: Seq<CapShadowSlot>, b: Seq<CapShadowSlot>, id: u64, hi: int) -> int
+    decreases hi
+{
+    if hi <= 0 {
+        0
+    } else {
+        cm_delta_refs(a, b, id, hi - 1)
+        + (if b[hi - 1].cap == id { 1int } else { 0int })
+        - (if a[hi - 1].cap == id { 1int } else { 0int })
+    }
+}
+
+proof fn lemma_cm_refs_update(a: Seq<CapShadowSlot>, b: Seq<CapShadowSlot>, id: u64, hi: int)
+    requires
+        0 <= hi <= a.len(),
+        hi <= b.len(),
+    ensures
+        cm_refs(b, id, hi) == cm_refs(a, id, hi) + cm_delta_refs(a, b, id, hi),
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_refs_update(a, b, id, hi - 1);
+    }
+}
+
+
+fn verified_cap_model_mint(
+    nodes: &mut Vec<CapModelNode>,
+    slots: &mut Vec<CapShadowSlot>,
+    limit: usize,
+    pid: u32,
+    handle: u32,
+    koid: u64,
+    object: u32,
+    otype: u8,
+    rights: u32,
+) -> (ok: bool)
+    requires
+        old(nodes).len() <= 0xFFFF_FFFEusize,
+        cm_inv(old(nodes)@, old(slots)@),
+        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
+            || old(slots)@[s].handle != handle,
+    ensures
+        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@,
+        ok ==> cm_inv(nodes@, slots@),
+        ok ==> slots@.len() == old(slots)@.len() + 1,
+        ok ==> nodes@.len() == old(nodes)@.len() + 1,
+        ok ==> slots@[old(slots)@.len() as int].pid == pid
+            && slots@[old(slots)@.len() as int].handle == handle
+            && slots@[old(slots)@.len() as int].cap == cm_id(old(nodes)@.len() as int, 1u32),
+{
+    let ghost n0 = nodes@;
+    let ghost s0 = slots@;
+    let ok = smros_cap_model_mint_body!(
+        verus_exec_expr, nodes, slots, limit, pid, handle, koid, object, otype, rights
+    );
+    if ok {
+        proof {
+            let n1 = nodes@;
+            let s1 = slots@;
+            let idx = n0.len() as int;
+            let id = cm_id(idx, 1u32);
+            assert(n1.len() == n0.len() + 1);
+            assert(s1.len() == s0.len() + 1);
+            assert(forall|j: int| 0 <= j < n0.len() ==> n1[j] == n0[j]);
+            assert(forall|j: int| 0 <= j < s0.len() ==> s1[j] == s0[j]);
+            let nn = n1[idx];
+            let ns = s1[s0.len() as int];
+            assert(nn.present && nn.gen == 1u32 && nn.state == 1u8 && nn.parent == 0xFFFF_FFFFu32);
+            assert(nn.slot_refs == 1 && nn.children == 0 && nn.depth == 0 && nn.owner == pid);
+            assert(nn.koid == koid && nn.object == object && nn.otype == otype && nn.rights == rights);
+            assert(ns.cap == (((idx as u32) as u64) + 1) * 0x1_0000_0000u64 + 1u64);
+            assert(ns.cap == id);
+            assert(ns.pid == pid && ns.handle == handle);
+            assert(ns.koid == koid && ns.object == object && ns.otype == otype && ns.rights == rights);
+            assert(id as int == (idx + 1) * 0x1_0000_0000int + 1);
+            assert(id != 0);
+
+            // no old present node carries the new id
+            assert forall|i: int| 0 <= i < n0.len() && (#[trigger] n0[i]).present implies cm_id(i, n0[i].gen) != id by {
+                if cm_id(i, n0[i].gen) == id {
+                    lemma_cm_id_injective(i, n0[i].gen, idx, 1u32);
+                }
+            }
+            lemma_cm_refs_unreferenced_id(n0, s0, id, s0.len() as int);
+            lemma_cm_no_children_of_new(n0, idx, n0.len() as int);
+
+            // I1
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present && n1[i].parent != 0xFFFF_FFFFu32 implies
+                n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                && (n1[i].rights & !n1[n1[i].parent as int].rights) == 0 by {
+                assert(i < n0.len());
+            }
+            // I2
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies
+                (if n1[i].parent == 0xFFFF_FFFFu32 { n1[i].depth == 0 } else {
+                    n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                    && n1[i].depth as int == n1[n1[i].parent as int].depth as int + 1
+                }) by {
+            }
+            // children counts
+            assert forall|p: int| 0 <= p < n1.len() && (#[trigger] n1[p]).present implies
+                n1[p].children as int == cm_child_count(n1, p, n1.len() as int) by {
+                lemma_cm_child_count_push(n0, n1, p);
+            }
+            // refs
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies {
+                &&& n1[i].state == 1u8 || n1[i].state == 3u8
+                &&& n1[i].state == 1u8 ==> n1[i].slot_refs > 0
+                &&& n1[i].state == 3u8 ==> (n1[i].slot_refs == 0 && n1[i].children > 0)
+                &&& n1[i].slot_refs as int == cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int)
+            } by {
+                lemma_cm_refs_push(s0, s1, cm_id(i, n1[i].gen));
+                if i < n0.len() {
+                    assert(cm_id(i, n0[i].gen) != id);
+                }
+            }
+            assert forall|i: int| 0 <= i < n1.len() && !(#[trigger] n1[i]).present implies
+                n1.len() <= 0xFFFF_FFFEusize
+                && cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int) == 0
+                && cm_child_count(n1, i, n1.len() as int) == 0 by {
+                assert(i < n0.len());
+                lemma_cm_refs_push(s0, s1, cm_id(i, n0[i].gen));
+                lemma_cm_child_count_push(n0, n1, i);
+                // old absent node: its id differs from new id? if gen changed? absent keeps gen.
+                if cm_id(i, n0[i].gen) == id {
+                    lemma_cm_id_injective(i, n0[i].gen, idx, 1u32);
+                }
+            }
+            assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies
+                s1[s].cap / 0x1_0000_0000u64 >= 1
+                && s1[s].cap / 0x1_0000_0000u64 <= n1.len() by {
+            }
+            // shadow
+            assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies {
+                let k = (s1[s].cap / 0x1_0000_0000u64) - 1;
+                &&& s1[s].cap / 0x1_0000_0000u64 >= 1
+                &&& k < n1.len()
+                &&& cm_live(n1[k])
+                &&& n1[k].gen as u64 == s1[s].cap % 0x1_0000_0000u64
+                &&& n1[k].koid == s1[s].koid
+                &&& n1[k].object == s1[s].object
+                &&& n1[k].otype == s1[s].otype
+                &&& n1[k].rights == s1[s].rights
+                &&& n1[k].owner == s1[s].pid
+            } by {
+                if s < s0.len() {
+                    let k = (s1[s].cap / 0x1_0000_0000u64) - 1;
+                    assert(k < n0.len());
+                } else {
+                    assert(s1[s].cap / 0x1_0000_0000u64 == idx + 1) by {
+                        assert(id / 0x1_0000_0000u64 == idx + 1);
+                    }
+                }
+            }
+            assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+                !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+                if b < s0.len() as int {
+                } else {
+                    assert(s1[b].pid == pid);
+                    assert(a < s0.len());
+                    assert(!(s0[a].pid == pid) || s0[a].handle != handle);
+                    assert(s0[a].pid != pid || s0[a].handle != handle);
+                    assert(s1[a] == s0[a]);
+                    assert(s1[b] == s1[s0.len() as int]);
+                }
+            }
+        }
+    }
+    ok
+}
+
+
+
+proof fn lemma_cm_delta_children_prefix_zero(a: Seq<CapModelNode>, b: Seq<CapModelNode>, q: int, h: int)
+    requires
+        0 <= h <= a.len(),
+        h <= b.len(),
+        forall|j: int| 0 <= j < h ==> a[j].present == b[j].present && a[j].parent == b[j].parent,
+    ensures
+        cm_delta_children(a, b, q, h) == 0,
+    decreases h
+{
+    if h > 0 {
+        lemma_cm_delta_children_prefix_zero(a, b, q, h - 1);
+    }
+}
+
+proof fn lemma_cm_delta_refs_prefix(a: Seq<CapShadowSlot>, b: Seq<CapShadowSlot>, id: u64, h: int)
+    requires
+        0 <= h <= a.len(),
+        h <= b.len(),
+        forall|j: int| 0 <= j < h ==> a[j].cap == b[j].cap,
+    ensures
+        cm_delta_refs(a, b, id, h) == 0,
+    decreases h
+{
+    if h > 0 {
+        lemma_cm_delta_refs_prefix(a, b, id, h - 1);
+    }
+}
+
+fn verified_cap_model_derive(
+    nodes: &mut Vec<CapModelNode>,
+    slots: &mut Vec<CapShadowSlot>,
+    limit: usize,
+    parent_slot: usize,
+    pid: u32,
+    handle: u32,
+    rights: u32,
+) -> (ok: bool)
+    requires
+        old(nodes).len() <= 0xFFFF_FFFEusize,
+        cm_inv(old(nodes)@, old(slots)@),
+        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
+            || old(slots)@[s].handle != handle,
+    ensures
+        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@,
+        ok ==> cm_inv(nodes@, slots@),
+        ok ==> slots@.len() == old(slots)@.len() + 1,
+        ok ==> nodes@.len() == old(nodes)@.len() + 1,
+        ok ==> slots@[old(slots)@.len() as int].pid == pid
+            && slots@[old(slots)@.len() as int].handle == handle
+            && slots@[old(slots)@.len() as int].cap == cm_id(old(nodes)@.len() as int, 1u32)
+            && slots@[old(slots)@.len() as int].rights == rights,
+        // permission monotonicity: derived rights are a subset of the parent's
+        ok ==> parent_slot < old(slots)@.len()
+            && (rights & !old(slots)@[parent_slot as int].rights) == 0,
+{
+    let ghost n0 = nodes@;
+    let ghost s0 = slots@;
+    let ok = smros_cap_model_derive_body!(
+        verus_exec_expr, nodes, slots, limit, parent_slot, pid, handle, rights
+    );
+    if ok {
+        proof {
+            let n1 = nodes@;
+            let s1 = slots@;
+            let idx = n0.len() as int;
+            let id = cm_id(idx, 1u32);
+            let pslot = s0[parent_slot as int];
+            let p = ((pslot.cap / 0x1_0000_0000u64) - 1) as int;
+            assert(parent_slot < s0.len());
+            assert(pslot.cap != 0);
+            assert(p < n0.len());
+            let parent = n0[p];
+            assert(cm_live(parent));
+            assert(parent.gen as u64 == pslot.cap % 0x1_0000_0000u64);
+            assert(parent.rights == pslot.rights);
+            assert((rights & !parent.rights) == 0);
+            assert(n1.len() == n0.len() + 1);
+            assert(s1.len() == s0.len() + 1);
+            let nn = n1[idx];
+            assert(nn.present && nn.gen == 1u32 && nn.state == 1u8);
+            assert(nn.parent as int == p);
+            assert(nn.depth as int == parent.depth as int + 1);
+            assert(nn.rights == rights && nn.owner == pid && nn.slot_refs == 1 && nn.children == 0);
+            assert(nn.koid == parent.koid && nn.object == parent.object && nn.otype == parent.otype);
+            assert(n1[p].children == parent.children + 1);
+            assert(n1[p].present == parent.present && n1[p].parent == parent.parent && n1[p].rights == parent.rights);
+            assert(n1[p].gen == parent.gen && n1[p].state == parent.state && n1[p].owner == parent.owner);
+            assert(n1[p].depth == parent.depth && n1[p].slot_refs == parent.slot_refs);
+            assert(forall|j: int| 0 <= j < n0.len() && j != p ==> n1[j] == n0[j]);
+            assert(forall|j: int| 0 <= j < s0.len() ==> s1[j] == s0[j]);
+            let ns = s1[s0.len() as int];
+            assert(ns.cap == id && ns.pid == pid && ns.handle == handle && ns.rights == rights);
+            assert(ns.koid == parent.koid && ns.object == parent.object && ns.otype == parent.otype);
+            assert(id as int == (idx + 1) * 0x1_0000_0000int + 1);
+            assert(id != 0);
+
+            assert forall|i: int| 0 <= i < n0.len() && (#[trigger] n0[i]).present implies cm_id(i, n0[i].gen) != id by {
+                if cm_id(i, n0[i].gen) == id {
+                    lemma_cm_id_injective(i, n0[i].gen, idx, 1u32);
+                }
+            }
+            lemma_cm_refs_unreferenced_id(n0, s0, id, s0.len() as int);
+            lemma_cm_no_children_of_new(n0, idx, n0.len() as int);
+
+            // I1
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present && n1[i].parent != 0xFFFF_FFFFu32 implies
+                n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                && (n1[i].rights & !n1[n1[i].parent as int].rights) == 0 by {
+                if i < n0.len() {
+                    assert(n0[i].parent < n0.len());
+                    assert(n1[n1[i].parent as int].rights == n0[n0[i].parent as int].rights);
+                } else {
+                    assert(n1[p].rights == parent.rights);
+                }
+            }
+            // I2
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies
+                (if n1[i].parent == 0xFFFF_FFFFu32 { n1[i].depth == 0 } else {
+                    n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                    && n1[i].depth as int == n1[n1[i].parent as int].depth as int + 1
+                }) by {
+                if i < n0.len() && n0[i].parent != 0xFFFF_FFFFu32 {
+                    assert(n1[n1[i].parent as int].depth == n0[n0[i].parent as int].depth);
+                }
+            }
+            // children counts completed
+            assert forall|q: int| 0 <= q < n1.len() && (#[trigger] n1[q]).present implies
+                n1[q].children as int == cm_child_count(n1, q, n1.len() as int) by {
+                lemma_cm_child_count_update(n0, n1, q, n0.len() as int);
+                lemma_cm_delta_children_prefix_zero(n0, n1, q, n0.len() as int);
+                if q < n0.len() {
+                    assert(n1[q].present == n0[q].present);
+                    if q == p {
+                        assert(n1[q].children == n0[q].children + 1);
+                    } else {
+                        assert(n1[q] == n0[q]);
+                    }
+                } else {
+                    assert(q == idx);
+                    assert(nn.parent as int == p);
+                    assert(p != idx);
+                }
+            }
+            // refs
+            assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies {
+                &&& n1[i].state == 1u8 || n1[i].state == 3u8
+                &&& n1[i].state == 1u8 ==> n1[i].slot_refs > 0
+                &&& n1[i].state == 3u8 ==> (n1[i].slot_refs == 0 && n1[i].children > 0)
+                &&& n1[i].slot_refs as int == cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int)
+            } by {
+                lemma_cm_refs_push(s0, s1, cm_id(i, n1[i].gen));
+                if i < n0.len() {
+                    assert(n1[i].gen == n0[i].gen);
+                    assert(n1[i].slot_refs == n0[i].slot_refs);
+                    assert(n1[i].state == n0[i].state);
+                    if cm_id(i, n0[i].gen) == id {
+                        lemma_cm_id_injective(i, n0[i].gen, idx, 1u32);
+                    }
+                    if n1[i].state == 3u8 {
+                        if i == p {
+                        } else {
+                            assert(n1[i] == n0[i]);
+                        }
+                    }
+                }
+            }
+            assert forall|i: int| 0 <= i < n1.len() && !(#[trigger] n1[i]).present implies
+                n1.len() <= 0xFFFF_FFFEusize
+                && cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int) == 0
+                && cm_child_count(n1, i, n1.len() as int) == 0 by {
+                assert(i < n0.len());
+                assert(i != p);
+                assert(n1[i] == n0[i]);
+                lemma_cm_refs_push(s0, s1, cm_id(i, n0[i].gen));
+                lemma_cm_child_count_update(n0, n1, i, n0.len() as int);
+                lemma_cm_delta_children_prefix_zero(n0, n1, i, n0.len() as int);
+                if cm_id(i, n0[i].gen) == id {
+                    lemma_cm_id_injective(i, n0[i].gen, idx, 1u32);
+                }
+                assert(p != i);
+            }
+            assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies
+                s1[s].cap / 0x1_0000_0000u64 >= 1
+                && s1[s].cap / 0x1_0000_0000u64 <= n1.len() by {
+            }
+            assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies {
+                let k = (s1[s].cap / 0x1_0000_0000u64) - 1;
+                &&& s1[s].cap / 0x1_0000_0000u64 >= 1
+                &&& k < n1.len()
+                &&& cm_live(n1[k])
+                &&& n1[k].gen as u64 == s1[s].cap % 0x1_0000_0000u64
+                &&& n1[k].koid == s1[s].koid
+                &&& n1[k].object == s1[s].object
+                &&& n1[k].otype == s1[s].otype
+                &&& n1[k].rights == s1[s].rights
+                &&& n1[k].owner == s1[s].pid
+            } by {
+                if s < s0.len() {
+                    let k = (s1[s].cap / 0x1_0000_0000u64) - 1;
+                    assert(k < n0.len());
+                    if k == p {
+                        assert(n1[p].state == parent.state);
+                        assert(n1[p].gen == parent.gen);
+                    } else {
+                        assert(n1[k] == n0[k]);
+                    }
+                } else {
+                    assert(s1[s].cap / 0x1_0000_0000u64 == idx + 1) by {
+                        assert(id / 0x1_0000_0000u64 == idx + 1);
+                    }
+                }
+            }
+            assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+                !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+                if b < s0.len() as int {
+                } else {
+                    assert(s1[b].pid == pid);
+                    assert(a < s0.len());
+                    assert(s0[a].pid != pid || s0[a].handle != handle);
+                    assert(s1[a] == s0[a]);
+                }
+            }
+
+        }
+    }
+    ok
+}
+
+
+
+proof fn lemma_cm_refs_lower(slots: Seq<CapShadowSlot>, id: u64, hi: int, lo: int)
+    requires
+        0 <= lo <= hi <= slots.len(),
+    ensures
+        cm_refs(slots, id, lo) <= cm_refs(slots, id, hi),
+    decreases hi - lo
+{
+    if lo < hi {
+        lemma_cm_refs_lower(slots, id, hi - 1, lo);
+    }
+}
+
+proof fn lemma_cm_refs_nonneg(slots: Seq<CapShadowSlot>, id: u64, hi: int)
+    requires
+        0 <= hi <= slots.len(),
+    ensures
+        cm_refs(slots, id, hi) >= 0,
+    decreases hi
+{
+    if hi > 0 {
+        lemma_cm_refs_nonneg(slots, id, hi - 1);
+    }
+}
+
+proof fn lemma_cm_two_refs(slots: Seq<CapShadowSlot>, id: u64, a: int, b: int, hi: int)
+    requires
+        0 <= a < b < hi <= slots.len(),
+        slots[a].cap == id,
+        slots[b].cap == id,
+    ensures
+        cm_refs(slots, id, hi) >= 2,
+    decreases hi
+{
+    if hi - 1 > b {
+        lemma_cm_two_refs(slots, id, a, b, hi - 1);
+    } else {
+        assert(hi - 1 == b);
+        assert(slots[hi - 1].cap == id);
+        if b > a + 1 {
+            lemma_cm_refs_lower(slots, id, b, a + 1);
+        }
+        assert(cm_refs(slots, id, a + 1) == cm_refs(slots, id, a) + (if slots[a].cap == id { 1int } else { 0int }));
+        assert(cm_refs(slots, id, a) >= 0) by {
+            lemma_cm_refs_nonneg(slots, id, a);
+        }
+    }
+}
+
+proof fn lemma_cm_unique_ref(slots: Seq<CapShadowSlot>, id: u64, si: int)
+    requires
+        0 <= si < slots.len(),
+        slots[si].cap == id,
+        cm_refs(slots, id, slots.len() as int) == 1,
+    ensures
+        forall|j: int| 0 <= j < slots.len() && (#[trigger] slots[j]).cap == id ==> j == si,
+{
+    assert forall|j: int| 0 <= j < slots.len() && (#[trigger] slots[j]).cap == id implies j == si by {
+        if j < si {
+            lemma_cm_two_refs(slots, id, j, si, slots.len() as int);
+        } else if j > si {
+            lemma_cm_two_refs(slots, id, si, j, slots.len() as int);
+        }
+    }
+}
+
+fn verified_cap_model_transfer(
+    nodes: &mut Vec<CapModelNode>,
+    slots: &mut Vec<CapShadowSlot>,
+    slot: usize,
+    src: u32,
+    dest: u32,
+) -> (ok: bool)
+    requires
+        cm_inv(old(nodes)@, old(slots)@),
+        forall|s: int| 0 <= s < old(slots)@.len() && s != slot as int ==>
+            (#[trigger] old(slots)@[s]).pid != dest
+            || slot >= old(slots)@.len()
+            || old(slots)@[s].handle != old(slots)@[slot as int].handle,
+    ensures
+        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@,
+        ok ==> cm_inv(nodes@, slots@),
+        ok ==> slot < old(slots)@.len(),
+        ok ==> nodes@.len() == old(nodes)@.len() && slots@.len() == old(slots)@.len(),
+        ok ==> slots@[slot as int].pid == dest
+            && slots@[slot as int].handle == old(slots)@[slot as int].handle
+            && slots@[slot as int].cap == old(slots)@[slot as int].cap,
+        // owner sync is part of the same successful step
+        ok ==> slots@[slot as int].cap != 0 ==> {
+            let k = (slots@[slot as int].cap / 0x1_0000_0000u64) - 1;
+            nodes@[k as int].owner == dest
+        },
+        ok ==> forall|s: int| 0 <= s < slots@.len() && s != slot as int ==> (#[trigger] slots@[s]) == old(slots)@[s],
+{
+    let ghost n0 = nodes@;
+    let ghost s0 = slots@;
+    let ok = smros_cap_model_transfer_body!(verus_exec_expr, nodes, slots, slot, src, dest);
+    if ok {
+        proof {
+            let n1 = nodes@;
+            let s1 = slots@;
+            let si = slot as int;
+            assert(si < s0.len());
+            let s = s0[si];
+            assert(s.pid == src);
+            assert(s1.len() == s0.len());
+            assert(n1.len() == n0.len());
+            assert(forall|j: int| 0 <= j < s0.len() && j != si ==> s1[j] == s0[j]);
+            assert(s1[si].pid == dest && s1[si].handle == s.handle && s1[si].cap == s.cap);
+            assert(s1[si].koid == s.koid && s1[si].object == s.object && s1[si].otype == s.otype && s1[si].rights == s.rights);
+            if s.cap == 0 {
+                assert(n1 == n0);
+            } else {
+                let k = (s.cap / 0x1_0000_0000u64) - 1;
+                assert(k < n0.len());
+                assert(forall|j: int| 0 <= j < n0.len() && j != k ==> n1[j] == n0[j]);
+                assert(n1[k].owner == dest);
+                assert(n1[k].present == n0[k].present && n1[k].gen == n0[k].gen && n1[k].state == n0[k].state);
+                assert(n1[k].rights == n0[k].rights && n1[k].parent == n0[k].parent && n1[k].depth == n0[k].depth);
+                assert(n1[k].children == n0[k].children && n1[k].slot_refs == n0[k].slot_refs);
+                assert(n1[k].koid == n0[k].koid && n1[k].object == n0[k].object && n1[k].otype == n0[k].otype);
+                assert(n0[k].slot_refs == 1);
+                // the only slot naming this node is si
+                assert(cm_refs(s0, s.cap, s0.len() as int) == 1);
+                lemma_cm_unique_ref(s0, s.cap, si);
+            }
+
+            // caps unchanged, so reference counts are unchanged
+            assert(forall|j: int| 0 <= j < s0.len() ==> s1[j].cap == s0[j].cap);
+            lemma_cm_refs_same(s1, s0, 0u64, s0.len() as int);
+            assert forall|i: int| 0 <= i < n0.len() implies
+                cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int) == cm_refs(s0, cm_id(i, n0[i].gen), s0.len() as int) by {
+                assert(n1[i].gen == n0[i].gen);
+                lemma_cm_refs_same(s1, s0, cm_id(i, n0[i].gen), s0.len() as int);
+            }
+            assert(forall|i: int| 0 <= i < n0.len() ==> n1[i].present == n0[i].present && n1[i].parent == n0[i].parent);
+            assert forall|q: int| 0 <= q < n0.len() implies
+                cm_child_count(n1, q, n1.len() as int) == cm_child_count(n0, q, n0.len() as int) by {
+                lemma_cm_child_count_same(n1, n0, q, n0.len() as int);
+            }
+            assert(cm_i1(n1)) by {
+                assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present && n1[i].parent != 0xFFFF_FFFFu32 implies
+                    n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                    && (n1[i].rights & !n1[n1[i].parent as int].rights) == 0 by {
+                    assert(n0[i].parent < n0.len());
+                }
+            }
+            assert(cm_i2(n1)) by {
+                assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies
+                    (if n1[i].parent == 0xFFFF_FFFFu32 { n1[i].depth == 0 } else {
+                        n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                        && n1[i].depth as int == n1[n1[i].parent as int].depth as int + 1
+                    }) by {
+                }
+            }
+            assert(cm_i3(n1, s1));
+            assert forall|x: int| 0 <= x < s1.len() && (#[trigger] s1[x]).cap != 0 implies {
+                let k2 = (s1[x].cap / 0x1_0000_0000u64) - 1;
+                &&& s1[x].cap / 0x1_0000_0000u64 >= 1
+                &&& k2 < n1.len()
+                &&& cm_live(n1[k2])
+                &&& n1[k2].gen as u64 == s1[x].cap % 0x1_0000_0000u64
+                &&& n1[k2].koid == s1[x].koid
+                &&& n1[k2].object == s1[x].object
+                &&& n1[k2].otype == s1[x].otype
+                &&& n1[k2].rights == s1[x].rights
+                &&& n1[k2].owner == s1[x].pid
+            } by {
+                let k2 = (s1[x].cap / 0x1_0000_0000u64) - 1;
+                assert(k2 < n0.len());
+                if x == si {
+                    assert(s.cap != 0);
+                    let k = (s.cap / 0x1_0000_0000u64) - 1;
+                    assert(k2 == k);
+                    assert(n1[k].owner == dest);
+                } else {
+                    assert(s1[x] == s0[x]);
+                    if s.cap != 0 {
+                        let k = (s.cap / 0x1_0000_0000u64) - 1;
+                        if k2 == k {
+                            // only si names this node
+                            assert(s0[x].cap == s.cap) by {
+                                assert(s.cap as int == (k + 1) * 0x1_0000_0000int + n0[k].gen as int) by {
+                                    let tag = s.cap / 0x1_0000_0000u64;
+                                    let g = s.cap % 0x1_0000_0000u64;
+                                    assert(s.cap as int == tag as int * 0x1_0000_0000int + g as int);
+                                }
+                            }
+                        } else {
+                            assert(n1[k2] == n0[k2]);
+                        }
+                    } else {
+                        assert(n1[k2] == n0[k2]);
+                    }
+                }
+            }
+            assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+                !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+                if a != si && b != si {
+                } else if b == si {
+                    assert(s1[a] == s0[a]);
+                    assert(s0[a].pid != dest || s0[a].handle != s.handle);
+                } else {
+                    assert(a == si);
+                    assert(s1[b] == s0[b]);
+                    assert(s0[b].pid != dest || s0[b].handle != s.handle);
+                    // old uniqueness between si and b
+                    if s0[si].pid == s0[b].pid && s0[si].handle == s0[b].handle {
+                        assert(false);
+                    }
+                }
+            }
+        }
+    }
+    ok
+}
+
+
+} // verus!

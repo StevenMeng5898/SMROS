@@ -166,6 +166,9 @@ impl CapArena {
     }
 
     pub fn close(&mut self, id: CapId) -> Result<(), CapError> {
+        // Reject before any write. A later Err would leave the handle table
+        // and the arena disagreeing if the caller had already dropped the slot.
+        self.close_precheck(id)?;
         let index = self.require_held(id)?;
         let node = self.nodes[index];
         if node.slot_refs == 0 {
@@ -217,6 +220,25 @@ impl CapArena {
         let index = self.require_live(id)?;
         self.nodes[index].owner = owner;
         Ok(())
+    }
+
+    pub fn live_parent_facts(&self, id: CapId) -> Option<(CapView, u16, u32)> {
+        let (index, gen) = smros_cap_id_decode_body!(id, self.nodes.len())?;
+        let node = self.nodes[index];
+        if node.gen != gen || node.state != CapState::Live {
+            return None;
+        }
+        Some((
+            CapView {
+                koid: node.koid,
+                object: node.object,
+                otype: node.otype,
+                rights: node.rights,
+                owner: node.owner,
+            },
+            node.depth,
+            node.children,
+        ))
     }
 
     pub fn get(&self, id: CapId) -> Option<CapView> {
@@ -366,7 +388,48 @@ impl CapArena {
         Ok(index)
     }
 
-    fn free_node(&mut self, index: u32) -> Result<(), CapError> {
+    pub fn close_ready(&self, id: CapId) -> Result<(), CapError> {
+        if id == CAP_NONE {
+            return Ok(());
+        }
+        self.close_precheck(id)
+    }
+
+    fn close_precheck(&self, id: CapId) -> Result<(), CapError> {
+        let index = self.require_held(id)?;
+        let node = self.nodes[index];
+        if node.slot_refs == 0 {
+            return Err(CapError::BadState);
+        }
+        if node.slot_refs > 1 || node.children > 0 {
+            return Ok(());
+        }
+        self.free_precheck(index as u32)?;
+        let mut parent = node.parent;
+        let mut seen = 0usize;
+        while parent != CAP_LINK_NONE {
+            if seen >= self.nodes.len() || parent as usize >= self.nodes.len() {
+                return Err(CapError::Corrupt);
+            }
+            seen += 1;
+            let ancestor = self.nodes[parent as usize];
+            if ancestor.children == 0 {
+                return Err(CapError::Corrupt);
+            }
+            let next_children = ancestor.children - 1;
+            let cascade = ancestor.slot_refs == 0
+                && next_children == 0
+                && (ancestor.state == CapState::Zombie || ancestor.state == CapState::Revoked);
+            if !cascade {
+                return Ok(());
+            }
+            self.free_precheck(parent)?;
+            parent = ancestor.parent;
+        }
+        Ok(())
+    }
+
+    fn free_precheck(&self, index: u32) -> Result<(), CapError> {
         if index as usize >= self.nodes.len() || self.used == 0 {
             return Err(CapError::Corrupt);
         }
@@ -387,6 +450,12 @@ impl CapArena {
         if node.next_sibling != CAP_LINK_NONE && node.next_sibling as usize >= self.nodes.len() {
             return Err(CapError::Corrupt);
         }
+        Ok(())
+    }
+
+    fn free_node(&mut self, index: u32) -> Result<(), CapError> {
+        self.free_precheck(index)?;
+        let node = self.nodes[index as usize];
         if node.prev_sibling != CAP_LINK_NONE {
             self.nodes[node.prev_sibling as usize].next_sibling = node.next_sibling;
         } else if node.parent != CAP_LINK_NONE {

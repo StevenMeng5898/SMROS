@@ -17071,6 +17071,91 @@ mod cap_arena {
     }
 
     #[test]
+    fn failed_close_and_set_owner_leave_the_arena_unchanged() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(1, 1, 1, 1, 8).unwrap();
+        arena.close(id).unwrap();
+        let before = arena.clone();
+        assert_eq!(arena.close(id), Err(CapError::BadHandle));
+        assert_eq!(arena.set_owner(id, 99), Err(CapError::BadHandle));
+        assert_eq!(arena, before);
+        assert!(arena.close_ready(id).is_err());
+    }
+
+    #[test]
+    fn shadow_call_sites_expand_the_shared_macros() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sources = String::new();
+        for name in [
+            "src/kernel_objects/cap.rs",
+            "src/kernel_objects/cap_shadow_mint_call.rs",
+            "src/kernel_objects/cap_shadow_derive_call.rs",
+            "src/kernel_objects/cap_shadow_transfer_call.rs",
+            "src/kernel_objects/cap_shadow_policy_logic_shared.rs",
+            "src/syscall/syscall.rs",
+        ] {
+            sources.push_str(&std::fs::read_to_string(root.join(name)).unwrap());
+        }
+        let cap = sources.as_str();
+        let syscall = std::fs::read_to_string(root.join("src/syscall/syscall.rs")).unwrap();
+        for needle in [
+            "smros_cap_model_mint_body!",
+            "smros_cap_model_derive_body!",
+            "smros_cap_model_close_body!",
+            "smros_cap_model_transfer_body!",
+            "smros_cap_model_fork_body!",
+            "smros_cap_model_release_pid_body!",
+            "smros_cap_close_slot_policy_body!",
+            "smros_cap_error_namespace_body!",
+        ] {
+            assert!(cap.contains(needle), "missing shared macro {needle}");
+        }
+        let close = {
+            let start = syscall.find("fn close_slot(").unwrap();
+            let body = &syscall[start..];
+            let end = body.find("\nfn ").unwrap();
+            &body[..end]
+        };
+        assert!(!close.contains("let _ ="));
+        assert!(close.contains("cap_slot_drop_allowed"));
+        assert!(close.contains("cap_close"));
+        let transfer = {
+            let start = syscall.find("fn transfer_between_pids(").unwrap();
+            let body = &syscall[start..];
+            let end = body.find("\n    fn ").unwrap();
+            &body[..end]
+        };
+        assert!(transfer.contains("cap_set_owners"));
+        assert!(!transfer.contains("CAP_SHADOW_MISMATCH.fetch_add"));
+        let fork = {
+            let start = syscall.find("fn clone_linux_process_state(").unwrap();
+            let body = &syscall[start..];
+            let end = body.find("\n    fn reserve_process_resources(").unwrap();
+            &body[..end]
+        };
+        assert!(fork.contains("cap_shadow_fork_caps"));
+        let reset = {
+            let start = syscall.find("fn reset_linux_process_state(&mut self)").unwrap();
+            let body = &syscall[start..];
+            let end = body.find("\n    fn linux_container_stats(").unwrap();
+            &body[..end]
+        };
+        assert!(reset.contains("release_table_caps"));
+    }
+
+    #[test]
+    fn derive_refuses_rights_outside_the_parent() {
+        let mut arena = CapArena::new(2);
+        let parent = arena.mint_root(1, 1, 1, 0x1, 1).unwrap();
+        let before = arena.clone();
+        assert_eq!(
+            arena.derive(parent, 0x3, 1),
+            Err(CapError::AccessDenied)
+        );
+        assert_eq!(arena, before);
+    }
+
+    #[test]
     fn stale_cap_id_is_rejected_after_index_reuse() {
         let mut arena = CapArena::new(1);
         let first = arena.mint_root(1, 1, 1, 1, 1).unwrap();

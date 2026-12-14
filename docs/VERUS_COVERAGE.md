@@ -159,19 +159,37 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Armed deadline comparison. Serial output and system_reset are not in this file.
 - `src/kernel_objects/cap.rs`
   - 待证明
-    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step. M4-1 起 include 了 arena，尚未被调用。
+    Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step. The arena is called from `cap_mint_root`, `cap_derive`, `cap_close`, `cap_set_owner`, `cap_set_owners`, `cap_close_many`, and `cap_audit`. Those wrappers also expand the shadow-model macros in `cap_shadow_model_shared.rs`. The arena loops and the CapArena-to-model refinement stay 待证明.
 - `src/kernel_objects/cap_arena.rs`
   - 待证明
-    Arena and capability derivation tree. The loops stay here; local decisions are the proved macros. Nothing else in the kernel calls it yet.
+    Arena and capability derivation tree. The loops stay here; local decisions are the proved macros in `cap_arena_logic_shared.rs`. `cap.rs` calls `mint_root`, `derive`, `close`, `set_owner`, and `audit`. Global I1/I2/I3 for this Vec-and-sibling representation are not the model proof; refinement to `CapModelNode` is not done.
 - `src/kernel_objects/cap_arena_logic_shared.rs`
   - 已证明
-    小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖，精化在 M7。
+    小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖，整棵 arena 的模型保持性在 `cap_shadow_model_shared.rs` 的 harness 里，CapArena 精化仍未完成。
 - `src/kernel_objects/cap_lock.rs`
   - 公理或可信计算基
     Spinlock trusted computing base for capability globals. IRQs are masked and the acquire records LOCK_RANK_CAP. SMP replaces this module.
 - `src/kernel_objects/cap_logic_shared.rs`
   - 待证明
     Included for `smros_cap_koid_step_body`. The harness function is `verified_koid_step`.
+- `src/kernel_objects/cap_shadow_derive_call.rs`
+  - 待证明
+    Kernel expansion of `smros_cap_model_derive_body`. The harness proves the same macro. CapArena refinement is not done.
+- `src/kernel_objects/cap_shadow_mint_call.rs`
+  - 待证明
+    Kernel expansion of `smros_cap_model_mint_body`. The harness proves the same macro. CapArena refinement is not done.
+- `src/kernel_objects/cap_shadow_model_shared.rs`
+  - 待证明
+    Shared mint/derive/close/transfer/fork/release macros. The harness proves those macros keep the model invariant. The file stays 待证明: `cap_arena.rs` is a sibling-list arena with a free list and retired generations, and that representation is not refined to `CapModelNode`. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs).
+- `src/kernel_objects/cap_shadow_model_types.rs`
+  - 待证明
+    Field layout of `CapModelNode` and `CapShadowSlot`. The harness repeats the same fields inside `verus!` because an `include!` type is external to Verus. Not a refinement of `CapArena`.
+- `src/kernel_objects/cap_shadow_policy_logic_shared.rs`
+  - 待证明
+    `smros_cap_close_slot_policy_body` and `smros_cap_error_namespace_body` decide whether a failed arena close may drop the handle, and how `CapError` becomes a namespace error. Harness wrappers: `verified_cap_close_slot_policy`, `verified_cap_error_namespace`.
+- `src/kernel_objects/cap_shadow_transfer_call.rs`
+  - 待证明
+    Kernel expansion of `smros_cap_model_transfer_body`. The harness proves the same macro. CapArena refinement is not done.
 - `src/kernel_objects/channel.rs`
   - 待证明
 - `src/kernel_objects/compat.rs`
@@ -342,6 +360,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/syscall/syscall.rs`
   - 待证明
+    Process-handle shadow paths call `cap_mint_root`, `cap_derive`, `cap_close`, `cap_set_owners`, and `cap_close_many`. Non-EL0 `register_handle` writes `CAP_NONE` and is not an arena slot: the shadow relation covers EL0 process tables only (规范假设). `reset_linux_process_state` releases those tables through `release_table_caps` before dropping them.
 - `src/syscall/syscall_bridge.rs`
   - 待证明
 - `src/syscall/syscall_bridge_shared.rs`

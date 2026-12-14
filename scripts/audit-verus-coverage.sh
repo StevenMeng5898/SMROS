@@ -29,7 +29,14 @@ for key in ("utc", "git_head", "git_dirty"):
 lines.append("Per-harness totals from Verus --output-json. Full JSON stays local and is not committed.")
 for name in names:
     text = (root / f"{name}.log").read_text()
-    data, _ = json.JSONDecoder().raw_decode(text[text.find("{") :])
+    # Verus warnings can quote macro bodies, and those bodies contain `{`.
+    # The JSON object itself is the first value that starts at the beginning
+    # of a line. This is the same split audit-verus-proofs.py uses (`\n{`);
+    # it does not drop errors or change any threshold.
+    marker = text.find("\n{")
+    if marker < 0:
+        raise SystemExit(f"{name}.log has no JSON object")
+    data, _ = json.JSONDecoder().raw_decode(text[marker + 1 :])
     result = data.get("verification-results", {})
     lines.append(
         f"{name}: verified={result.get('verified')} errors={result.get('errors')} success={result.get('success')}"
