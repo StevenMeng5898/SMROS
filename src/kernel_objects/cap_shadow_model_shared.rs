@@ -1,11 +1,17 @@
 // Capability shadow model shared by the kernel and the Verus harness.
 //
 // The operation bodies are macros so the code Verus checks is the code the
-// kernel expands. No proof or ghost syntax lives here: loop invariants and
-// decreases clauses are spliced in by the harness, and the kernel passes an
-// empty splice. Index assignment is illegal on a Verus `&mut Vec`; the write
-// helper uses `Vec::set` under `verus_exec_expr` and ordinary assignment
-// under `smros_plain_expr`.
+// kernel expands on the real arena vectors. No proof or ghost syntax lives
+// here: loop invariants and decreases clauses are spliced in by the harness,
+// and the kernel passes an empty splice. Index assignment is illegal on a
+// Verus `&mut Vec`; the write helper uses `Vec::set` under `verus_exec_expr`
+// and ordinary assignment under `smros_plain_expr`.
+//
+// Allocation follows `alloc_index`: pop `free_head` and keep that slot's
+// generation, otherwise append a generation-1 node. Freeing follows
+// `free_node`: generation steps until `0xFFFF_FFFE`, then the slot retires
+// and leaves the free list. Close cascades through zombie and revoked
+// ancestors, matching `CapArena::cascade`.
 
 macro_rules! smros_cap_model_write {
     (verus_exec_expr, $vec:expr, $idx:expr, $val:expr) => {{
@@ -21,6 +27,7 @@ macro_rules! smros_cap_model_absent {
         CapModelNode {
             present: false,
             gen: $gen,
+            retired: false,
             state: 0u8,
             koid: 0,
             object: 0,
@@ -28,59 +35,138 @@ macro_rules! smros_cap_model_absent {
             rights: 0,
             owner: 0,
             parent: 0xFFFF_FFFFu32,
-            depth: 0,
+            first_child: 0xFFFF_FFFFu32,
+            next_sibling: 0xFFFF_FFFFu32,
+            prev_sibling: 0xFFFF_FFFFu32,
             children: 0,
             slot_refs: 0,
+            depth: 0,
+            next_free: 0xFFFF_FFFFu32,
         }
     };
 }
 
+// Generation exhausted: keep `gen`, do not link the slot.
 macro_rules! smros_cap_model_retired {
     ($node:expr) => {{
-        if $node.gen >= 0xFFFF_FFFEu32 {
-            smros_cap_model_absent!(0u32)
+        let mut cleared = smros_cap_model_absent!($node.gen);
+        cleared.retired = true;
+        cleared
+    }};
+}
+
+// Overwrite `nodes[index]` with the post-free node and publish the free-list
+// head. Returns true when the slot was pushed back on the free list.
+macro_rules! smros_cap_model_clear_freed {
+    ($wrap:ident, $nodes:expr, $index:expr, $free_head:expr) => {{
+        let doomed = $nodes[$index];
+        let stepped = smros_cap_gen_step_body!(doomed.gen, 0xFFFF_FFFEu32);
+        match stepped {
+            None => {
+                let cleared = smros_cap_model_retired!(doomed);
+                smros_cap_model_write!($wrap, $nodes, $index, cleared);
+                false
+            }
+            Some(next_gen) => {
+                let mut cleared = smros_cap_model_absent!(next_gen);
+                cleared.next_free = *$free_head;
+                smros_cap_model_write!($wrap, $nodes, $index, cleared);
+                *$free_head = $index as u32;
+                true
+            }
+        }
+    }};
+}
+
+macro_rules! smros_cap_model_live {
+    ($gen:expr, $koid:expr, $object:expr, $otype:expr, $rights:expr, $owner:expr, $parent:expr, $depth:expr) => {
+        CapModelNode {
+            present: true,
+            gen: $gen,
+            retired: false,
+            state: 1u8,
+            koid: $koid,
+            object: $object,
+            otype: $otype,
+            rights: $rights,
+            owner: $owner,
+            parent: $parent,
+            first_child: 0xFFFF_FFFFu32,
+            next_sibling: 0xFFFF_FFFFu32,
+            prev_sibling: 0xFFFF_FFFFu32,
+            children: 0,
+            slot_refs: 1,
+            depth: $depth,
+            next_free: 0xFFFF_FFFFu32,
+        }
+    };
+}
+
+// Pop a reusable slot or append one. On success `*$out_index` / `*$out_gen`
+// name the slot. Failure writes nothing.
+macro_rules! smros_cap_model_alloc {
+    ($wrap:ident, $nodes:expr, $slots:expr, $free_head:expr, $limit:expr, $out_index:expr, $out_gen:expr) => {{
+        if *$free_head != 0xFFFF_FFFFu32 {
+            let index = *$free_head as usize;
+            if index >= $nodes.len() {
+                false
+            } else {
+                let free_node = $nodes[index];
+                if free_node.present
+                    || free_node.retired
+                    || free_node.state != 0u8
+                    || $slots.try_reserve(1).is_err()
+                {
+                    false
+                } else {
+                    *$free_head = free_node.next_free;
+                    *$out_index = index as u32;
+                    *$out_gen = free_node.gen;
+                    true
+                }
+            }
+        } else if $nodes.len() >= $limit
+            || $nodes.len() >= 0xFFFF_FFFEusize
+            || $nodes.try_reserve(1).is_err()
+            || $slots.try_reserve(1).is_err()
+        {
+            false
         } else {
-            smros_cap_model_absent!($node.gen + 1)
+            let index = $nodes.len() as u32;
+            $nodes.push(smros_cap_model_absent!(1u32));
+            *$out_index = index;
+            *$out_gen = 1u32;
+            true
         }
     }};
 }
 
 // ---------------------------------------------------------------- mint
 macro_rules! smros_cap_model_mint_body {
-    ($wrap:ident, $nodes:expr, $slots:expr, $limit:expr, $pid:expr, $handle:expr,
+    ($wrap:ident, $nodes:expr, $slots:expr, $free_head:expr, $limit:expr, $pid:expr, $handle:expr,
      $koid:expr, $object:expr, $otype:expr, $rights:expr) => {
         $wrap!({
-            if $nodes.len() >= $limit || $nodes.len() >= 0xFFFF_FFFEusize {
-                false
-            } else if $nodes.try_reserve(1).is_err() || $slots.try_reserve(1).is_err() {
-                false
-            } else {
-                let index = $nodes.len() as u32;
-                let node = CapModelNode {
-                    present: true,
-                    gen: 1,
-                    state: 1u8,
-                    koid: $koid,
-                    object: $object,
-                    otype: $otype,
-                    rights: $rights,
-                    owner: $pid,
-                    parent: 0xFFFF_FFFFu32,
-                    depth: 0,
-                    children: 0,
-                    slot_refs: 1,
-                };
-                $nodes.push(node);
+            let mut index: u32 = 0;
+            let mut gen: u32 = 1;
+            if smros_cap_model_alloc!(
+                $wrap, $nodes, $slots, $free_head, $limit, &mut index, &mut gen
+            ) {
+                let node = smros_cap_model_live!(
+                    gen, $koid, $object, $otype, $rights, $pid, 0xFFFF_FFFFu32, 0u16
+                );
+                smros_cap_model_write!($wrap, $nodes, index as usize, node);
                 $slots.push(CapShadowSlot {
                     pid: $pid,
                     handle: $handle,
-                    cap: ((index as u64) + 1) * 0x1_0000_0000u64 + 1u64,
+                    cap: ((index as u64) + 1) * 0x1_0000_0000u64 + (gen as u64),
                     koid: $koid,
                     object: $object,
                     otype: $otype,
                     rights: $rights,
                 });
                 true
+            } else {
+                false
             }
         })
     };
@@ -88,7 +174,7 @@ macro_rules! smros_cap_model_mint_body {
 
 // ---------------------------------------------------------------- derive
 macro_rules! smros_cap_model_derive_body {
-    ($wrap:ident, $nodes:expr, $slots:expr, $limit:expr, $parent_slot:expr,
+    ($wrap:ident, $nodes:expr, $slots:expr, $free_head:expr, $limit:expr, $parent_slot:expr,
      $pid:expr, $handle:expr, $rights:expr) => {
         $wrap!({
             if $parent_slot >= $slots.len() {
@@ -108,42 +194,41 @@ macro_rules! smros_cap_model_derive_body {
                         || ($rights & !parent.rights) != 0
                         || parent.depth == u16::MAX
                         || parent.children == u32::MAX
-                        || $nodes.len() >= $limit
-                        || $nodes.len() >= 0xFFFF_FFFEusize
-                        || $nodes.try_reserve(1).is_err()
-                        || $slots.try_reserve(1).is_err()
                     {
                         false
                     } else {
-                        let index = $nodes.len() as u32;
-                        let node = CapModelNode {
-                            present: true,
-                            gen: 1,
-                            state: 1u8,
-                            koid: parent.koid,
-                            object: parent.object,
-                            otype: parent.otype,
-                            rights: $rights,
-                            owner: $pid,
-                            parent: p as u32,
-                            depth: parent.depth + 1,
-                            children: 0,
-                            slot_refs: 1,
-                        };
-                        $nodes.push(node);
-                        let mut updated_parent = $nodes[p];
-                        updated_parent.children = parent.children + 1;
-                        smros_cap_model_write!($wrap, $nodes, p, updated_parent);
-                        $slots.push(CapShadowSlot {
-                            pid: $pid,
-                            handle: $handle,
-                            cap: ((index as u64) + 1) * 0x1_0000_0000u64 + 1u64,
-                            koid: parent.koid,
-                            object: parent.object,
-                            otype: parent.otype,
-                            rights: $rights,
-                        });
-                        true
+                        let mut index: u32 = 0;
+                        let mut gen: u32 = 1;
+                        if !smros_cap_model_alloc!(
+                            $wrap, $nodes, $slots, $free_head, $limit, &mut index, &mut gen
+                        ) {
+                            false
+                        } else {
+                            let node = smros_cap_model_live!(
+                                gen,
+                                parent.koid,
+                                parent.object,
+                                parent.otype,
+                                $rights,
+                                $pid,
+                                p as u32,
+                                parent.depth + 1
+                            );
+                            smros_cap_model_write!($wrap, $nodes, index as usize, node);
+                            let mut updated_parent = $nodes[p];
+                            updated_parent.children = parent.children + 1;
+                            smros_cap_model_write!($wrap, $nodes, p, updated_parent);
+                            $slots.push(CapShadowSlot {
+                                pid: $pid,
+                                handle: $handle,
+                                cap: ((index as u64) + 1) * 0x1_0000_0000u64 + (gen as u64),
+                                koid: parent.koid,
+                                object: parent.object,
+                                otype: parent.otype,
+                                rights: $rights,
+                            });
+                            true
+                        }
                     }
                 }
             }
@@ -152,13 +237,14 @@ macro_rules! smros_cap_model_derive_body {
 }
 
 // ---------------------------------------------------------------- close
-// Removes slots[slot]. CAP_NONE only drops the slot. A live cap with more
+// Removes slots[slot]. CAP_NONE only drops the slot. A cap with more
 // references decrements slot_refs. The last reference with children becomes
-// a zombie. The last reference with no children frees the node, bumps or
-// retires generation, decrements the parent, and cascades through zombie
-// ancestors that no longer have references or children.
+// a zombie when the node was live; a revoked node stays revoked. The last
+// reference with no children frees the node (generation step or retire) and
+// cascades through zombie or revoked ancestors that no longer have
+// references or children.
 macro_rules! smros_cap_model_close_body {
-    ($wrap:ident, $nodes:expr, $slots:expr, $slot:expr, $i:ident, [$($inv:tt)*], [$($proof:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $slots:expr, $free_head:expr, $slot:expr, $k:ident, $i:ident, [$($inv:tt)*], [$($proof:tt)*], [$($free_proof:tt)*]) => {
         $wrap!({
             if $slot >= $slots.len() {
                 false
@@ -173,8 +259,11 @@ macro_rules! smros_cap_model_close_body {
                     if tag == 0 || tag > $nodes.len() as u64 {
                         false
                     } else {
-                        let k = (tag - 1) as usize;
-                        let node = $nodes[k];
+                        let $k = (tag - 1) as usize;
+                        if $k >= $nodes.len() {
+                            false
+                        } else {
+                        let node = $nodes[$k];
                         if !node.present || node.gen as u64 != gen || node.slot_refs == 0 {
                             false
                         } else {
@@ -182,7 +271,7 @@ macro_rules! smros_cap_model_close_body {
                             if node.slot_refs > 1 {
                                 let mut updated = node;
                                 updated.slot_refs = node.slot_refs - 1;
-                                smros_cap_model_write!($wrap, $nodes, k, updated);
+                                smros_cap_model_write!($wrap, $nodes, $k, updated);
                                 true
                             } else if node.children > 0 {
                                 let mut updated = node;
@@ -190,46 +279,62 @@ macro_rules! smros_cap_model_close_body {
                                 if node.state == 1u8 {
                                     updated.state = 3u8;
                                 }
-                                smros_cap_model_write!($wrap, $nodes, k, updated);
+                                smros_cap_model_write!($wrap, $nodes, $k, updated);
                                 true
                             } else {
-                                let cleared = smros_cap_model_retired!(node);
-                                smros_cap_model_write!($wrap, $nodes, k, cleared);
-                                let mut up = node.parent;
-                                if up != 0xFFFF_FFFFu32 {
-                                    let mut parent_node = $nodes[up as usize];
-                                    parent_node.children = parent_node.children - 1;
-                                    smros_cap_model_write!($wrap, $nodes, up as usize, parent_node);
+                                if node.parent != 0xFFFF_FFFFu32
+                                    && (node.parent as usize) < $nodes.len()
+                                {
+                                    let mut parent_node = $nodes[node.parent as usize];
+                                    if parent_node.children > 0 {
+                                        parent_node.children = parent_node.children - 1;
+                                        smros_cap_model_write!(
+                                            $wrap, $nodes, node.parent as usize, parent_node
+                                        );
+                                    }
                                 }
+                                let _pushed = smros_cap_model_clear_freed!(
+                                    $wrap, $nodes, $k, $free_head
+                                );
+                                $($free_proof)*
+                                let mut up = node.parent;
                                 let mut $i: usize = 0;
-                                let mut keep_going: bool = true;
                                 while $i < $nodes.len() && up != 0xFFFF_FFFFu32
                                     $($inv)*
                                 {
                                     $($proof)*
                                     $i = $i + 1;
+                                    if (up as usize) >= $nodes.len() {
+                                        up = 0xFFFF_FFFFu32;
+                                    } else {
                                     let ancestor = $nodes[up as usize];
                                     if ancestor.present
-                                        && ancestor.state == 3u8
+                                        && (ancestor.state == 3u8 || ancestor.state == 2u8)
                                         && ancestor.slot_refs == 0
                                         && ancestor.children == 0
                                     {
-                                        let cleared_ancestor = smros_cap_model_retired!(ancestor);
-                                        smros_cap_model_write!($wrap, $nodes, up as usize, cleared_ancestor);
                                         let next = ancestor.parent;
-                                        if next != 0xFFFF_FFFFu32 {
+                                        if next != 0xFFFF_FFFFu32 && (next as usize) < $nodes.len() {
                                             let mut next_parent = $nodes[next as usize];
-                                            next_parent.children = next_parent.children - 1;
-                                            smros_cap_model_write!($wrap, $nodes, next as usize, next_parent);
+                                            if next_parent.children > 0 {
+                                                next_parent.children = next_parent.children - 1;
+                                                smros_cap_model_write!(
+                                                    $wrap, $nodes, next as usize, next_parent
+                                                );
+                                            }
                                         }
+                                        let _pushed_ancestor = smros_cap_model_clear_freed!(
+                                            $wrap, $nodes, up as usize, $free_head
+                                        );
                                         up = next;
                                     } else {
                                         up = 0xFFFF_FFFFu32;
-                                        keep_going = true;
+                                    }
                                     }
                                 }
-                                keep_going
+                                true
                             }
+                        }
                         }
                     }
                 }
@@ -304,7 +409,7 @@ macro_rules! smros_cap_model_fork_body {
                 }
                 $i = $i + 1;
             }
-            if $slots.try_reserve($need).is_err() {
+            if $parent_pid == $child_pid || $slots.try_reserve($need).is_err() {
                 false
             } else {
                 let mut $j: usize = 0;
@@ -336,14 +441,15 @@ macro_rules! smros_cap_model_fork_body {
 // Closes every slot of pid. Each step expands the close macro with the same
 // wrapper. The harness splices decreases clauses for both loops and for the
 // cascade inside close. Stops on the first close that fails. Returns how
-// many slots were closed.
+// many slots were closed. Callers pass the real cap in each slot; a vector
+// of CAP_NONE is not a stand-in for those caps.
 macro_rules! smros_cap_model_release_pid_body {
-    ($wrap:ident, $nodes:expr, $slots:expr, $pid:expr, $g:ident, [$($inv:tt)*], [$($proof:tt)*], $j:ident, [$($find_inv:tt)*], [$($close_inv:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $slots:expr, $free_head:expr, $pid:expr, $g:ident, $bound:ident, [$($inv:tt)*], [$($proof:tt)*], $j:ident, [$($find_inv:tt)*], $ci:ident, [$($close_inv:tt)*]) => {
         $wrap!({
             let mut closed: usize = 0;
             let mut $g: usize = 0;
-            let bound = $slots.len();
-            while $g < bound
+            let $bound = $slots.len();
+            while $g < $bound
                 $($inv)*
             {
                 $($proof)*
@@ -361,9 +467,11 @@ macro_rules! smros_cap_model_release_pid_body {
                 match found {
                     Some(idx) => {
                         if smros_cap_model_close_body!(
-                            $wrap, $nodes, $slots, idx, ci, [$($close_inv)*], []
+                            $wrap, $nodes, $slots, $free_head, idx, k, $ci, [$($close_inv)*], [], []
                         ) {
-                            closed = closed + 1;
+                            if closed != usize::MAX {
+                                closed = closed + 1;
+                            }
                         } else {
                             break;
                         }

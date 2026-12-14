@@ -7,6 +7,65 @@ macro_rules! smros_plain_expr {
     };
 }
 
+include!("cap_shadow_model_types.rs");
+include!("cap_shadow_model_shared.rs");
+
+impl PartialEq<CapState> for u8 {
+    fn eq(&self, other: &CapState) -> bool {
+        *self == (*other as u8)
+    }
+}
+
+impl PartialEq<u8> for CapState {
+    fn eq(&self, other: &u8) -> bool {
+        (*self as u8) == *other
+    }
+}
+
+fn blank_node(gen: u32) -> CapModelNode {
+    smros_cap_model_absent!(gen)
+}
+
+static CAP_CLOSE_MANY_FAULTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+pub fn arm_cap_close_many_fault(count: u32) {
+    CAP_CLOSE_MANY_FAULTS.store(count, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn take_close_fault() -> bool {
+    let current = CAP_CLOSE_MANY_FAULTS.load(core::sync::atomic::Ordering::Relaxed);
+    if current == 0 {
+        false
+    } else {
+        CAP_CLOSE_MANY_FAULTS.store(current - 1, core::sync::atomic::Ordering::Relaxed);
+        true
+    }
+}
+
+fn dedup_caps(ids: &[CapId]) -> Vec<CapId> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < ids.len() {
+        let id = ids[cursor];
+        cursor += 1;
+        if id == CAP_NONE {
+            continue;
+        }
+        let mut seen = false;
+        let mut scan = 0usize;
+        while scan < out.len() {
+            if out[scan] == id {
+                seen = true;
+            }
+            scan += 1;
+        }
+        if !seen {
+            out.push(id);
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CapState {
     Free = 0,
@@ -15,25 +74,7 @@ pub enum CapState {
     Zombie = 3,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CapNode {
-    pub gen: u32,
-    pub retired: bool,
-    pub state: CapState,
-    pub koid: u64,
-    pub object: u32,
-    pub otype: u8,
-    pub rights: u32,
-    pub owner: u32,
-    pub parent: u32,
-    pub first_child: u32,
-    pub next_sibling: u32,
-    pub prev_sibling: u32,
-    pub children: u32,
-    pub slot_refs: u16,
-    pub depth: u16,
-    pub next_free: u32,
-}
+pub type CapNode = CapModelNode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CapError {
@@ -69,29 +110,7 @@ pub struct CapArena {
     free_head: u32,
     used: usize,
     limit: usize,
-}
-
-impl CapNode {
-    fn blank(gen: u32) -> Self {
-        Self {
-            gen,
-            retired: false,
-            state: CapState::Free,
-            koid: 0,
-            object: 0,
-            otype: 0,
-            rights: 0,
-            owner: 0,
-            parent: CAP_LINK_NONE,
-            first_child: CAP_LINK_NONE,
-            next_sibling: CAP_LINK_NONE,
-            prev_sibling: CAP_LINK_NONE,
-            children: 0,
-            slot_refs: 0,
-            depth: 0,
-            next_free: CAP_LINK_NONE,
-        }
-    }
+    residuals: Vec<CapId>,
 }
 
 impl CapArena {
@@ -106,6 +125,7 @@ impl CapArena {
             free_head: CAP_LINK_NONE,
             used: 0,
             limit,
+            residuals: Vec::new(),
         }
     }
 
@@ -117,82 +137,68 @@ impl CapArena {
         rights: u32,
         owner: u32,
     ) -> Result<CapId, CapError> {
-        let index = self.alloc_index()?;
-        let gen = self.nodes[index as usize].gen;
-        let mut node = CapNode::blank(gen);
-        node.state = CapState::Live;
-        node.koid = koid;
-        node.object = object;
-        node.otype = otype;
-        node.rights = rights;
-        node.owner = owner;
-        node.slot_refs = 1;
-        self.nodes[index as usize] = node;
-        self.used += 1;
-        Ok(smros_cap_id_encode_body!(index, gen))
+        let mut slots = Vec::new();
+        let admitted = smros_cap_model_mint_body!(
+            smros_plain_expr,
+            self.nodes,
+            slots,
+            &mut self.free_head,
+            self.limit,
+            owner,
+            0u32,
+            koid,
+            object,
+            otype,
+            rights
+        );
+        if !admitted {
+            return Err(self.alloc_failure());
+        }
+        self.recompute_used();
+        self.rebuild_links();
+        let cap = slots[0].cap;
+        let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
+            return Err(CapError::Corrupt);
+        };
+        if smros_cap_id_encode_body!(index as u32, gen) != cap {
+            return Err(CapError::Corrupt);
+        }
+        Ok(cap)
     }
 
     pub fn derive(&mut self, parent: CapId, rights: u32, owner: u32) -> Result<CapId, CapError> {
         let parent_index = self.require_live(parent)?;
         let parent_node = self.nodes[parent_index];
-        if !smros_ko_rights_subset_body!(rights, parent_node.rights) {
-            return Err(CapError::AccessDenied);
+        let mut slots = Vec::new();
+        slots.push(self.shadow_slot(parent_node.owner, 0, parent, parent_node));
+        let admitted = smros_cap_model_derive_body!(
+            smros_plain_expr,
+            self.nodes,
+            slots,
+            &mut self.free_head,
+            self.limit,
+            0usize,
+            owner,
+            1u32,
+            rights
+        );
+        if !admitted {
+            return Err(self.derive_failure(parent, rights));
         }
-        if parent_node.depth == u16::MAX || parent_node.children == u32::MAX {
-            return Err(CapError::Corrupt);
-        }
-        let index = self.alloc_index()?;
-        let gen = self.nodes[index as usize].gen;
-        let old_first = parent_node.first_child;
-        let mut node = CapNode::blank(gen);
-        node.state = CapState::Live;
-        node.koid = parent_node.koid;
-        node.object = parent_node.object;
-        node.otype = parent_node.otype;
-        node.rights = rights;
-        node.owner = owner;
-        node.parent = parent_index as u32;
-        node.slot_refs = 1;
-        node.depth = parent_node.depth + 1;
-        node.next_sibling = old_first;
-        self.nodes[index as usize] = node;
-        if old_first != CAP_LINK_NONE {
-            self.nodes[old_first as usize].prev_sibling = index;
-        }
-        self.nodes[parent_index].first_child = index;
-        self.nodes[parent_index].children += 1;
-        self.used += 1;
-        Ok(smros_cap_id_encode_body!(index, gen))
+        self.recompute_used();
+        self.rebuild_links();
+        Ok(slots[slots.len() - 1].cap)
     }
 
     pub fn close(&mut self, id: CapId) -> Result<(), CapError> {
-        // Reject before any write. A later Err would leave the handle table
-        // and the arena disagreeing if the caller had already dropped the slot.
-        self.close_precheck(id)?;
-        let index = self.require_held(id)?;
-        let node = self.nodes[index];
-        if node.slot_refs == 0 {
-            return Err(CapError::BadState);
-        }
-        let slot_refs_after = node.slot_refs - 1;
-        let decision = smros_cap_release_decision_body!(slot_refs_after, node.children);
-        if decision == 0 {
-            self.nodes[index].slot_refs = slot_refs_after;
+        if id == CAP_NONE {
             return Ok(());
         }
-        if decision == 2 {
-            self.nodes[index].slot_refs = slot_refs_after;
-            if node.state == CapState::Live {
-                self.nodes[index].state = CapState::Zombie;
-            }
-            return Ok(());
-        }
-        if decision != 1 {
-            return Err(CapError::Corrupt);
-        }
-        let parent = node.parent;
-        self.free_node(index as u32)?;
-        self.cascade(parent)
+        self.close_ids_inner(&[id], false)
+    }
+
+    pub fn close_ids(&mut self, ids: &[CapId]) -> Result<(), CapError> {
+        self.close_ids_inner(ids, true)
     }
 
     pub fn revoke(&mut self, id: CapId, keep_root: bool) -> Result<u32, CapError> {
@@ -207,25 +213,194 @@ impl CapArena {
                 continue;
             }
             let state = self.nodes[idx as usize].state;
-            if state == CapState::Live || state == CapState::Zombie {
-                self.nodes[idx as usize].state = CapState::Revoked;
+            if state == CAP_STATE_LIVE || state == CAP_STATE_ZOMBIE {
+                self.nodes[idx as usize].state = CAP_STATE_REVOKED;
                 revoked += 1;
             }
         }
         self.reclaim_revoked(&subtree)?;
+        self.rebuild_links();
         Ok(revoked)
     }
 
     pub fn set_owner(&mut self, id: CapId, owner: u32) -> Result<(), CapError> {
         let index = self.require_live(id)?;
-        self.nodes[index].owner = owner;
+        let node = self.nodes[index];
+        let mut slots = Vec::new();
+        slots.push(self.shadow_slot(node.owner, 0, id, node));
+        let moved = smros_cap_model_transfer_body!(
+            smros_plain_expr, self.nodes, slots, 0usize, node.owner, owner
+        );
+        if !moved {
+            return Err(CapError::BadState);
+        }
         Ok(())
+    }
+
+    pub fn residuals_still_present(&self) -> bool {
+        let mut index = 0usize;
+        while index < self.residuals.len() {
+            if self.is_held(self.residuals[index]) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    fn close_ids_inner(&mut self, ids: &[CapId], batch: bool) -> Result<(), CapError> {
+        let unique = dedup_caps(ids);
+        if batch && take_close_fault() {
+            self.note_residuals(&unique);
+            return Err(CapError::BadState);
+        }
+        let mut cursor = 0usize;
+        while cursor < unique.len() {
+            self.close_ready(unique[cursor])?;
+            cursor += 1;
+        }
+        if unique.is_empty() {
+            return Ok(());
+        }
+        let mut slots = Vec::new();
+        cursor = 0;
+        while cursor < unique.len() {
+            let id = unique[cursor];
+            let node = self.node_of(id);
+            slots.push(self.shadow_slot(1, cursor as u32, id, node));
+            cursor += 1;
+        }
+        let expected = slots.len();
+        let closed = smros_cap_model_release_pid_body!(
+            smros_plain_expr,
+            self.nodes,
+            slots,
+            &mut self.free_head,
+            1u32,
+            g,
+            bound,
+            [],
+            [],
+            j,
+            [],
+            ci,
+            []
+        );
+        if closed != expected {
+            self.note_residuals(&unique);
+            return Err(CapError::BadState);
+        }
+        self.recompute_used();
+        self.rebuild_links();
+        Ok(())
+    }
+
+    fn shadow_slot(&self, pid: u32, handle: u32, cap: CapId, node: CapModelNode) -> CapShadowSlot {
+        CapShadowSlot {
+            pid,
+            handle,
+            cap,
+            koid: node.koid,
+            object: node.object,
+            otype: node.otype,
+            rights: node.rights,
+        }
+    }
+
+    fn node_of(&self, id: CapId) -> CapModelNode {
+        if let Some((index, _gen)) = smros_cap_id_decode_body!(id, self.nodes.len()) {
+            if index < self.nodes.len() {
+                return self.nodes[index];
+            }
+        }
+        blank_node(1)
+    }
+
+    fn is_held(&self, id: CapId) -> bool {
+        self.require_held(id).is_ok()
+    }
+
+    fn note_residuals(&mut self, ids: &[CapId]) {
+        let mut cursor = 0usize;
+        while cursor < ids.len() {
+            let id = ids[cursor];
+            cursor += 1;
+            if !self.residuals.contains(&id) {
+                let _ = self.residuals.try_reserve(1);
+                self.residuals.push(id);
+            }
+        }
+    }
+
+    fn alloc_failure(&self) -> CapError {
+        if self.free_head != CAP_LINK_NONE {
+            let index = self.free_head as usize;
+            if index >= self.nodes.len() {
+                return CapError::Corrupt;
+            }
+            let node = self.nodes[index];
+            if node.present || node.retired || node.state != CAP_STATE_FREE {
+                return CapError::Corrupt;
+            }
+        }
+        CapError::NoMemory
+    }
+
+    fn derive_failure(&self, parent: CapId, rights: u32) -> CapError {
+        let Ok(index) = self.require_live(parent) else {
+            return CapError::BadHandle;
+        };
+        let node = self.nodes[index];
+        if (rights & !node.rights) != 0 {
+            return CapError::AccessDenied;
+        }
+        if node.depth == u16::MAX || node.children == u32::MAX {
+            return CapError::Corrupt;
+        }
+        self.alloc_failure()
+    }
+
+    fn recompute_used(&mut self) {
+        let mut used = 0usize;
+        let mut index = 0usize;
+        while index < self.nodes.len() {
+            if self.nodes[index].present {
+                used += 1;
+            }
+            index += 1;
+        }
+        self.used = used;
+    }
+
+    fn rebuild_links(&mut self) {
+        let mut index = 0usize;
+        while index < self.nodes.len() {
+            self.nodes[index].first_child = CAP_LINK_NONE;
+            self.nodes[index].next_sibling = CAP_LINK_NONE;
+            self.nodes[index].prev_sibling = CAP_LINK_NONE;
+            index += 1;
+        }
+        index = 0;
+        while index < self.nodes.len() {
+            let parent = self.nodes[index].parent;
+            if self.nodes[index].present && parent != CAP_LINK_NONE && (parent as usize) < self.nodes.len()
+            {
+                let old_first = self.nodes[parent as usize].first_child;
+                self.nodes[index].next_sibling = old_first;
+                self.nodes[index].prev_sibling = CAP_LINK_NONE;
+                if old_first != CAP_LINK_NONE {
+                    self.nodes[old_first as usize].prev_sibling = index as u32;
+                }
+                self.nodes[parent as usize].first_child = index as u32;
+            }
+            index += 1;
+        }
     }
 
     pub fn live_parent_facts(&self, id: CapId) -> Option<(CapView, u16, u32)> {
         let (index, gen) = smros_cap_id_decode_body!(id, self.nodes.len())?;
         let node = self.nodes[index];
-        if node.gen != gen || node.state != CapState::Live {
+        if node.gen != gen || node.state != CAP_STATE_LIVE {
             return None;
         }
         Some((
@@ -244,7 +419,7 @@ impl CapArena {
     pub fn get(&self, id: CapId) -> Option<CapView> {
         let (index, gen) = smros_cap_id_decode_body!(id, self.nodes.len())?;
         let node = self.nodes[index];
-        if node.gen != gen || node.state != CapState::Live {
+        if node.gen != gen || node.state != CAP_STATE_LIVE {
             return None;
         }
         Some(CapView {
@@ -266,12 +441,12 @@ impl CapArena {
             states.push(node.state as u8);
             if node.retired {
                 retired += 1;
-                if node.state != CapState::Free || chain_contains(&free, index as u32) {
+                if node.state != CAP_STATE_FREE || chain_contains(&free, index as u32) {
                     return Err(CapError::Corrupt);
                 }
             }
             let on_free = chain_contains(&free, index as u32);
-            if node.state == CapState::Free {
+            if node.state == CAP_STATE_FREE {
                 if !node.retired && !on_free {
                     return Err(CapError::Corrupt);
                 }
@@ -310,7 +485,7 @@ impl CapArena {
             if !local_ok {
                 return Err(CapError::Corrupt);
             }
-            if node.state != CapState::Free {
+            if node.state != CAP_STATE_FREE {
                 let seen = self.walk_children(index as u32, &mut fuel)?;
                 if seen != node.children {
                     return Err(CapError::Corrupt);
@@ -346,32 +521,9 @@ impl CapArena {
         }
     }
 
-    fn alloc_index(&mut self) -> Result<u32, CapError> {
-        if self.free_head != CAP_LINK_NONE {
-            let index = self.free_head;
-            if index as usize >= self.nodes.len() {
-                return Err(CapError::Corrupt);
-            }
-            let node = self.nodes[index as usize];
-            if node.retired || node.state != CapState::Free {
-                return Err(CapError::Corrupt);
-            }
-            self.free_head = node.next_free;
-            self.nodes[index as usize].next_free = CAP_LINK_NONE;
-            return Ok(index);
-        }
-        if self.nodes.len() >= self.limit || self.nodes.len() >= u32::MAX as usize {
-            return Err(CapError::NoMemory);
-        }
-        self.nodes.try_reserve(1).map_err(|_| CapError::NoMemory)?;
-        let index = self.nodes.len() as u32;
-        self.nodes.push(CapNode::blank(1));
-        Ok(index)
-    }
-
     fn require_live(&self, id: CapId) -> Result<usize, CapError> {
         let index = self.require_held(id)?;
-        if self.nodes[index].state != CapState::Live {
+        if self.nodes[index].state != CAP_STATE_LIVE {
             return Err(CapError::BadState);
         }
         Ok(index)
@@ -382,7 +534,7 @@ impl CapArena {
             return Err(CapError::BadHandle);
         };
         let node = self.nodes[index];
-        if node.gen != gen || node.state == CapState::Free {
+        if node.gen != gen || node.state == CAP_STATE_FREE {
             return Err(CapError::BadHandle);
         }
         Ok(index)
@@ -419,7 +571,7 @@ impl CapArena {
             let next_children = ancestor.children - 1;
             let cascade = ancestor.slot_refs == 0
                 && next_children == 0
-                && (ancestor.state == CapState::Zombie || ancestor.state == CapState::Revoked);
+                && (ancestor.state == CAP_STATE_ZOMBIE || ancestor.state == CAP_STATE_REVOKED);
             if !cascade {
                 return Ok(());
             }
@@ -434,7 +586,7 @@ impl CapArena {
             return Err(CapError::Corrupt);
         }
         let node = self.nodes[index as usize];
-        if node.state == CapState::Free || node.retired {
+        if node.state == CAP_STATE_FREE || node.retired {
             return Err(CapError::Corrupt);
         }
         if node.parent != CAP_LINK_NONE {
@@ -470,12 +622,12 @@ impl CapArena {
         let stepped = smros_cap_gen_step_body!(node.gen, CAP_GEN_MAX);
         match stepped {
             None => {
-                let mut cleared = CapNode::blank(node.gen);
+                let mut cleared = blank_node(node.gen);
                 cleared.retired = true;
                 self.nodes[index as usize] = cleared;
             }
             Some(next_gen) => {
-                let mut cleared = CapNode::blank(next_gen);
+                let mut cleared = blank_node(next_gen);
                 cleared.next_free = self.free_head;
                 self.nodes[index as usize] = cleared;
                 self.free_head = index;
@@ -497,7 +649,7 @@ impl CapArena {
             if node.slot_refs != 0 || node.children != 0 {
                 return Ok(());
             }
-            if node.state != CapState::Zombie && node.state != CapState::Revoked {
+            if node.state != CAP_STATE_ZOMBIE && node.state != CAP_STATE_REVOKED {
                 return Ok(());
             }
             let grand = node.parent;
@@ -553,7 +705,7 @@ impl CapArena {
                     return Err(CapError::Corrupt);
                 }
                 let node = self.nodes[idx as usize];
-                if node.state != CapState::Revoked {
+                if node.state != CAP_STATE_REVOKED {
                     continue;
                 }
                 let decision = smros_cap_release_decision_body!(node.slot_refs, node.children);
@@ -583,7 +735,7 @@ impl CapArena {
             let child_node = self.nodes[child as usize];
             if child_node.parent != parent
                 || child_node.prev_sibling != prev
-                || child_node.state == CapState::Free
+                || child_node.state == CAP_STATE_FREE
             {
                 return Err(CapError::Corrupt);
             }
@@ -605,7 +757,7 @@ impl CapArena {
             }
             steps += 1;
             let node = self.nodes[cur as usize];
-            if node.state != CapState::Free || node.retired {
+            if node.state != CAP_STATE_FREE || node.retired {
                 return Err(CapError::Corrupt);
             }
             out.push(cur);

@@ -15474,6 +15474,30 @@ mod handle_namespace {
     }
 
     #[test]
+    fn commit_encode_fault_restores_source_and_dest() {
+        let mut source = HandleNamespace::new(4);
+        let mut dest = HandleNamespace::new(4);
+        let handle = source
+            .insert_encoded(Object {
+                object: 7,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let source_before = source.clone();
+        let dest_before = dest.clone();
+        HNS_COMMIT_ENCODE_FAULTS.store(1, core::sync::atomic::Ordering::Relaxed);
+        let error = source.transfer_to(&mut dest, &[handle]).unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Invalid);
+        assert_eq!(source, source_before);
+        assert_eq!(dest, dest_before);
+        assert_eq!(
+            HNS_COMMIT_ENCODE_FAULTS.load(core::sync::atomic::Ordering::Relaxed),
+            0
+        );
+    }
+
+    #[test]
     fn transfer_moves_each_value_exactly_once() {
         let mut source = HandleNamespace::new(4);
         let mut dest = HandleNamespace::new(4);
@@ -17088,6 +17112,8 @@ mod cap_arena {
         let mut sources = String::new();
         for name in [
             "src/kernel_objects/cap.rs",
+            "src/kernel_objects/cap_arena.rs",
+            "src/kernel_objects/cap_shadow_model_shared.rs",
             "src/kernel_objects/cap_shadow_mint_call.rs",
             "src/kernel_objects/cap_shadow_derive_call.rs",
             "src/kernel_objects/cap_shadow_transfer_call.rs",
@@ -17281,5 +17307,49 @@ mod cap_arena {
     #[test]
     fn prop_accounting_matches() {
         run_seeds(false);
+    }
+
+    #[test]
+    fn duplicate_ids_close_once_and_leave_a_consistent_arena() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(parent, 0x0f, 1).unwrap();
+        arena.close_ids(&[child, child, CAP_NONE]).unwrap();
+        assert!(arena.get(child).is_none());
+        assert!(arena.get(parent).is_some());
+        consistent(&arena, 0, 0);
+        arena.close_ids(&[parent, parent]).unwrap();
+        assert!(arena.get(parent).is_none());
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn release_fault_is_observable_and_the_audit_sees_the_residual() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(9, 8, 7, 1, 3).unwrap();
+        arm_cap_close_many_fault(1);
+        assert_eq!(arena.close_ids(&[id]), Err(CapError::BadState));
+        assert!(arena.get(id).is_some());
+        assert!(arena.residuals_still_present());
+        let stats = arena.audit().unwrap();
+        assert_eq!(stats.live, 1);
+        consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn close_cascades_a_revoked_ancestor() {
+        let mut arena = CapArena::new(4);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let mid = arena.derive(root, 0x0f, 1).unwrap();
+        let leaf = arena.derive(mid, 0x01, 1).unwrap();
+        arena.close(mid).unwrap();
+        arena.revoke(mid, false).unwrap();
+        let (mid_index, _) = decode(&arena, mid).unwrap();
+        assert_eq!(arena.nodes[mid_index].state, CapState::Revoked);
+        arena.close(leaf).unwrap();
+        assert!(arena.get(root).is_some());
+        assert_ne!(arena.nodes[mid_index].state, CapState::Revoked);
+        assert!(!arena.nodes[mid_index].present);
+        consistent(&arena, 0, 0);
     }
 }

@@ -232,10 +232,18 @@ macro_rules! smros_hns_transfer_commit_body {
     ($wrap:ident, $src_slots:expr, $dst_slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*]) => {{
         let mut out = $out;
         let moved = $moved;
+        let saved_len = $dst_slots.len();
+        let mut undo_index: Vec<usize> = Vec::new();
+        let mut undo_generation: Vec<u32> = Vec::new();
+        let mut undo_retired: Vec<bool> = Vec::new();
         let mut failed = false;
         let mut $k: usize = 0;
         while $k < moved.len() {
             $($inv_insert)*
+            if failed {
+                $k = $k + 1;
+                continue;
+            }
             let mut scan: usize = 0;
             let mut found: Option<usize> = None;
             while scan < $dst_slots.len() {
@@ -255,10 +263,19 @@ macro_rules! smros_hns_transfer_commit_body {
                 });
                 index
             };
+            if index < saved_len {
+                undo_index.push(index);
+                undo_generation.push($dst_slots[index].generation);
+                undo_retired.push($dst_slots[index].retired);
+            }
             let generation = $dst_slots[index].generation;
-            let encoded = smros_handle_encode_body!(
+            let mut encoded = smros_handle_encode_body!(
                 index, generation, 1024usize, 0x000f_ffffu32, 0x4000_0000u32, 10
             );
+            if HNS_COMMIT_ENCODE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) > 0 {
+                HNS_COMMIT_ENCODE_FAULTS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+                encoded = None;
+            }
             if encoded.is_none() {
                 failed = true;
             } else {
@@ -271,38 +288,49 @@ macro_rules! smros_hns_transfer_commit_body {
             }
             $k = $k + 1;
         }
-        $k = 0;
-        while $k < $handles.len() {
-            $($inv_close)*
-            let decoded = smros_handle_decode_body!(
-                $handles[$k], 0x4000_0000u32, 0xC000_0000u32, 0x3ffu32, 10, 1024usize
-            );
-            if decoded.is_some() {
-                let pair = decoded.unwrap();
-                let index = pair.0;
-                if index < $src_slots.len() {
-                    let generation = $src_slots[index].generation;
-                    let next = smros_handle_next_generation_body!(generation, 0x000f_ffffu32);
-                    if next.is_some() {
-                        $src_slots[index] = HandleSlot {
-                            generation: next.unwrap(),
-                            retired: false,
-                            value: None,
-                        };
-                    } else {
-                        $src_slots[index] = HandleSlot {
-                            generation,
-                            retired: true,
-                            value: None,
-                        };
-                    }
-                }
-            }
-            $k = $k + 1;
-        }
         if failed {
+            let mut undo = undo_index.len();
+            while undo > 0 {
+                undo = undo - 1;
+                let index = undo_index[undo];
+                $dst_slots[index] = HandleSlot {
+                    generation: undo_generation[undo],
+                    retired: undo_retired[undo],
+                    value: None,
+                };
+            }
+            $dst_slots.truncate(saved_len);
             Err(HandleNamespaceError::Invalid)
         } else {
+            $k = 0;
+            while $k < $handles.len() {
+                $($inv_close)*
+                let decoded = smros_handle_decode_body!(
+                    $handles[$k], 0x4000_0000u32, 0xC000_0000u32, 0x3ffu32, 10, 1024usize
+                );
+                if decoded.is_some() {
+                    let pair = decoded.unwrap();
+                    let index = pair.0;
+                    if index < $src_slots.len() {
+                        let generation = $src_slots[index].generation;
+                        let next = smros_handle_next_generation_body!(generation, 0x000f_ffffu32);
+                        if next.is_some() {
+                            $src_slots[index] = HandleSlot {
+                                generation: next.unwrap(),
+                                retired: false,
+                                value: None,
+                            };
+                        } else {
+                            $src_slots[index] = HandleSlot {
+                                generation,
+                                retired: true,
+                                value: None,
+                            };
+                        }
+                    }
+                }
+                $k = $k + 1;
+            }
             Ok(out)
         }
     }};

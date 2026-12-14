@@ -180,7 +180,13 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Kernel expansion of `smros_cap_model_mint_body`. The harness proves the same macro. CapArena refinement is not done.
 - `src/kernel_objects/cap_shadow_model_shared.rs`
   - 待证明
-    Shared mint/derive/close/transfer/fork/release macros. The harness proves those macros keep the model invariant. The file stays 待证明: `cap_arena.rs` is a sibling-list arena with a free list and retired generations, and that representation is not refined to `CapModelNode`. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs).
+    Shared macros, one proof status each. The file stays 待证明. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs).
+    mint: harness `verified_cap_model_mint` / `verified_cap_refine_mint` keeps the invariant, including free-list reuse and the slot's existing generation.
+    derive: harness `verified_cap_model_derive` / `verified_cap_refine_derive` keeps the invariant and rights attenuation. Allocation is the same free list as mint.
+    transfer: harness `verified_cap_model_transfer` / `verified_cap_refine_transfer` keeps the invariant and moves the slot pid and the node owner together. `slot_refs != 1` is rejected.
+    close: harness `verified_cap_model_close` / `verified_cap_refine_close` proves failure does not change the vectors, a success removes one slot, and the freeing path leaves that node absent with state 0. Generation step and retirement are `verified_cap_model_clear_freed`, which close calls. Cascade still walks zombie and revoked ancestors; that path is executed by the arena and covered by host tests, not by a separate `cm_inv` postcondition.
+    fork: harness `verified_cap_model_fork` / `verified_cap_refine_fork` keeps the invariant and appends `CAP_NONE` child slots. It does not copy the parent cap.
+    release: harness `verified_cap_model_release_pid` / `verified_cap_refine_release` runs the same close macro on every slot of one pid and stops on the first failure. It does not by itself re-establish `cm_inv`. The arena passes the real cap ids, not `CAP_NONE`.
 - `src/kernel_objects/cap_shadow_model_types.rs`
   - 待证明
     Field layout of `CapModelNode` and `CapShadowSlot`. The harness repeats the same fields inside `verus!` because an `include!` type is external to Verus. Not a refinement of `CapArena`.

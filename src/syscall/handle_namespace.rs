@@ -2,6 +2,10 @@
 // entry point replaces them. This file is not included by Verus.
 include!("handle_namespace_macros.rs");
 
+use core::sync::atomic::AtomicU32;
+
+pub static HNS_COMMIT_ENCODE_FAULTS: AtomicU32 = AtomicU32::new(0);
+
 macro_rules! smros_plain_expr {
     ($e:expr) => {
         $e

@@ -4809,10 +4809,13 @@ pub(crate) fn security_probe_vmo_koid_collision() -> Option<SecurityVmoCollision
             })?;
         Some((id_a == id_b, child_read_saw_parent))
     })();
-    if let Some((id_a, id_b)) = created_ids {
-        security_probe_vmo_cleanup(state, PID_A, PID_B, Some(id_a), Some(id_b));
+    let released = if let Some((id_a, id_b)) = created_ids {
+        security_probe_vmo_cleanup(state, PID_A, PID_B, Some(id_a), Some(id_b))
     } else {
-        security_probe_vmo_cleanup(state, PID_A, PID_B, None, None);
+        security_probe_vmo_cleanup(state, PID_A, PID_B, None, None)
+    };
+    if !released {
+        return None;
     }
     outcome.map(
         |(object_ids_equal, child_read_saw_parent)| SecurityVmoCollision {
@@ -4828,20 +4831,23 @@ fn security_probe_vmo_cleanup(
     pid_b: usize,
     id_a: Option<u32>,
     id_b: Option<u32>,
-) {
+) -> bool {
     state
         .vmos
         .retain(|record| Some(record.handle) != id_a && Some(record.handle) != id_b);
+    let mut released = true;
     for resources in &state.linux_process_resources {
         if resources.pid == pid_a || resources.pid == pid_b {
             if release_table_caps(&resources.handles).is_err() {
                 crate::kernel_objects::cap::note_cap_release_fault();
+                released = false;
             }
         }
     }
     state
         .linux_process_resources
         .retain(|resources| resources.pid != pid_a && resources.pid != pid_b);
+    released
 }
 
 /// M0 probe. Close and reopen one slot until the generation space is exhausted.
@@ -4923,16 +4929,21 @@ pub(crate) fn security_probe_channel_transfer_dup() -> Option<SecurityTransferDu
             control_moved,
         })
     })();
+    let mut released = true;
     for resources in &state.linux_process_resources {
         if resources.pid == PID_A || resources.pid == PID_B {
             if release_table_caps(&resources.handles).is_err() {
                 crate::kernel_objects::cap::note_cap_release_fault();
+                released = false;
             }
         }
     }
     state
         .linux_process_resources
         .retain(|resources| resources.pid != PID_A && resources.pid != PID_B);
+    if !released {
+        return None;
+    }
     outcome
 }
 
@@ -5313,16 +5324,21 @@ pub(crate) fn security_probe_cap_shadow() -> Option<bool> {
         }
         Some(())
     })();
+    let mut released = true;
     for resources in &state.linux_process_resources {
         if resources.pid == PID_A || resources.pid == PID_B {
             if release_table_caps(&resources.handles).is_err() {
                 crate::kernel_objects::cap::note_cap_release_fault();
+                released = false;
             }
         }
     }
     state
         .linux_process_resources
         .retain(|resources| resources.pid != PID_A && resources.pid != PID_B);
+    if !released {
+        return None;
+    }
     let after = cap_audit().ok()?;
     let mismatch = CAP_SHADOW_MISMATCH.load(Ordering::Relaxed) == before_mismatch;
     outcome?;

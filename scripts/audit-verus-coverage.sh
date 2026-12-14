@@ -33,11 +33,25 @@ for name in names:
     # The JSON object itself is the first value that starts at the beginning
     # of a line. This is the same split audit-verus-proofs.py uses (`\n{`);
     # it does not drop errors or change any threshold.
-    marker = text.find("\n{")
-    if marker < 0:
-        raise SystemExit(f"{name}.log has no JSON object")
-    data, _ = json.JSONDecoder().raw_decode(text[marker + 1 :])
-    result = data.get("verification-results", {})
+    decoder = json.JSONDecoder()
+    data = None
+    pos = 0
+    while True:
+        marker = text.find("\n{", pos)
+        if marker < 0:
+            break
+        try:
+            parsed, _end = decoder.raw_decode(text[marker + 1 :])
+        except json.JSONDecodeError:
+            pos = marker + 2
+            continue
+        if isinstance(parsed, dict) and "verification-results" in parsed:
+            data = parsed
+            break
+        pos = marker + 1
+    if data is None:
+        raise SystemExit(f"{name}.log has no verification-results object")
+    result = data["verification-results"]
     lines.append(
         f"{name}: verified={result.get('verified')} errors={result.get('errors')} success={result.get('success')}"
     )
@@ -66,7 +80,8 @@ shared_files="$(
     find src -type f -name '*_logic_shared.rs'
     printf '%s\n' \
         src/syscall/syscall_bridge_shared.rs \
-        src/syscall/linux_runtime_lock_shared.rs
+        src/syscall/linux_runtime_lock_shared.rs \
+        src/kernel_objects/cap_shadow_model_shared.rs
 )"
 shared_files="$(printf '%s\n' "$shared_files" | sort -u)"
 

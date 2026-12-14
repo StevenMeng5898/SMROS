@@ -39,6 +39,7 @@ UNVERIFIED_WRAPPERS = {
 EXTRA_SHARED = [
     "src/syscall/syscall_bridge_shared.rs",
     "src/syscall/linux_runtime_lock_shared.rs",
+    "src/kernel_objects/cap_shadow_model_shared.rs",
 ]
 
 
@@ -79,10 +80,26 @@ def inside(pos, spans):
 
 def load_log(path):
     text = path.read_text()
-    header, _, raw = text.partition("\n{")
-    if not raw:
-        raise ValueError(f"{path} has no JSON object")
-    data, _ = json.JSONDecoder().raw_decode("{" + raw)
+    decoder = json.JSONDecoder()
+    header = text
+    data = None
+    pos = 0
+    while True:
+        marker = text.find("\n{", pos)
+        if marker < 0:
+            break
+        try:
+            parsed, _end = decoder.raw_decode(text[marker + 1 :])
+        except json.JSONDecodeError:
+            pos = marker + 2
+            continue
+        if isinstance(parsed, dict) and "verification-results" in parsed:
+            header = text[:marker]
+            data = parsed
+            break
+        pos = marker + 1
+    if data is None:
+        raise ValueError(f"{path} has no verification-results object")
     return header, data
 
 
