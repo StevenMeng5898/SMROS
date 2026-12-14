@@ -34,7 +34,7 @@ for name in names:
     # of a line. This is the same split audit-verus-proofs.py uses (`\n{`);
     # it does not drop errors or change any threshold.
     decoder = json.JSONDecoder()
-    data = None
+    matches = []
     pos = 0
     while True:
         marker = text.find("\n{", pos)
@@ -45,12 +45,21 @@ for name in names:
         except json.JSONDecodeError:
             pos = marker + 2
             continue
-        if isinstance(parsed, dict) and "verification-results" in parsed:
-            data = parsed
-            break
+        results = parsed.get("verification-results") if isinstance(parsed, dict) else None
+        if (
+            isinstance(results, dict)
+            and "errors" in results
+            and "success" in results
+        ):
+            matches.append(parsed)
         pos = marker + 1
-    if data is None:
-        raise SystemExit(f"{name}.log has no verification-results object")
+    if len(matches) == 0:
+        raise SystemExit(
+            f"{name}.log has no verification-results object that also contains errors and success"
+        )
+    if len(matches) != 1:
+        raise SystemExit(f"{name}.log has {len(matches)} verification-results objects")
+    data = matches[0]
     result = data["verification-results"]
     lines.append(
         f"{name}: verified={result.get('verified')} errors={result.get('errors')} success={result.get('success')}"

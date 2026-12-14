@@ -269,13 +269,16 @@ macro_rules! smros_hns_transfer_commit_body {
                 undo_retired.push($dst_slots[index].retired);
             }
             let generation = $dst_slots[index].generation;
-            let mut encoded = smros_handle_encode_body!(
+            let encoded = smros_handle_encode_body!(
                 index, generation, 1024usize, 0x000f_ffffu32, 0x4000_0000u32, 10
             );
-            if HNS_COMMIT_ENCODE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) > 0 {
+            #[cfg(test)]
+            let encoded = if HNS_COMMIT_ENCODE_FAULTS.load(core::sync::atomic::Ordering::Relaxed) > 0 {
                 HNS_COMMIT_ENCODE_FAULTS.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-                encoded = None;
-            }
+                None
+            } else {
+                encoded
+            };
             if encoded.is_none() {
                 failed = true;
             } else {

@@ -15498,6 +15498,27 @@ mod handle_namespace {
     }
 
     #[test]
+    fn failed_arena_close_keeps_the_handle() {
+        let mut table = HandleNamespace::new(4);
+        let handle = table
+            .insert_encoded(Object {
+                object: 9,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let error = table
+            .close_slot_with_arena(handle, 0x1_0000_0001, |_cap| false)
+            .unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Invalid);
+        assert!(table.lookup(handle).is_some());
+        table
+            .close_slot_with_arena(handle, 0, |_cap| false)
+            .expect("CAP_NONE does not need the arena");
+        assert!(table.lookup(handle).is_none());
+    }
+
+    #[test]
     fn transfer_moves_each_value_exactly_once() {
         let mut source = HandleNamespace::new(4);
         let mut dest = HandleNamespace::new(4);
@@ -17114,9 +17135,6 @@ mod cap_arena {
             "src/kernel_objects/cap.rs",
             "src/kernel_objects/cap_arena.rs",
             "src/kernel_objects/cap_shadow_model_shared.rs",
-            "src/kernel_objects/cap_shadow_mint_call.rs",
-            "src/kernel_objects/cap_shadow_derive_call.rs",
-            "src/kernel_objects/cap_shadow_transfer_call.rs",
             "src/kernel_objects/cap_shadow_policy_logic_shared.rs",
             "src/syscall/syscall.rs",
         ] {
@@ -17143,7 +17161,7 @@ mod cap_arena {
             &body[..end]
         };
         assert!(!close.contains("let _ ="));
-        assert!(close.contains("cap_slot_drop_allowed"));
+        assert!(close.contains("close_slot_with_arena"));
         assert!(close.contains("cap_close"));
         let transfer = {
             let start = syscall.find("fn transfer_between_pids(").unwrap();
@@ -17151,7 +17169,7 @@ mod cap_arena {
             let end = body.find("\n    fn ").unwrap();
             &body[..end]
         };
-        assert!(transfer.contains("cap_set_owners"));
+        assert!(transfer.contains("retarget"));
         assert!(!transfer.contains("CAP_SHADOW_MISMATCH.fetch_add"));
         let fork = {
             let start = syscall.find("fn clone_linux_process_state(").unwrap();
@@ -17201,6 +17219,7 @@ mod cap_arena {
         let (index, _) = decode(&arena, id).unwrap();
         arena.nodes[index].gen = CAP_GEN_MAX;
         let retired_id = smros_cap_id_encode_body!(index as u32, CAP_GEN_MAX);
+        arena.handles[0].cap = retired_id;
         arena.close(retired_id).unwrap();
         assert!(arena.nodes[index].retired);
         assert_eq!(arena.nodes[index].state, CapState::Free);
@@ -17331,9 +17350,56 @@ mod cap_arena {
         assert_eq!(arena.close_ids(&[id]), Err(CapError::BadState));
         assert!(arena.get(id).is_some());
         assert!(arena.residuals_still_present());
-        let stats = arena.audit().unwrap();
-        assert_eq!(stats.live, 1);
-        consistent(&arena, 0, 0);
+        assert_eq!(arena.audit(), Err(CapError::BadState));
+        assert!(arena.get(id).is_some());
+        assert!(naive_ok(&arena));
+    }
+
+    #[test]
+    fn transfer_rejects_a_shared_slot_without_moving_the_owner() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(4, 5, 6, 7, 8).unwrap();
+        let (index, _) = decode(&arena, id).unwrap();
+        arena.nodes[index].slot_refs = 2;
+        assert_eq!(arena.set_owner(id, 99), Err(CapError::BadState));
+        assert_eq!(arena.nodes[index].owner, 8);
+        assert_eq!(arena.handles[0].pid, 8);
+    }
+
+    #[test]
+    fn release_stops_when_a_slot_does_not_close() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(4, 5, 6, 7, 8).unwrap();
+        arena.handles.push(CapHandleRow {
+            pid: 8,
+            handle: 2,
+            cap: 0x1_0000_0099,
+            koid: 0,
+            object: 0,
+            otype: 0,
+            rights: 0,
+        });
+        assert_eq!(arena.release_pid(8), Err(CapError::BadState));
+        assert!(arena.handles.iter().any(|row| row.pid == 8 && row.cap == 0x1_0000_0099));
+        let _ = id;
+    }
+
+    #[test]
+    fn fork_child_caps_come_from_the_macro_and_are_none() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(9, 3, 2, 0b111, 7).unwrap();
+        assert_ne!(parent, CAP_NONE);
+        arena.fork_pid(7, 8).unwrap();
+        let child: Vec<_> = arena
+            .handles
+            .iter()
+            .filter(|row| row.pid == 8)
+            .map(|row| row.cap)
+            .collect();
+        assert_eq!(child.len(), 1);
+        assert!(child.iter().all(|cap| *cap == CAP_NONE));
+        assert!(arena.handles.iter().any(|row| row.pid == 7 && row.cap == parent));
+        assert_eq!(arena.fork_pid(7, 7), Err(CapError::BadState));
     }
 
     #[test]

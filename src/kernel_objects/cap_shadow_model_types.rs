@@ -39,3 +39,17 @@ pub struct CapShadowSlot {
     pub otype: u8,
     pub rights: u32,
 }
+
+/// One row of a process handle table: the real `(pid, handle, cap)` plus the
+/// object fields stored beside that handle. α reads every row, not a vector
+/// built for a single call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CapHandleRow {
+    pub pid: u32,
+    pub handle: u32,
+    pub cap: u64,
+    pub koid: u64,
+    pub object: u32,
+    pub otype: u8,
+    pub rights: u32,
+}

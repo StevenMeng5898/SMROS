@@ -78,11 +78,19 @@ def inside(pos, spans):
     return any(left <= pos <= right for left, right in spans)
 
 
+def verus_result_complete(parsed):
+    results = parsed.get("verification-results")
+    return (
+        isinstance(results, dict)
+        and "errors" in results
+        and "success" in results
+    )
+
+
 def load_log(path):
     text = path.read_text()
     decoder = json.JSONDecoder()
-    header = text
-    data = None
+    matches = []
     pos = 0
     while True:
         marker = text.find("\n{", pos)
@@ -93,13 +101,17 @@ def load_log(path):
         except json.JSONDecodeError:
             pos = marker + 2
             continue
-        if isinstance(parsed, dict) and "verification-results" in parsed:
-            header = text[:marker]
-            data = parsed
-            break
+        if isinstance(parsed, dict) and verus_result_complete(parsed):
+            matches.append((marker, parsed))
         pos = marker + 1
-    if data is None:
-        raise ValueError(f"{path} has no verification-results object")
+    if len(matches) == 0:
+        raise ValueError(
+            f"{path} has no verification-results object that also contains errors and success"
+        )
+    if len(matches) != 1:
+        raise ValueError(f"{path} has {len(matches)} verification-results objects")
+    marker, data = matches[0]
+    header = text[:marker]
     return header, data
 
 

@@ -2,9 +2,18 @@
 // entry point replaces them. This file is not included by Verus.
 include!("handle_namespace_macros.rs");
 
+#[cfg(test)]
 use core::sync::atomic::AtomicU32;
 
+#[cfg(test)]
 pub static HNS_COMMIT_ENCODE_FAULTS: AtomicU32 = AtomicU32::new(0);
+
+include!("../kernel_objects/cap_shadow_policy_logic_shared.rs");
+
+fn cap_slot_drop_allowed(cap: u64, arena_ok: bool) -> bool {
+    let _namespace = smros_cap_error_namespace_body!(0u8);
+    smros_cap_close_slot_policy_body!(cap, arena_ok)
+}
 
 macro_rules! smros_plain_expr {
     ($e:expr) => {
@@ -181,5 +190,90 @@ impl<T: Copy> HandleNamespace<T> {
 
     pub fn insert_external(&mut self, value: T) -> Result<(), HandleNamespaceError> {
         self.insert_encoded(value).map(|_| ())
+    }
+
+    pub fn preview_insert_handles(&self, count: usize) -> Result<Vec<u32>, HandleNamespaceError> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        if self.free_slots() < count {
+            return Err(HandleNamespaceError::Full);
+        }
+        let mut taken = Vec::new();
+        if taken.try_reserve_exact(self.slots.len().saturating_add(count)).is_err() {
+            return Err(HandleNamespaceError::Full);
+        }
+        let mut cursor = 0usize;
+        while cursor < self.slots.len() {
+            let slot = &self.slots[cursor];
+            taken.push(slot.value.is_some() || slot.retired);
+            cursor += 1;
+        }
+        let mut len = self.slots.len();
+        let mut out = Vec::new();
+        if out.try_reserve_exact(count).is_err() {
+            return Err(HandleNamespaceError::Full);
+        }
+        let mut produced = 0usize;
+        while produced < count {
+            let mut found: Option<usize> = None;
+            let mut scan = 0usize;
+            while scan < len {
+                if found.is_none() && !taken[scan] {
+                    found = Some(scan);
+                }
+                scan += 1;
+            }
+            let index = if let Some(index) = found {
+                index
+            } else if len >= self.limit {
+                return Err(HandleNamespaceError::Full);
+            } else {
+                taken.push(false);
+                let index = len;
+                len += 1;
+                index
+            };
+            taken[index] = true;
+            let generation = if index < self.slots.len() {
+                self.slots[index].generation
+            } else {
+                1u32
+            };
+            let Some(encoded) = encode_process_handle(index, generation) else {
+                return Err(HandleNamespaceError::Invalid);
+            };
+            out.push(encoded);
+            produced += 1;
+        }
+        Ok(out)
+    }
+
+    pub fn lookup_mut(&mut self, handle: u32) -> Option<&mut T> {
+        let (index, generation) = decode_process_handle(handle)?;
+        let slot = self.slots.get_mut(index)?;
+        if slot.retired || slot.generation != generation {
+            return None;
+        }
+        slot.value.as_mut()
+    }
+
+    /// Drop `handle` only when the arena close succeeded. A failing arena
+    /// close leaves the handle in the table. `CAP_NONE` has no arena node.
+    pub fn close_slot_with_arena(
+        &mut self,
+        handle: u32,
+        cap: u64,
+        close_arena: impl FnOnce(u64) -> bool,
+    ) -> Result<T, HandleNamespaceError> {
+        if self.lookup(handle).is_none() {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        let arena_ok = cap == 0 || close_arena(cap);
+        if !cap_slot_drop_allowed(cap, arena_ok) {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        self.close(handle)
+            .map_err(|_| HandleNamespaceError::Invalid)
     }
 }

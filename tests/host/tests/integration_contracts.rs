@@ -7765,7 +7765,7 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
     ] {
         let body = braced_body(&syscall[syscall.find(name).expect(name)..]);
         assert!(
-            body.contains("cap_mint_root") || body.contains("cap_derive"),
+            body.contains("mint_at") || body.contains("derive_at"),
             "{name} must mint or derive"
         );
     }

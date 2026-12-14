@@ -1,5 +1,5 @@
 // Capability arena and derivation tree. Ordinary Rust: the loops stay here.
-// The kernel compiles this file and does not call it yet.
+// `cap.rs` calls mint, derive, close, transfer, fork, release, and audit.
 
 macro_rules! smros_plain_expr {
     ($e:expr) => {
@@ -26,19 +26,29 @@ fn blank_node(gen: u32) -> CapModelNode {
     smros_cap_model_absent!(gen)
 }
 
+// Fault injection is a host-test hook. Production builds cannot arm it.
+#[cfg(test)]
 static CAP_CLOSE_MANY_FAULTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+#[cfg(test)]
 pub fn arm_cap_close_many_fault(count: u32) {
     CAP_CLOSE_MANY_FAULTS.store(count, core::sync::atomic::Ordering::Relaxed);
 }
 
 fn take_close_fault() -> bool {
-    let current = CAP_CLOSE_MANY_FAULTS.load(core::sync::atomic::Ordering::Relaxed);
-    if current == 0 {
+    #[cfg(test)]
+    {
+        let current = CAP_CLOSE_MANY_FAULTS.load(core::sync::atomic::Ordering::Relaxed);
+        if current == 0 {
+            false
+        } else {
+            CAP_CLOSE_MANY_FAULTS.store(current - 1, core::sync::atomic::Ordering::Relaxed);
+            true
+        }
+    }
+    #[cfg(not(test))]
+    {
         false
-    } else {
-        CAP_CLOSE_MANY_FAULTS.store(current - 1, core::sync::atomic::Ordering::Relaxed);
-        true
     }
 }
 
@@ -111,6 +121,9 @@ pub struct CapArena {
     used: usize,
     limit: usize,
     residuals: Vec<CapId>,
+    /// Complete process-handle image. α reads this with `nodes`, not a
+    /// one-off vector of the caps touched by the current call.
+    handles: Vec<CapHandleRow>,
 }
 
 impl CapArena {
@@ -126,6 +139,7 @@ impl CapArena {
             used: 0,
             limit,
             residuals: Vec::new(),
+            handles: Vec::new(),
         }
     }
 
@@ -137,15 +151,37 @@ impl CapArena {
         rights: u32,
         owner: u32,
     ) -> Result<CapId, CapError> {
+        let handle = self.alloc_handle(owner)?;
+        self.mint_at(owner, handle, koid, object, otype, rights)
+    }
+
+    pub fn mint_at(
+        &mut self,
+        pid: u32,
+        handle: u32,
+        koid: u64,
+        object: u32,
+        otype: u8,
+        rights: u32,
+    ) -> Result<CapId, CapError> {
+        if self.pair_taken(pid, handle) {
+            return Err(CapError::BadState);
+        }
         let mut slots = Vec::new();
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        if self.handles.try_reserve(1).is_err() || slots.try_reserve(1).is_err() {
+            return Err(CapError::NoMemory);
+        }
         let admitted = smros_cap_model_mint_body!(
             smros_plain_expr,
             self.nodes,
             slots,
             &mut self.free_head,
             self.limit,
-            owner,
-            0u32,
+            pid,
+            handle,
             koid,
             object,
             otype,
@@ -154,9 +190,12 @@ impl CapArena {
         if !admitted {
             return Err(self.alloc_failure());
         }
+        if !self.write_slots(&slots) {
+            return Err(CapError::NoMemory);
+        }
         self.recompute_used();
         self.rebuild_links();
-        let cap = slots[0].cap;
+        let cap = slots[slots.len() - 1].cap;
         let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
             return Err(CapError::Corrupt);
         };
@@ -167,23 +206,47 @@ impl CapArena {
     }
 
     pub fn derive(&mut self, parent: CapId, rights: u32, owner: u32) -> Result<CapId, CapError> {
-        let parent_index = self.require_live(parent)?;
-        let parent_node = self.nodes[parent_index];
+        let handle = self.alloc_handle(owner)?;
+        self.derive_at(parent, rights, owner, handle)
+    }
+
+    pub fn derive_at(
+        &mut self,
+        parent: CapId,
+        rights: u32,
+        owner: u32,
+        handle: u32,
+    ) -> Result<CapId, CapError> {
+        let _parent_index = self.require_live(parent)?;
+        if self.pair_taken(owner, handle) {
+            return Err(CapError::BadState);
+        }
         let mut slots = Vec::new();
-        slots.push(self.shadow_slot(parent_node.owner, 0, parent, parent_node));
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        let Some(parent_slot) = self.slot_index(&slots, parent) else {
+            return Err(CapError::BadHandle);
+        };
+        if self.handles.try_reserve(1).is_err() || slots.try_reserve(1).is_err() {
+            return Err(CapError::NoMemory);
+        }
         let admitted = smros_cap_model_derive_body!(
             smros_plain_expr,
             self.nodes,
             slots,
             &mut self.free_head,
             self.limit,
-            0usize,
+            parent_slot,
             owner,
-            1u32,
+            handle,
             rights
         );
         if !admitted {
             return Err(self.derive_failure(parent, rights));
+        }
+        if !self.write_slots(&slots) {
+            return Err(CapError::NoMemory);
         }
         self.recompute_used();
         self.rebuild_links();
@@ -201,6 +264,9 @@ impl CapArena {
         self.close_ids_inner(ids, true)
     }
 
+    // Revoke marks live and zombie nodes revoked. A slot that still names one
+    // is outside cm_shadow until close. free_node, cascade, and reclaim_revoked
+    // are the arena form of the close macro's free and ancestor walk.
     pub fn revoke(&mut self, id: CapId, keep_root: bool) -> Result<u32, CapError> {
         let index = self.require_held(id)?;
         let subtree = self.collect_subtree(index as u32)?;
@@ -227,12 +293,217 @@ impl CapArena {
         let index = self.require_live(id)?;
         let node = self.nodes[index];
         let mut slots = Vec::new();
-        slots.push(self.shadow_slot(node.owner, 0, id, node));
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        let Some(slot) = self.slot_index(&slots, id) else {
+            return Err(CapError::BadHandle);
+        };
+        let handle = slots[slot].handle;
+        if node.owner != owner && self.pair_taken(owner, handle) {
+            return Err(CapError::BadState);
+        }
         let moved = smros_cap_model_transfer_body!(
-            smros_plain_expr, self.nodes, slots, 0usize, node.owner, owner
+            smros_plain_expr, self.nodes, slots, slot, node.owner, owner
         );
         if !moved {
             return Err(CapError::BadState);
+        }
+        if !self.write_slots(&slots) {
+            return Err(CapError::NoMemory);
+        }
+        Ok(())
+    }
+
+    /// Move one live cap to `new_pid` and `new_handle` in one step.
+    /// The model transfer changes the pid; the handle write is the namespace's
+    /// new encoded handle. `moved == false` leaves the arena unchanged.
+    pub fn retarget(&mut self, id: CapId, new_pid: u32, new_handle: u32) -> Result<(), CapError> {
+        let index = self.require_live(id)?;
+        let node = self.nodes[index];
+        let mut slots = Vec::new();
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        let Some(slot) = self.slot_index(&slots, id) else {
+            return Err(CapError::BadHandle);
+        };
+        let old_pid = node.owner;
+        let old_handle = slots[slot].handle;
+        if old_pid == new_pid && old_handle == new_handle {
+            return Ok(());
+        }
+        if self.pair_taken_except(&slots, new_pid, new_handle, slot) {
+            return Err(CapError::BadState);
+        }
+        if old_handle != new_handle && self.pair_taken_except(&slots, new_pid, old_handle, slot) {
+            let bridge = if self.pair_taken_except(&slots, old_pid, new_handle, slot) {
+                self.alloc_handle(old_pid)?
+            } else {
+                new_handle
+            };
+            slots[slot].handle = bridge;
+        }
+        let moved = smros_cap_model_transfer_body!(
+            smros_plain_expr, self.nodes, slots, slot, old_pid, new_pid
+        );
+        if !moved {
+            return Err(CapError::BadState);
+        }
+        if slots[slot].handle != new_handle {
+            slots[slot].handle = new_handle;
+        }
+        if !self.write_slots(&slots) {
+            return Err(CapError::NoMemory);
+        }
+        Ok(())
+    }
+
+    pub fn fork_pid(&mut self, parent_pid: u32, child_pid: u32) -> Result<(), CapError> {
+        let mut slots = Vec::new();
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        let extra = slots.len();
+        if self.handles.try_reserve(extra).is_err() || slots.try_reserve(extra).is_err() {
+            return Err(CapError::NoMemory);
+        }
+        let forked = smros_cap_model_fork_body!(
+            smros_plain_expr, slots, parent_pid, child_pid, i, [], j, [], count, need, []
+        );
+        if !forked {
+            return Err(CapError::BadState);
+        }
+        let mut cursor = 0usize;
+        while cursor < slots.len() {
+            if slots[cursor].pid == child_pid && slots[cursor].cap != CAP_NONE {
+                return Err(CapError::Corrupt);
+            }
+            cursor += 1;
+        }
+        if !self.write_slots(&slots) {
+            return Err(CapError::NoMemory);
+        }
+        Ok(())
+    }
+
+    pub fn child_caps(&self, pid: u32) -> Vec<CapId> {
+        let mut out = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == pid {
+                out.push(self.handles[cursor].cap);
+            }
+            cursor += 1;
+        }
+        out
+    }
+
+    pub fn child_bindings(&self, pid: u32) -> Vec<(u32, CapId)> {
+        let mut out = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == pid {
+                out.push((self.handles[cursor].handle, self.handles[cursor].cap));
+            }
+            cursor += 1;
+        }
+        out
+    }
+
+    pub fn rename_handle(&mut self, pid: u32, old_handle: u32, new_handle: u32) -> Result<(), CapError> {
+        if old_handle == new_handle {
+            return Ok(());
+        }
+        if self.pair_taken(pid, new_handle) {
+            return Err(CapError::BadState);
+        }
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == pid && self.handles[cursor].handle == old_handle {
+                self.handles[cursor].handle = new_handle;
+                return Ok(());
+            }
+            cursor += 1;
+        }
+        Err(CapError::BadHandle)
+    }
+
+    pub fn release_pid(&mut self, pid: u32) -> Result<usize, CapError> {
+        let mut slots = Vec::new();
+        if !self.project_slots(&mut slots) {
+            return Err(CapError::NoMemory);
+        }
+        let mut expected = 0usize;
+        let mut cursor = 0usize;
+        while cursor < slots.len() {
+            if slots[cursor].pid == pid {
+                expected += 1;
+            }
+            cursor += 1;
+        }
+        if expected == 0 {
+            return Ok(0);
+        }
+        let closed = smros_cap_model_release_pid_body!(
+            smros_plain_expr,
+            self.nodes,
+            slots,
+            &mut self.free_head,
+            pid,
+            g,
+            bound,
+            [],
+            [],
+            j,
+            [],
+            ci,
+            [],
+            []
+        );
+        if !self.write_slots(&slots) {
+            self.note_residuals_from_slots(&slots, pid);
+            return Err(CapError::NoMemory);
+        }
+        if closed != expected {
+            self.note_pid_residuals(pid);
+            return Err(CapError::BadState);
+        }
+        self.recompute_used();
+        self.rebuild_links();
+        Ok(closed)
+    }
+
+    pub fn rename_pid(&mut self, from_pid: u32, to_pid: u32) -> Result<(), CapError> {
+        if from_pid == to_pid {
+            return Ok(());
+        }
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == from_pid && self.pair_taken(to_pid, self.handles[cursor].handle)
+            {
+                return Err(CapError::BadState);
+            }
+            cursor += 1;
+        }
+        cursor = 0;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == from_pid {
+                let cap = self.handles[cursor].cap;
+                let handle = self.handles[cursor].handle;
+                if cap != CAP_NONE {
+                    let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
+                        return Err(CapError::Corrupt);
+                    };
+                    if self.nodes[index].gen != gen || self.nodes[index].owner != from_pid {
+                        return Err(CapError::BadState);
+                    }
+                    self.nodes[index].owner = to_pid;
+                }
+                self.handles[cursor].pid = to_pid;
+                let _ = handle;
+            }
+            cursor += 1;
         }
         Ok(())
     }
@@ -263,30 +534,31 @@ impl CapArena {
             return Ok(());
         }
         let mut slots = Vec::new();
+        if !self.project_slots(&mut slots) {
+            self.note_residuals(&unique);
+            return Err(CapError::NoMemory);
+        }
+        let mut closed = 0usize;
         cursor = 0;
         while cursor < unique.len() {
             let id = unique[cursor];
-            let node = self.node_of(id);
-            slots.push(self.shadow_slot(1, cursor as u32, id, node));
             cursor += 1;
+            let Some(slot) = self.slot_index(&slots, id) else {
+                break;
+            };
+            let ok = smros_cap_model_close_body!(
+                smros_plain_expr, self.nodes, slots, &mut self.free_head, slot, k, ci, [], [], [], []
+            );
+            if !ok {
+                break;
+            }
+            closed += 1;
         }
-        let expected = slots.len();
-        let closed = smros_cap_model_release_pid_body!(
-            smros_plain_expr,
-            self.nodes,
-            slots,
-            &mut self.free_head,
-            1u32,
-            g,
-            bound,
-            [],
-            [],
-            j,
-            [],
-            ci,
-            []
-        );
-        if closed != expected {
+        if !self.write_slots(&slots) {
+            self.note_residuals(&unique);
+            return Err(CapError::NoMemory);
+        }
+        if closed != unique.len() {
             self.note_residuals(&unique);
             return Err(CapError::BadState);
         }
@@ -295,16 +567,83 @@ impl CapArena {
         Ok(())
     }
 
-    fn shadow_slot(&self, pid: u32, handle: u32, cap: CapId, node: CapModelNode) -> CapShadowSlot {
-        CapShadowSlot {
-            pid,
-            handle,
-            cap,
-            koid: node.koid,
-            object: node.object,
-            otype: node.otype,
-            rights: node.rights,
+    fn project_slots(&self, slots: &mut Vec<CapShadowSlot>) -> bool {
+        smros_cap_alpha_project_body!(smros_plain_expr, self.nodes, self.handles, slots, i, [])
+    }
+
+    fn write_slots(&mut self, slots: &Vec<CapShadowSlot>) -> bool {
+        smros_cap_alpha_writeback_body!(smros_plain_expr, self.handles, slots, p, [], i, [])
+    }
+
+    fn slot_index(&self, slots: &[CapShadowSlot], cap: CapId) -> Option<usize> {
+        let mut cursor = 0usize;
+        while cursor < slots.len() {
+            if slots[cursor].cap == cap {
+                return Some(cursor);
+            }
+            cursor += 1;
         }
+        None
+    }
+
+    fn pair_taken(&self, pid: u32, handle: u32) -> bool {
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == pid && self.handles[cursor].handle == handle {
+                return true;
+            }
+            cursor += 1;
+        }
+        false
+    }
+
+    fn pair_taken_except(&self, slots: &[CapShadowSlot], pid: u32, handle: u32, except: usize) -> bool {
+        let mut cursor = 0usize;
+        while cursor < slots.len() {
+            if cursor != except && slots[cursor].pid == pid && slots[cursor].handle == handle {
+                return true;
+            }
+            cursor += 1;
+        }
+        false
+    }
+
+    fn alloc_handle(&self, pid: u32) -> Result<u32, CapError> {
+        let mut candidate = 1u32;
+        let mut guard = 0usize;
+        let limit = self.handles.len().saturating_add(2);
+        while guard < limit {
+            if !self.pair_taken(pid, candidate) {
+                return Ok(candidate);
+            }
+            candidate = candidate.saturating_add(1);
+            guard += 1;
+        }
+        Err(CapError::NoMemory)
+    }
+
+    fn note_pid_residuals(&mut self, pid: u32) {
+        let mut ids = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == pid && self.handles[cursor].cap != CAP_NONE {
+                ids.push(self.handles[cursor].cap);
+            }
+            cursor += 1;
+        }
+        self.note_residuals(&ids);
+    }
+
+    fn note_residuals_from_slots(&mut self, slots: &[CapShadowSlot], pid: u32) {
+        let mut ids = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < slots.len() {
+            if slots[cursor].pid == pid && slots[cursor].cap != CAP_NONE {
+                ids.push(slots[cursor].cap);
+            }
+            cursor += 1;
+        }
+        self.note_residuals(&ids);
     }
 
     fn node_of(&self, id: CapId) -> CapModelNode {
@@ -360,6 +699,7 @@ impl CapArena {
         self.alloc_failure()
     }
 
+    // `used` is arena accounting only. cm_inv does not read it.
     fn recompute_used(&mut self) {
         let mut used = 0usize;
         let mut index = 0usize;
@@ -373,28 +713,7 @@ impl CapArena {
     }
 
     fn rebuild_links(&mut self) {
-        let mut index = 0usize;
-        while index < self.nodes.len() {
-            self.nodes[index].first_child = CAP_LINK_NONE;
-            self.nodes[index].next_sibling = CAP_LINK_NONE;
-            self.nodes[index].prev_sibling = CAP_LINK_NONE;
-            index += 1;
-        }
-        index = 0;
-        while index < self.nodes.len() {
-            let parent = self.nodes[index].parent;
-            if self.nodes[index].present && parent != CAP_LINK_NONE && (parent as usize) < self.nodes.len()
-            {
-                let old_first = self.nodes[parent as usize].first_child;
-                self.nodes[index].next_sibling = old_first;
-                self.nodes[index].prev_sibling = CAP_LINK_NONE;
-                if old_first != CAP_LINK_NONE {
-                    self.nodes[old_first as usize].prev_sibling = index as u32;
-                }
-                self.nodes[parent as usize].first_child = index as u32;
-            }
-            index += 1;
-        }
+        smros_cap_rebuild_links_body!(smros_plain_expr, self.nodes, i, [], j, []);
     }
 
     pub fn live_parent_facts(&self, id: CapId) -> Option<(CapView, u16, u32)> {
@@ -432,6 +751,9 @@ impl CapArena {
     }
 
     pub fn audit(&self) -> Result<CapAuditStats, CapError> {
+        if self.residuals_still_present() {
+            return Err(CapError::BadState);
+        }
         let free = self.free_chain()?;
         let mut states: Vec<u8> = Vec::new();
         let mut retired = 0usize;

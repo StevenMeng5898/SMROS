@@ -22,7 +22,7 @@ include!("cap_arena_logic_shared.rs");
 include!("cap_arena.rs");
 include!("cap_shadow_policy_logic_shared.rs");
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static KOIDS: AtomicU64 = AtomicU64::new(KOID_FIRST);
 
@@ -76,68 +76,63 @@ pub fn cap_slot_drop_allowed(cap: CapId, arena_ok: bool) -> bool {
     smros_cap_close_slot_policy_body!(cap, arena_ok)
 }
 
-pub fn cap_shadow_fork_caps(
-    parent_pid: u32,
-    child_pid: u32,
-    parent_caps: &[u64],
-) -> Result<Vec<u64>, ()> {
-    if parent_pid == child_pid {
-        return Err(());
-    }
-    let mut slots = Vec::new();
-    if slots.try_reserve(parent_caps.len().saturating_mul(2)).is_err() {
-        return Err(());
-    }
-    let mut index = 0usize;
-    while index < parent_caps.len() {
-        slots.push(CapShadowSlot {
-            pid: parent_pid,
-            handle: index as u32,
-            cap: parent_caps[index],
-            koid: 0,
-            object: 0,
-            otype: 0,
-            rights: 0,
-        });
-        index += 1;
-    }
-    let forked = smros_cap_model_fork_body!(
-        smros_plain_expr, slots, parent_pid, child_pid, i, [], j, [], count, need, []
-    );
-    if !forked {
-        return Err(());
-    }
-    let mut child_caps = Vec::new();
-    if child_caps.try_reserve(parent_caps.len()).is_err() {
-        return Err(());
-    }
+pub fn cap_shadow_fork_caps(parent_pid: u32, child_pid: u32) -> Result<Vec<(u32, u64)>, ()> {
+    let caps = cap_fork_pid(parent_pid, child_pid).map_err(|_| ())?;
     let mut cursor = 0usize;
-    while cursor < slots.len() {
-        if slots[cursor].pid == child_pid {
-            child_caps.push(slots[cursor].cap);
+    while cursor < caps.len() {
+        if caps[cursor].1 != CAP_NONE {
+            return Err(());
         }
         cursor += 1;
     }
-    if child_caps.len() != parent_caps.len() {
-        return Err(());
-    }
-    Ok(child_caps)
+    Ok(caps)
 }
 
-pub fn cap_mint_root(
+pub fn with_cap_arena<R>(f: impl FnOnce(&mut CapArena) -> R) -> R {
+    let mut guard = CAP_ARENA.lock();
+    f(&mut guard)
+}
+
+pub fn cap_mint_at(
+    pid: u32,
+    handle: u32,
     koid: u64,
     object: u32,
     otype: u8,
     rights: u32,
-    owner: u32,
 ) -> Result<CapId, CapError> {
     CAP_ARENA
         .lock()
-        .mint_root(koid, object, otype, rights, owner)
+        .mint_at(pid, handle, koid, object, otype, rights)
 }
 
-pub fn cap_derive(parent: CapId, rights: u32, owner: u32) -> Result<CapId, CapError> {
-    CAP_ARENA.lock().derive(parent, rights, owner)
+pub fn cap_derive_at(
+    parent: CapId,
+    rights: u32,
+    owner: u32,
+    handle: u32,
+) -> Result<CapId, CapError> {
+    CAP_ARENA.lock().derive_at(parent, rights, owner, handle)
+}
+
+pub fn cap_release_pid(pid: u32) -> Result<usize, CapError> {
+    CAP_ARENA.lock().release_pid(pid)
+}
+
+pub fn cap_rename_pid(from_pid: u32, to_pid: u32) -> Result<(), CapError> {
+    CAP_ARENA.lock().rename_pid(from_pid, to_pid)
+}
+
+pub fn cap_fork_pid(parent_pid: u32, child_pid: u32) -> Result<Vec<(u32, CapId)>, CapError> {
+    let mut guard = CAP_ARENA.lock();
+    guard.fork_pid(parent_pid, child_pid)?;
+    Ok(guard.child_bindings(child_pid))
+}
+
+static FORK_SHADOW_PID: AtomicU32 = AtomicU32::new(0xF000_0000);
+
+pub fn cap_alloc_fork_pid() -> u32 {
+    FORK_SHADOW_PID.fetch_add(1, Ordering::Relaxed)
 }
 
 pub fn cap_close(id: CapId) -> Result<(), CapError> {
