@@ -4876,6 +4876,7 @@ proof fn lemma_cm_child_count_insert(
     }
 }
 
+#[verifier::rlimit(30)]
 fn verified_cap_model_derive(
     nodes: &mut Vec<CapModelNode>,
     slots: &mut Vec<CapShadowSlot>,
