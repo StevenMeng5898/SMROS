@@ -35,6 +35,30 @@ with a non-empty spec in `verification/logs/verus-*.log`. Those JSON logs are gi
 
 当前没有签署函数。
 
+## 规范假设
+
+函数级假设在此列出，不计入文件标签统计。
+
+### A-H1
+
+声明: The `(pid, handle, cap)` rows in `CapArena::handles`, ignoring `CAP_NONE`, are the same pairs as the occupied EL0 process-table slots.
+
+不在 Verus 证明内: This relation is not proved in Verus. The arena file stays 待证明.
+
+运行时兜底: cap_require_handle_image returns BadState when the two sides differ. Host test `missed_handle_update_fails_the_image_check` covers that miss.
+
+使用它的证明: Checked paths are mint and derive (place_process_cap via insert_owned_process_handle, insert_process_alias, adopt_process_object, publish_encoded_object), close (forget_process_handle), transfer (transfer_within_pid, transfer_between_pids), fork (clone_linux_process_state), release and exit (destroy_unshared_owned).
+
+### A-H2
+
+声明: A non-EL0 KernelHandleRecord stays CAP_NONE and is outside the shadow.
+
+不在 Verus 证明内: This relation is not proved in Verus. The shadow file stays 待证明.
+
+运行时兜底: register_handle stores CAP_NONE on that kernel-table record.
+
+使用它的证明: The shadow relation covers EL0 process tables only.
+
 ## Explicit Exception
 
 - `src/kernel_objects/object_logic_shared.rs::smros_ko_align_up_checked_body`
@@ -162,10 +186,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step. The wrappers call the arena (`cap_mint_at`, `cap_derive_at`, `cap_close`, `cap_set_owner`, `cap_fork_pid`, `cap_release_pid`, `cap_audit`). They do not expand the shadow-model macros. The CapArena-to-α refinement stays 待证明 in this file.
 - `src/kernel_objects/cap_arena.rs`
   - 待证明
-    Arena and capability derivation tree. Methods: `mint_at`, `derive_at`, `close_ids`, `release_pid`, `fork_pid`, `retarget`, `rename_handle`, `rename_pid`, `revoke`. Each mutating method projects `handles`, runs the shadow macro, writes the rows back, and rebuilds sibling links. The harness proves that composition for mint, derive, transfer, fork, close, and release (`verified_cap_arena_op_*`, success keeps `cm_inv` of α). `rename_pid` validates every row before writing. `revoke` is `verified_cap_arena_op_revoke`: the function expands the mark macro, then the reclaim macro (`cm_reclaim_ok`, success returns `cm_inv_revoked`; `verified_cap_model_reclaim` expands the same macro), then the used recount, then the link-rebuild macro. `retarget`'s bridge handle and `rename_handle` stay 待证明. Refinement of the kernel call sequence is not closed. Relation H is a 规范假设, not a Verus proof: the `(pid, handle, cap)` rows in `CapArena::handles`, ignoring `CAP_NONE`, are the same pairs as the occupied EL0 process-table slots. The checked paths are mint and derive (`place_process_cap` via `insert_owned_process_handle`, `insert_process_alias`, `adopt_process_object`, `publish_encoded_object`), close (`forget_process_handle`), transfer (`transfer_within_pid`, `transfer_between_pids`), fork (`clone_linux_process_state`), release and exit (`destroy_unshared_owned`). `cap_require_handle_image` returns `BadState` when the two sides differ.
+    Arena and capability derivation tree. Methods: `mint_at`, `derive_at`, `close_ids`, `release_pid`, `fork_pid`, `retarget`, `rename_handle`, `rename_pid`, `revoke`. Each mutating method projects `handles`, runs the shadow macro, writes the rows back, and rebuilds sibling links. The harness proves that composition for mint, derive, transfer, fork, close, and release (`verified_cap_arena_op_*`, success keeps `cm_inv` of α). `rename_pid` validates every row before writing. `revoke` has no caller in the kernel image. The proof is sequential, and a caller must use `with_cap_arena`. `verified_cap_arena_op_revoke` expands the mark macro, then the reclaim macro (under `cm_inv` the result is success and `!ok` still meets `cm_reclaim_ok`; nodes outside the subtree keep every field except the three link fields), then the shared present-node recount (`used == cm_present_count`), then the link-rebuild macro. `free_node`, `cascade`, and `reclaim_revoked` stay in this file because other text names them; the proof does not cover those three methods. `retarget`'s bridge handle and `rename_handle` stay 待证明. Refinement of the kernel call sequence is not closed. Relation H is a 规范假设, not a Verus proof: the `(pid, handle, cap)` rows in `CapArena::handles`, ignoring `CAP_NONE`, are the same pairs as the occupied EL0 process-table slots. The checked paths are mint and derive (`place_process_cap` via `insert_owned_process_handle`, `insert_process_alias`, `adopt_process_object`, `publish_encoded_object`), close (`forget_process_handle`), transfer (`transfer_within_pid`, `transfer_between_pids`), fork (`clone_linux_process_state`), release and exit (`destroy_unshared_owned`). `cap_require_handle_image` returns `BadState` when the two sides differ (see A-H1).
 - `src/kernel_objects/cap_arena_ops_shared.rs`
   - 待证明
-    Shared project, writeback, and rebuild call macros for the arena operation sequence. The harness anchor includes the file. The proved `verified_cap_arena_op_*` functions call the already proved project, model, writeback, and rebuild functions rather than expanding these macros.
+    Shared project, writeback, rebuild, and present-node recount macros for the arena operation sequence. `recompute_used` and `verified_cap_arena_recompute_used` expand `smros_cap_arena_recompute_used_body`. The harness anchor includes the file. The proved `verified_cap_arena_op_*` functions call the already proved project, model, writeback, and rebuild functions rather than expanding those three macros.
 - `src/kernel_objects/cap_arena_logic_shared.rs`
   - 已证明
     小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖。整棵 arena 相对全部进程句柄表的 α 保持性不在本文件，CapArena 精化仍未完成。
@@ -177,7 +201,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Included for `smros_cap_koid_step_body`. The harness function is `verified_koid_step`.
 - `src/kernel_objects/cap_shadow_model_shared.rs`
   - 待证明
-    Shared macros, one proof status each. The file stays 待证明. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs).
+    Shared macros, one proof status each. The file stays 待证明. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs, see A-H2).
     mint: harness `verified_cap_model_mint` keeps the invariant, including free-list reuse and the slot's existing generation. `verified_cap_arena_op_mint` composes projection, that model step, writeback, and link rebuild.
     derive: harness `verified_cap_model_derive` keeps the invariant and rights attenuation. `verified_cap_arena_op_derive` is the same composition.
     transfer: harness `verified_cap_model_transfer` keeps the invariant and moves the slot pid and the node owner together. `slot_refs != 1` is rejected. `verified_cap_arena_op_transfer` is the composition.
@@ -354,7 +378,7 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
   - 待证明
 - `src/syscall/syscall.rs`
   - 待证明
-    Process-handle paths call `mint_at`, `derive_at`, `close_slot`, `retarget`, and `cap_release_pid`. The encoded handle is known before the arena update and is the handle stored in α. Non-EL0 `register_handle` writes `CAP_NONE` and is not an arena slot: the shadow relation covers EL0 process tables only (规范假设). `reset_linux_process_state`, `destroy_unshared_owned`, and a failed `install_process_resources` leave a live residual that `cap_audit` reports.
+    Process-handle paths call `mint_at`, `derive_at`, `close_slot`, `retarget`, and `cap_release_pid`. The encoded handle is known before the arena update and is the handle stored in α. Non-EL0 `register_handle` writes `CAP_NONE` and is not an arena slot: the shadow relation covers EL0 process tables only (规范假设, see A-H2). `reset_linux_process_state`, `destroy_unshared_owned`, and a failed `install_process_resources` leave a live residual that `cap_audit` reports.
 - `src/syscall/syscall_bridge.rs`
   - 待证明
 - `src/syscall/syscall_bridge_shared.rs`

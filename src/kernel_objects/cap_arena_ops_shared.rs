@@ -44,6 +44,28 @@ macro_rules! smros_cap_arena_project_then {
     };
 }
 
+// Count present nodes. `used` starts at 0 and stays at most the scan index,
+// so the increment cannot overflow a usize.
+macro_rules! smros_cap_arena_recompute_used_body {
+    ($wrap:ident, $nodes:expr, $used:ident, $index:ident, [$($inv:tt)*], [$($pre:tt)*], [$($step:tt)*]) => {
+        $wrap!({
+            let mut $used: usize = 0;
+            let mut $index: usize = 0;
+            while $index < $nodes.len()
+                $($inv)*
+            {
+                $($pre)*
+                if $nodes[$index].present {
+                    $used = $used + 1;
+                }
+                $index = $index + 1;
+                $($step)*
+            }
+            $used
+        })
+    };
+}
+
 macro_rules! smros_cap_arena_writeback_then_rebuild {
     ($wrap:ident, $nodes:expr, $rows:expr, $slots:expr, $p:ident, $wfailed:ident, [$($wbegin:tt)*], [$($wpad_pre:tt)*], [$($wpad:tt)*], [$($wpad_step:tt)*], $wi:ident, [$($winv:tt)*], [$($wcopy:tt)*], [$($wstep:tt)*], [$($wafter:tt)*], $ri:ident, [$($rclear_inv:tt)*], [$($rclear_pre:tt)*], [$($rclear_step:tt)*], $rj:ident, $rparent:ident, $rold:ident, [$($rlink_inv:tt)*], [$($rlink_pre:tt)*], [$($rlink_ok:tt)*], [$($rlink_old:tt)*], [$($rlink_step:tt)*], [$($before_rebuild:tt)*], [$($done:tt)*], [$($fail:tt)*]) => {
         $wrap!({

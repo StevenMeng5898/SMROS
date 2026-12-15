@@ -525,11 +525,20 @@ impl CapArena {
         self.close_ids_inner(ids, true)
     }
 
-    // Revoke marks live and zombie nodes in the subtree revoked, then frees a
-    // revoked node once it has no references and no children and walks its
-    // ancestors with the same cascade step as close. recompute_used refreshes
-    // the arena count and rebuild_links restores sibling pointers. free_node,
-    // cascade, and reclaim_revoked are not used by revoke.
+    // No caller in the kernel image. Host tests and the proof harness call
+    // this method directly. The proof is sequential: a caller that touches
+    // the arena must go through `with_cap_arena`, which holds the arena lock
+    // and masks interrupts. The proof does not cover any other exclusion.
+    //
+    // Order: mark the subtree, reclaim empty revoked nodes, recount present
+    // nodes, then rebuild sibling links. Under the arena invariant the
+    // reclaim step finds no empty revoked node, so it returns success and
+    // leaves `free_head` unchanged. The `Corrupt` arm below is reachable
+    // only after that invariant has already failed. By then the subtree
+    // marks (state 1 or 3 becomes 2) and any frees the reclaim walk already
+    // finished (including a child's parent `children` count) are stored.
+    // The present-node recount and the sibling rebuild are not stored.
+    // A caller that sees `Corrupt` must treat the arena as damaged.
     pub fn revoke(&mut self, id: CapId, keep_root: bool) -> Result<u32, CapError> {
         let index = self.require_held(id)?;
         let subtree = self.collect_subtree(index as u32)?;
@@ -538,9 +547,14 @@ impl CapArena {
         );
         let fuel = self.fuel();
         let reclaimed = smros_cap_model_reclaim_body!(
-            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, cursor, victim, progress, corrupt, idx, parent, up, [], [], [], [], node, [], [], [], [], walk, [], [], [], [], []
+            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, cursor, victim, progress, corrupt, idx, parent, up, [], [], [], [], node, [], [], [], [], walk, [], [], [], [], [], []
         );
         if !reclaimed {
+            // Reachable only when the arena invariant is already broken.
+            // Stored: subtree marks (state 1 or 3 to 2) and frees the
+            // reclaim walk finished, including a parent's children count.
+            // Not stored: the present-node recount and the sibling rebuild.
+            // The caller must treat the arena as damaged.
             return Err(CapError::Corrupt);
         }
         self.recompute_used();
@@ -1118,15 +1132,9 @@ impl CapArena {
 
     // `used` is arena accounting only. cm_inv does not read it.
     fn recompute_used(&mut self) {
-        let mut used = 0usize;
-        let mut index = 0usize;
-        while index < self.nodes.len() {
-            if self.nodes[index].present {
-                used += 1;
-            }
-            index += 1;
-        }
-        self.used = used;
+        self.used = smros_cap_arena_recompute_used_body!(
+            smros_plain_expr, self.nodes, used, index, [], [], []
+        );
     }
 
     fn rebuild_links(&mut self) {
@@ -1372,7 +1380,9 @@ impl CapArena {
         Ok(())
     }
 
-    // Revoke no longer calls these. They keep the sibling-unlink form of free.
+    // Sibling-unlink free. `revoke` does not call this. Comments in the
+    // shadow model still name it, so the method stays. The proof does not
+    // cover this body.
     #[allow(dead_code)]
     fn free_node(&mut self, index: u32) -> Result<(), CapError> {
         self.free_precheck(index)?;
@@ -1406,6 +1416,8 @@ impl CapArena {
         Ok(())
     }
 
+    // Ancestor walk used with `free_node`. `revoke` does not call this.
+    // The proof does not cover this body.
     #[allow(dead_code)]
     fn cascade(&mut self, mut parent: u32) -> Result<(), CapError> {
         let mut steps = 0usize;
@@ -1458,6 +1470,8 @@ impl CapArena {
         Ok(out)
     }
 
+    // Older reclaim loop. `revoke` expands the shared reclaim macro instead.
+    // The proof does not cover this body.
     #[allow(dead_code)]
     fn reclaim_revoked(&mut self, subtree: &[u32]) -> Result<(), CapError> {
         let mut steps = 0usize;

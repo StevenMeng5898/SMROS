@@ -173,6 +173,58 @@ if ! python3 scripts/audit-verus-proofs.py; then
     status=1
 fi
 
+if ! python3 - <<'PY'
+import pathlib, re, subprocess, sys
+
+text = pathlib.Path("docs/VERUS_COVERAGE.md").read_text()
+heading = "## 规范假设"
+if heading not in text:
+    print("missing section ## 规范假设", file=sys.stderr)
+    sys.exit(1)
+section = text.split(heading, 1)[1]
+next_heading = re.search(r"\n## ", section)
+body = section[: next_heading.start()] if next_heading else section
+parts = re.split(r"\n### (A-H\d+)\s*\n", body)
+blocks = {}
+if len(parts) >= 3:
+    iterator = iter(parts[1:])
+    for ident, content in zip(iterator, iterator):
+        blocks[ident] = content
+labels = ("声明:", "不在 Verus 证明内:", "运行时兜底:", "使用它的证明:")
+mentioned = sorted(set(re.findall(r"A-H\d+", text)))
+if not mentioned:
+    print("no A-H identifiers in docs/VERUS_COVERAGE.md", file=sys.stderr)
+    sys.exit(1)
+failed = False
+for ident in mentioned:
+    content = blocks.get(ident)
+    if content is None:
+        print(f"{ident} has no block under ## 规范假设", file=sys.stderr)
+        failed = True
+        continue
+    for label in labels:
+        if not any(line.startswith(label) for line in content.splitlines()):
+            print(f"{ident} missing label line {label}", file=sys.stderr)
+            failed = True
+    runtime = "\n".join(line for line in content.splitlines() if line.startswith("运行时兜底:"))
+    for name in re.findall(r"`([a-z][a-z0-9_]*)`", runtime):
+        found = subprocess.run(
+            ["grep", "-R", "-n", "-E", rf"fn {name}\b", "tests"],
+            capture_output=True,
+            text=True,
+        )
+        if found.returncode != 0:
+            print(f"{ident} runtime test fn {name} not found under tests/", file=sys.stderr)
+            if found.stdout:
+                print(found.stdout, file=sys.stderr)
+            failed = True
+if failed:
+    sys.exit(1)
+PY
+then
+    status=1
+fi
+
 if [ "$status" -eq 0 ]; then
     echo "Verus coverage audit passed."
 fi

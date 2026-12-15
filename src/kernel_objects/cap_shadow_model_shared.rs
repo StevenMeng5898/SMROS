@@ -273,7 +273,7 @@ macro_rules! smros_cap_model_revoke_mark_body {
 // victim: freeing it again would push a slot that is already off the tree.
 // Returns false on fuel exhaustion or a subtree index past `nodes`.
 macro_rules! smros_cap_model_reclaim_body {
-    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, $cursor:ident, $victim:ident, $progress:ident, $corrupt:ident, $idx:ident, $parent:ident, $up:ident, [$($inv:tt)*], [$($step_pre:tt)*], [$($inner_inv:tt)*], [$($inner_dec:tt)*], $node:ident, [$($scan:tt)*], [$($picked:tt)*], [$($none_proof:tt)*], [$($before_free:tt)*], $walk:ident, [$($walk_inv:tt)*], [$($walk_pre:tt)*], [$($walk_step:tt)*], [$($walk_done:tt)*], [$($freed:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, $cursor:ident, $victim:ident, $progress:ident, $corrupt:ident, $idx:ident, $parent:ident, $up:ident, [$($inv:tt)*], [$($step_pre:tt)*], [$($inner_inv:tt)*], [$($inner_dec:tt)*], $node:ident, [$($scan:tt)*], [$($picked:tt)*], [$($none_proof:tt)*], [$($before_free:tt)*], $walk:ident, [$($walk_inv:tt)*], [$($walk_pre:tt)*], [$($walk_step:tt)*], [$($walk_done:tt)*], [$($freed:tt)*], [$($after:tt)*]) => {
         $wrap!({
         let mut $steps: usize = 0;
         let mut $corrupt = false;
@@ -334,6 +334,7 @@ macro_rules! smros_cap_model_reclaim_body {
                 }
             }
         }
+        $($after)*
         !$corrupt && !$progress
         })
     };

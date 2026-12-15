@@ -17157,6 +17157,58 @@ mod cap_arena {
         consistent(&arena, 0, 0);
     }
 
+    fn same_except_links(before: CapNode, after: CapNode) -> bool {
+        before.present == after.present
+            && before.gen == after.gen
+            && before.retired == after.retired
+            && before.state == after.state
+            && before.koid == after.koid
+            && before.object == after.object
+            && before.otype == after.otype
+            && before.rights == after.rights
+            && before.owner == after.owner
+            && before.parent == after.parent
+            && before.children == after.children
+            && before.slot_refs == after.slot_refs
+            && before.depth == after.depth
+            && before.next_free == after.next_free
+    }
+
+    #[test]
+    fn revoke_keeps_a_node_outside_the_subtree_except_its_links() {
+        let mut arena = CapArena::new(8);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(root, 0x0f, 1).unwrap();
+        let _grand = arena.derive(child, 0x01, 1).unwrap();
+        let other = arena.mint_root(2, 2, 1, 0x7f, 2).unwrap();
+        let _other_child = arena.derive(other, 0x0f, 2).unwrap();
+        let (root_index, _) = decode(&arena, root).unwrap();
+        let (other_index, _) = decode(&arena, other).unwrap();
+        let root_before = arena.nodes[root_index];
+        let other_before = arena.nodes[other_index];
+        arena.revoke(child, false).unwrap();
+        assert!(same_except_links(root_before, arena.nodes[root_index]));
+        assert!(same_except_links(other_before, arena.nodes[other_index]));
+        let mut present = 0usize;
+        let mut index = 0usize;
+        while index < arena.nodes.len() {
+            if arena.nodes[index].present {
+                present += 1;
+            }
+            index += 1;
+        }
+        assert_eq!(arena.used, present);
+    }
+
+    #[test]
+    fn revoke_reports_corrupt_when_a_child_link_is_past_the_nodes() {
+        let mut arena = CapArena::new(4);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let (root_index, _) = decode(&arena, root).unwrap();
+        arena.nodes[root_index].first_child = 0xFFFF_FFFEu32;
+        assert_eq!(arena.revoke(root, false), Err(CapError::Corrupt));
+    }
+
     #[test]
     fn revoke_then_close_frees_a_shared_zombie_tree() {
         let mut arena = CapArena::new(8);

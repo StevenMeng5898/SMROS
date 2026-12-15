@@ -13989,7 +13989,8 @@ fn verified_cap_model_reclaim(
                     assert(cm_cascade_fuel(nodes@, p, 0));
                 }
             }
-        ]
+        ],
+        []
     );
     proof {
         if ok {
@@ -14219,6 +14220,120 @@ fn verified_cap_model_rebuild(nodes: &mut Vec<CapModelNode>, slots: &Vec<CapShad
     }
 }
 
+/// Number of present nodes.
+pub open spec fn cm_present_count(nodes: Seq<CapModelNode>) -> int
+    decreases nodes.len(),
+{
+    if nodes.len() == 0 {
+        0
+    } else {
+        cm_present_count(nodes.drop_last()) + if nodes.last().present {
+            1int
+        } else {
+            0int
+        }
+    }
+}
+
+proof fn lemma_present_count_extend(nodes: Seq<CapModelNode>, i: int)
+    requires
+        0 <= i < nodes.len(),
+    ensures
+        cm_present_count(nodes.subrange(0, i + 1)) == cm_present_count(nodes.subrange(0, i))
+            + if nodes[i].present {
+            1int
+        } else {
+            0int
+        },
+{
+    let pre = nodes.subrange(0, i);
+    let ext = nodes.subrange(0, i + 1);
+    assert(ext =~= pre.push(nodes[i]));
+    assert(ext.drop_last() =~= pre);
+    assert(ext.last() == nodes[i]);
+}
+
+proof fn lemma_present_count_same(a: Seq<CapModelNode>, b: Seq<CapModelNode>)
+    requires
+        a.len() == b.len(),
+        forall|j: int| 0 <= j < a.len() ==> (#[trigger] a[j]).present == b[j].present,
+    ensures
+        cm_present_count(a) == cm_present_count(b),
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        assert forall|j: int| 0 <= j < a.len() - 1 implies (#[trigger] a.drop_last()[j]).present
+            == b.drop_last()[j].present by {
+            assert(a.drop_last()[j] == a[j]);
+            assert(b.drop_last()[j] == b[j]);
+        };
+        lemma_present_count_same(a.drop_last(), b.drop_last());
+        assert(a.last().present == b[a.len() - 1].present);
+        assert(b.last().present == b[b.len() - 1].present);
+    }
+}
+
+/// Outside `subtree`, only `first_child`, `next_sibling`, and `prev_sibling` may differ.
+pub open spec fn cm_outside_kept(
+    oldn: Seq<CapModelNode>,
+    newn: Seq<CapModelNode>,
+    subtree: Seq<u32>,
+) -> bool {
+    &&& oldn.len() == newn.len()
+    &&& forall|j: int|
+        0 <= j < oldn.len() && !cm_subtree_has(subtree, j) ==> #[trigger] cm_except_links(
+            oldn[j],
+            newn[j],
+        )
+}
+
+fn verified_cap_arena_recompute_used(nodes: &Vec<CapModelNode>, used_out: &mut usize)
+    ensures
+        *used_out as int == cm_present_count(nodes@),
+        *used_out <= nodes.len(),
+{
+    let ghost n0 = nodes@;
+    proof {
+        assert(cm_present_count(n0.subrange(0, 0)) == 0);
+    }
+    let used = smros_cap_arena_recompute_used_body!(
+        verus_exec_expr, nodes, used, index, [
+            invariant
+                index <= nodes.len(),
+                used <= index,
+                nodes@ == n0,
+                used as int == cm_present_count(nodes@.subrange(0, index as int)),
+            decreases nodes.len() - index,
+        ], [
+            let ghost i0: int = index as int;
+            let ghost u0: int = used as int;
+            proof {
+                assert(index < nodes.len());
+                assert(used <= index);
+                assert(used < usize::MAX);
+            }
+        ], [
+            proof {
+                assert(index as int == i0 + 1);
+                lemma_present_count_extend(nodes@, i0);
+                if nodes@[i0].present {
+                    assert(used as int == u0 + 1);
+                } else {
+                    assert(used as int == u0);
+                }
+                assert(used as int == cm_present_count(nodes@.subrange(0, index as int)));
+                assert(used <= index);
+            }
+        ]
+    );
+    *used_out = used;
+    proof {
+        assert(nodes@.subrange(0, nodes@.len() as int) =~= nodes@);
+        assert(used as int == cm_present_count(nodes@));
+        assert(used <= nodes.len());
+    }
+}
+
 fn verified_cap_arena_op_revoke(
     nodes: &mut Vec<CapModelNode>,
     slots: &Vec<CapShadowSlot>,
@@ -14226,17 +14341,28 @@ fn verified_cap_arena_op_revoke(
     subtree: &Vec<u32>,
     root: u32,
     keep_root: bool,
+    used_out: &mut usize,
 ) -> (ok: bool)
     requires
         cm_inv(old(nodes)@, slots@, *old(free_head)),
         old(nodes).len() <= 0xFFFF_FFFEusize,
+        forall|k: int| 0 <= k < subtree@.len() ==> (subtree@[k] as int) < old(nodes)@.len(),
     ensures
         nodes@.len() == old(nodes)@.len(),
+        // `slots` is a shared reference, so the slot vector cannot change.
+        // `free_head` moves only inside reclaim, which frees nothing here.
+        *free_head == *old(free_head),
+        ok,
         ok ==> cm_inv_revoked(nodes@, slots@, *free_head),
+        !ok ==> cm_reclaim_ok(nodes@, slots@, *free_head, subtree@),
+        cm_outside_kept(old(nodes)@, nodes@, subtree@),
+        !ok ==> cm_outside_kept(old(nodes)@, nodes@, subtree@),
         ok ==> forall|k: int|
             0 <= k < subtree@.len() && (subtree@[k] as int) < nodes@.len()
                 && !(keep_root && subtree@[k] == root) ==> !nodes@[subtree@[k] as int].present
                 || nodes@[subtree@[k] as int].state == 2u8,
+        *used_out as int == cm_present_count(nodes@),
+        *used_out <= nodes@.len(),
 {
     let ghost n0 = nodes@;
     let ghost h0: u32 = *free_head;
@@ -14246,6 +14372,9 @@ fn verified_cap_arena_op_revoke(
                 i <= subtree.len(),
                 nodes@.len() == n0.len(),
                 forall|j: int| 0 <= j < nodes@.len() ==> #[trigger] cm_mark_ok(nodes@[j], n0[j]),
+                forall|j: int|
+                    0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) ==> nodes@[j] == n0[j],
+                forall|k: int| 0 <= k < subtree@.len() ==> (subtree@[k] as int) < nodes@.len(),
                 forall|t: int|
                     0 <= t < i as int && (subtree@[t] as int) < nodes@.len()
                         && !(keep_root && subtree@[t] == root)
@@ -14287,6 +14416,22 @@ fn verified_cap_arena_op_revoke(
                         }
                     }
                 };
+                assert(cm_subtree_has(subtree@, idx as int)) by {
+                    assert(subtree@[i0] == idx);
+                };
+                assert forall|j: int|
+                    0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) implies nodes@[j] == n0[j] by {
+                    if nodes@[j] != before[j] {
+                        assert(j == idx as int);
+                        assert(cm_subtree_has(subtree@, j));
+                    } else {
+                        assert(before[j] == n0[j]);
+                    }
+                };
+                assert forall|k: int| 0 <= k < subtree@.len() implies (subtree@[k] as int) < nodes@.len() by {
+                    assert((subtree@[k] as int) < n0.len());
+                    assert(nodes@.len() == n0.len());
+                };
             }
         ],
         [
@@ -14302,6 +14447,14 @@ fn verified_cap_arena_op_revoke(
     );
     proof {
         lemma_mark_preserves_revoked(n0, nodes@, slots@, *free_head);
+        assert(*free_head == h0);
+        assert forall|i: int| 0 <= i < nodes@.len() && (#[trigger] nodes@[i]).present implies
+            !cm_empty_revoked(nodes@[i]) by {
+            assert(nodes@[i].state == 2u8 ==> nodes@[i].slot_refs > 0 || nodes@[i].children > 0);
+        };
+        assert forall|j: int|
+            0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) implies nodes@[j] == n0[j] by {};
+        assert forall|k: int| 0 <= k < subtree@.len() implies (subtree@[k] as int) < nodes@.len() by {};
     }
     let ghost marked_nodes = nodes@;
     let ghost n_rec = nodes@;
@@ -14320,15 +14473,37 @@ fn verified_cap_arena_op_revoke(
     } else {
         len * 2
     };
+    proof {
+        assert(fuel >= 1) by {
+            if len == 0 {
+                assert(fuel == 1);
+            } else if len > (usize::MAX / 2) {
+                assert(fuel == usize::MAX);
+            } else {
+                assert(len >= 1);
+                assert(fuel == len * 2);
+            }
+        };
+    }
     let reclaimed = smros_cap_model_reclaim_body!(
         verus_exec_expr, nodes, free_head, subtree, fuel, reclaim_steps, cursor, victim, progress, corrupt, idx, parent, up,
         [
             invariant
                 reclaim_steps <= fuel,
+                fuel >= 1,
+                !corrupt,
+                progress ==> reclaim_steps == 0,
+                nodes@ == n_rec,
+                *free_head == h0,
                 nodes@.len() == n_rec.len(),
                 nodes@.len() <= 0xFFFF_FFFEusize,
                 cm_reclaim_ok(nodes@, slots@, *free_head, subtree@),
                 cm_reclaim_kept(n_rec, nodes@),
+                forall|i: int|
+                    0 <= i < nodes@.len() && (#[trigger] nodes@[i]).present ==> !cm_empty_revoked(nodes@[i]),
+                forall|j: int|
+                    0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) ==> nodes@[j] == n0[j],
+                forall|k: int| 0 <= k < subtree@.len() ==> (subtree@[k] as int) < nodes@.len(),
                 !progress && !corrupt ==> cm_inv_revoked(nodes@, slots@, *free_head),
             decreases (fuel - reclaim_steps) as int,
         ],
@@ -14341,6 +14516,11 @@ fn verified_cap_arena_op_revoke(
                 cursor <= subtree.len(),
                 nodes@ == n_iter,
                 *free_head == h_iter,
+                !corrupt,
+                victim.is_none(),
+                forall|k: int| 0 <= k < subtree@.len() ==> (subtree@[k] as int) < nodes@.len(),
+                forall|i: int|
+                    0 <= i < nodes@.len() && (#[trigger] nodes@[i]).present ==> !cm_empty_revoked(nodes@[i]),
                 !corrupt ==> victim.is_none() ==> forall|k: int|
                     0 <= k < cursor as int && (subtree@[k] as int) < nodes@.len() ==>
                     !cm_empty_revoked(nodes@[subtree@[k] as int]),
@@ -14363,6 +14543,8 @@ fn verified_cap_arena_op_revoke(
                 assert(node.state == nodes@[j].state);
                 assert(node.slot_refs == nodes@[j].slot_refs);
                 assert(node.children == nodes@[j].children);
+                assert(!cm_empty_revoked(nodes@[j]));
+                assert(!(node.present && node.state == 2u8 && node.slot_refs == 0 && node.children == 0));
             }
         ],
         [
@@ -14374,6 +14556,8 @@ fn verified_cap_arena_op_revoke(
                 assert(node.state == nodes@[j].state);
                 assert(node.slot_refs == nodes@[j].slot_refs);
                 assert(node.children == nodes@[j].children);
+                assert(!(node.present && node.state == 2u8 && node.slot_refs == 0 && node.children == 0));
+                assert(victim.is_none());
                 if node.present && node.state == 2u8 && node.slot_refs == 0 && node.children == 0 {
                     assert(cm_empty_revoked(nodes@[j]));
                     assert(cm_subtree_has(subtree@, j)) by {
@@ -14538,36 +14722,51 @@ fn verified_cap_arena_op_revoke(
                     assert(cm_cascade_fuel(nodes@, p, 0));
                 }
             }
+        ],
+        [
+            proof {
+                assert(!corrupt);
+                assert(progress ==> reclaim_steps == 0);
+                assert(fuel >= 1);
+                if progress {
+                    assert(reclaim_steps == 0);
+                    assert(reclaim_steps < fuel);
+                    assert(false);
+                }
+                assert(!progress);
+            }
         ]
     );
+    proof {
+        assert(reclaimed);
+    }
     if !reclaimed {
         proof {
-            assert(nodes@.len() == n_rec.len());
-            assert(n_rec.len() == n0.len());
+            assert(cm_reclaim_ok(nodes@, slots@, *free_head, subtree@));
+            assert forall|j: int|
+                0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) implies #[trigger] cm_except_links(
+                n0[j],
+                nodes@[j],
+            ) by {
+                assert(nodes@[j] == n0[j]);
+            };
+            assert(cm_outside_kept(n0, nodes@, subtree@));
         }
+        verified_cap_arena_recompute_used(nodes, used_out);
         return false;
     }
     proof {
         assert(cm_inv_revoked(nodes@, slots@, *free_head));
-        assert(cm_reclaim_kept(n_rec, nodes@));
+        assert(nodes@ == n_rec);
+        assert(*free_head == h0);
         assert(cm_reclaim_kept(marked_nodes, nodes@));
     }
     let ghost reclaimed_nodes = nodes@;
     let head_now: u32 = *free_head;
-    let mut used: usize = 0;
-    let mut index: usize = 0;
-    while index < nodes.len()
-        invariant
-            index <= nodes.len(),
-            used <= index,
-            nodes@ == reclaimed_nodes,
-            *free_head == head_now,
-        decreases nodes.len() - index,
-    {
-        if nodes[index].present && used < usize::MAX {
-            used = used + 1;
-        }
-        index = index + 1;
+    verified_cap_arena_recompute_used(nodes, used_out);
+    proof {
+        assert(nodes@ == reclaimed_nodes);
+        assert(*used_out as int == cm_present_count(nodes@));
     }
     let ghost start = nodes@;
     smros_cap_arena_rebuild_call!(
@@ -14650,8 +14849,25 @@ fn verified_cap_arena_op_revoke(
             }
         };
         assert(marked == marked);
-        assert(used <= nodes@.len());
+        assert forall|j: int| 0 <= j < nodes@.len() implies (#[trigger] nodes@[j]).present
+            == reclaimed_nodes[j].present by {
+            assert(cm_except_links(reclaimed_nodes[j], nodes@[j]));
+        };
+        lemma_present_count_same(reclaimed_nodes, nodes@);
+        assert(*used_out as int == cm_present_count(reclaimed_nodes));
+        assert(*used_out as int == cm_present_count(nodes@));
+        assert(*used_out <= nodes@.len());
+        assert forall|j: int|
+            0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) implies #[trigger] cm_except_links(
+            n0[j],
+            nodes@[j],
+        ) by {
+            assert(reclaimed_nodes[j] == n0[j]);
+            assert(cm_except_links(reclaimed_nodes[j], nodes@[j]));
+        };
+        assert(cm_outside_kept(n0, nodes@, subtree@));
         assert(*free_head == head_now);
+        assert(*free_head == h0);
     }
     true
 }
