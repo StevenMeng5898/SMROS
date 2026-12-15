@@ -586,8 +586,7 @@ fn run_one_kernel(serial: &mut Serial, id: &'static str, case: fn() -> bool) {
     print_summary(serial, tally, false);
 }
 
-/// HB8 grouping. M1 contains only HB8-RC-004. Not part of `sectest all`
-/// (`SECTEST_ALL_CASE_COUNT` stays 106 until M2).
+/// HB8-RC-004 grouping. Not part of `sectest all`; the all-case count stays 106.
 fn run_hb8(serial: &mut Serial) {
     let mut tally = Tally::new();
     record_kernel_case(
@@ -601,7 +600,9 @@ fn run_hb8(serial: &mut Serial) {
 }
 
 /// HB8-RC-004. Kernel-thread context (no Linux pid). Bad addresses must return
-/// Err without a raw copy; a stack buffer and a heap Vec must round-trip.
+/// `Err(SysError::EFAULT)` without a raw copy. Executable bytes and a write
+/// of read-only data must do the same. A stack buffer inside the heap
+/// subrange, and a heap `Vec`, must round-trip.
 fn run_uaccess_kernel_resident_case() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
@@ -619,22 +620,53 @@ fn run_uaccess_kernel_resident_case() -> bool {
         ];
         for address in bad {
             let mut sink = [0u8; 16];
-            if linux_process_memory::copy_from_current(address, &mut sink).is_ok() {
+            if linux_process_memory::copy_from_current(address, &mut sink)
+                != Err(SysError::EFAULT)
+            {
                 return false;
             }
             let source = [0xA5u8; 16];
-            if linux_process_memory::copy_to_current(address, &source).is_ok() {
+            if linux_process_memory::copy_to_current(address, &source) != Err(SysError::EFAULT) {
                 return false;
             }
+        }
+        unsafe extern "C" {
+            static _start: u8;
+            static __rodata_start: u8;
+            static __heap_start: u8;
+            static __heap_end: u8;
+        }
+        let text_addr = (core::ptr::addr_of!(_start) as usize).saturating_add(0x100);
+        let rodata_addr = core::ptr::addr_of!(__rodata_start) as usize;
+        let mut sink = [0u8; 16];
+        let source = [0xA5u8; 16];
+        if linux_process_memory::copy_from_current(text_addr, &mut sink) != Err(SysError::EFAULT) {
+            return false;
+        }
+        if linux_process_memory::copy_to_current(text_addr, &source) != Err(SysError::EFAULT) {
+            return false;
+        }
+        if linux_process_memory::copy_to_current(rodata_addr, &source) != Err(SysError::EFAULT) {
+            return false;
         }
         let pattern = [0x5Au8; 16];
         let mut stack = [0u8; 16];
         let stack_addr = stack.as_mut_ptr() as usize;
-        let mut got = [0u8; 16];
-        if linux_process_memory::copy_to_current(stack_addr, &pattern).is_err() || stack != pattern {
+        let heap_start = core::ptr::addr_of!(__heap_start) as usize;
+        let heap_end = core::ptr::addr_of!(__heap_end) as usize;
+        let Some(stack_end) = stack_addr.checked_add(stack.len()) else {
+            return false;
+        };
+        if stack_addr < heap_start || stack_end > heap_end {
             return false;
         }
-        if linux_process_memory::copy_from_current(stack_addr, &mut got).is_err() || got != pattern {
+        let mut got = [0u8; 16];
+        if linux_process_memory::copy_to_current(stack_addr, &pattern).is_err() || stack != pattern
+        {
+            return false;
+        }
+        if linux_process_memory::copy_from_current(stack_addr, &mut got).is_err() || got != pattern
+        {
             return false;
         }
         let mut heap = Vec::new();
@@ -643,7 +675,8 @@ fn run_uaccess_kernel_resident_case() -> bool {
         }
         heap.resize(16, 0);
         let heap_addr = heap.as_mut_ptr() as usize;
-        if linux_process_memory::copy_to_current(heap_addr, &pattern).is_err() || heap[..] != pattern
+        if linux_process_memory::copy_to_current(heap_addr, &pattern).is_err()
+            || heap[..] != pattern
         {
             return false;
         }

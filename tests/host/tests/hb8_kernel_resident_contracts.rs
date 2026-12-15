@@ -1,8 +1,7 @@
 //! HB8-RC-004 host contracts for the kernel-resident copy predicate.
 //!
 //! The predicate is included from the kernel source so host and kernel share
-//! one definition. Commit A ships a stub that always returns true; these
-//! assertions fail until the real whitelist predicate replaces it.
+//! one definition.
 
 #[allow(dead_code)]
 mod resident_predicate {
@@ -89,4 +88,34 @@ fn span_across_adjacent_ranges_is_outside() {
 fn empty_whitelist_rejects_nonzero_len() {
     assert!(!contains(0x1000, 16, &[]));
     assert!(contains(0x1000, 0, &[]));
+}
+
+#[test]
+fn read_list_rejects_an_unlisted_text_span() {
+    let read = [
+        (0x2000usize, 0x3000usize),
+        (0x3000usize, 0x4000usize),
+        (0x5000usize, 0x6000usize),
+        (0x7000usize, 0x8000usize),
+    ];
+    assert!(!contains(0x1100, 16, &read));
+    assert!(contains(0x2100, 16, &read));
+}
+
+#[test]
+fn write_list_rejects_a_read_only_span() {
+    let write = [
+        (0x3000usize, 0x4000usize),
+        (0x5000usize, 0x6000usize),
+        (0x7000usize, 0x8000usize),
+    ];
+    assert!(!contains(0x2100, 16, &write));
+    assert!(contains(0x3100, 16, &write));
+}
+
+#[test]
+fn heap_interval_accepts_a_stack_like_span() {
+    let ranges = [(0x5000usize, 0x6000usize)];
+    assert!(contains(0x5100, 16, &ranges));
+    assert!(!contains(0x4FF0, 32, &ranges));
 }
