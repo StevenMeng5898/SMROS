@@ -603,7 +603,9 @@ impl CapArena {
             } else {
                 new_handle
             };
-            slots[slot].handle = bridge;
+            let mut bridged = slots[slot];
+            bridged.handle = bridge;
+            smros_cap_model_write!(smros_plain_expr, slots, slot, bridged);
         }
         let moved = smros_cap_model_transfer_body!(
             smros_plain_expr, self.nodes, slots, slot, old_pid, new_pid
@@ -612,7 +614,9 @@ impl CapArena {
             return Err(CapError::BadState);
         }
         if slots[slot].handle != new_handle {
-            slots[slot].handle = new_handle;
+            let mut renamed = slots[slot];
+            renamed.handle = new_handle;
+            smros_cap_model_write!(smros_plain_expr, slots, slot, renamed);
         }
         if !self.write_slots(&slots) {
             return Err(CapError::NoMemory);
@@ -793,8 +797,9 @@ impl CapArena {
         if from_pid == to_pid {
             return Ok(());
         }
-        // Validate every row before any write. A later mismatch must not
-        // leave earlier rows already renamed (D1).
+        // MUT-rename-pid-partial anchor: the conflict check stays in this
+        // pass, before any owner or pid store. Moving it into the write pass
+        // leaves earlier rows renamed when a later row conflicts.
         let mut cursor = 0usize;
         while cursor < self.handles.len() {
             if self.handles[cursor].pid == from_pid {
