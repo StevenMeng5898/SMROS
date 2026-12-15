@@ -525,18 +525,20 @@ impl CapArena {
         self.close_ids_inner(ids, true)
     }
 
-    // Revoke marks live and zombie nodes revoked. A slot that still names one
-    // is outside cm_shadow until close. free_node, cascade, and reclaim_revoked
-    // are the arena form of the close macro's free and ancestor walk.
+    // Revoke marks live and zombie nodes in the subtree revoked, then frees a
+    // revoked node once it has no references and no children and walks its
+    // ancestors with the same cascade step as close. recompute_used refreshes
+    // the arena count and rebuild_links restores sibling pointers. free_node,
+    // cascade, and reclaim_revoked are not used by revoke.
     pub fn revoke(&mut self, id: CapId, keep_root: bool) -> Result<u32, CapError> {
         let index = self.require_held(id)?;
         let subtree = self.collect_subtree(index as u32)?;
         let revoked = smros_cap_model_revoke_mark_body!(
-            smros_plain_expr, self.nodes, subtree, index as u32, keep_root, mark_i, marked, [], [], []
+            smros_plain_expr, self.nodes, subtree, index as u32, keep_root, mark_i, marked, [], [], [], []
         );
         let fuel = self.fuel();
         let reclaimed = smros_cap_model_reclaim_body!(
-            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, cursor, victim, [], [], [], node, [], walk, []
+            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, cursor, victim, progress, corrupt, idx, parent, up, [], [], [], [], node, [], [], [], [], walk, [], [], [], [], []
         );
         if !reclaimed {
             return Err(CapError::Corrupt);

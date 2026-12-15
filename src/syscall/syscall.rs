@@ -166,13 +166,7 @@ fn close_slot(
     handles: &mut HandleNamespace<ProcessHandleObject>,
     handle: u32,
 ) -> Result<ProcessHandleObject, HandleNamespaceError> {
-    let value = handles
-        .lookup(handle)
-        .copied()
-        .ok_or(HandleNamespaceError::Invalid)?;
-    handles.close_slot_with_arena(handle, value.cap, |cap| {
-        smros_close_slot_arena_ok!(cap, crate::kernel_objects::cap::cap_close(cap).is_ok())
-    })
+    smros_process_close_slot_body!(handles, handle, crate::kernel_objects::cap::cap_close)
 }
 
 fn release_table_caps(

@@ -15563,6 +15563,46 @@ mod handle_namespace {
         assert_eq!(PROCESS_HANDLE_GENERATION_MAX, 0x000f_ffff);
     }
 
+    #[derive(Clone, Copy, Debug)]
+    struct ArenaCap {
+        cap: u64,
+    }
+
+    fn host_cap_close(id: u64) -> Result<(), crate::cap_arena::CapError> {
+        // Same error a project fault produces. A process-global fault counter
+        // races with other host tests, so the failure is returned directly.
+        let _ = id;
+        Err(crate::cap_arena::CapError::NoMemory)
+    }
+
+    std::thread_local! {
+        static HOST_CLOSE_ARENA: std::cell::RefCell<crate::cap_arena::CapArena> =
+            std::cell::RefCell::new(crate::cap_arena::CapArena::new(8));
+    }
+
+    fn close_slot_for_test(
+        handles: &mut HandleNamespace<ArenaCap>,
+        handle: u32,
+    ) -> Result<ArenaCap, HandleNamespaceError> {
+        smros_process_close_slot_body!(handles, handle, host_cap_close)
+    }
+
+    #[test]
+    fn syscall_close_slot_keeps_the_handle_when_project_faults() {
+        let cap = HOST_CLOSE_ARENA.with(|arena| {
+            let mut arena = arena.borrow_mut();
+            *arena = crate::cap_arena::CapArena::new(8);
+            arena.mint_root(1, 2, 1, 0xff, 7).unwrap()
+        });
+        let mut table = HandleNamespace::new(4);
+        let handle = table.insert_encoded(ArenaCap { cap }).unwrap();
+        let error = close_slot_for_test(&mut table, handle).unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Invalid);
+        assert!(table.lookup(handle).is_some());
+        assert_eq!(table.lookup(handle).unwrap().cap, cap);
+        assert!(HOST_CLOSE_ARENA.with(|arena| arena.borrow().get(cap).is_some()));
+    }
+
 }
 
 mod cap_koid {
@@ -17118,6 +17158,91 @@ mod cap_arena {
     }
 
     #[test]
+    fn revoke_then_close_frees_a_shared_zombie_tree() {
+        let mut arena = CapArena::new(8);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(root, 0x7f, 1).unwrap();
+        let grand = arena.derive(child, 0x0f, 2).unwrap();
+        arena.close(root).unwrap();
+        let (root_index, root_gen) = decode(&arena, root).unwrap();
+        assert_eq!(arena.nodes[root_index].state, CapState::Zombie);
+        let (grand_index, grand_gen) = decode(&arena, grand).unwrap();
+        let mut shared = arena.handles[0];
+        let mut found = false;
+        let mut scan = 0usize;
+        while scan < arena.handles.len() {
+            if arena.handles[scan].cap == grand {
+                shared = arena.handles[scan];
+                found = true;
+            }
+            scan += 1;
+        }
+        assert!(found);
+        arena.nodes[grand_index].slot_refs = 2;
+        arena.handles.push(CapHandleRow {
+            pid: 3,
+            handle: 9,
+            cap: grand,
+            koid: shared.koid,
+            object: shared.object,
+            otype: shared.otype,
+            rights: shared.rights,
+        });
+        consistent(&arena, 0, 0);
+        let ids = subtree_ids(&arena, root_index);
+        assert!(ids.len() >= 3);
+        assert_eq!(arena.revoke(root, false).unwrap(), 3);
+        let mut guard = 0usize;
+        while guard < 8 {
+            let mut id = CAP_NONE;
+            let mut scan = 0usize;
+            while scan < arena.handles.len() {
+                if arena.handles[scan].cap != CAP_NONE {
+                    id = arena.handles[scan].cap;
+                    break;
+                }
+                scan += 1;
+            }
+            if id == CAP_NONE {
+                break;
+            }
+            arena.close(id).unwrap();
+            guard += 1;
+        }
+        assert!(guard < 8);
+        assert!(!arena.residuals_still_present());
+        assert_eq!(arena.used, 0);
+        let mut index = 0usize;
+        while index < ids.len() {
+            assert!(arena.get(ids[index]).is_none());
+            let (slot, _) = decode(&arena, ids[index]).unwrap();
+            assert!(!arena.nodes[slot].present);
+            index += 1;
+        }
+        assert!(arena.nodes[grand_index].gen > grand_gen || arena.nodes[grand_index].retired);
+        assert!(arena.nodes[root_index].gen > root_gen || arena.nodes[root_index].retired);
+        assert_ne!(arena.free_head, CAP_LINK_NONE);
+        let mut seen = 0usize;
+        let mut head = arena.free_head;
+        while head != CAP_LINK_NONE && seen < arena.nodes.len() {
+            assert!(!arena.nodes[head as usize].present);
+            head = arena.nodes[head as usize].next_free;
+            seen += 1;
+        }
+        assert!(seen >= ids.len());
+
+        let mut kept = CapArena::new(8);
+        let live = kept.mint_root(4, 4, 1, 0xff, 1).unwrap();
+        let mid = kept.derive(live, 0x7f, 1).unwrap();
+        let _leaf = kept.derive(mid, 0x0f, 2).unwrap();
+        assert!(kept.revoke(live, true).unwrap() >= 2);
+        assert!(kept.get(live).is_some());
+        let (live_index, _) = decode(&kept, live).unwrap();
+        assert_eq!(kept.nodes[live_index].state, CapState::Live);
+        consistent(&kept, 0, 0);
+    }
+
+    #[test]
     fn revoked_node_held_by_a_slot_is_freed_on_close() {
         let mut arena = CapArena::new(4);
         let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
@@ -17180,8 +17305,14 @@ mod cap_arena {
             &body[..end]
         };
         assert!(!close.contains("let _ ="));
-        assert!(close.contains("close_slot_with_arena"));
+        assert!(close.contains("smros_process_close_slot_body!"));
         assert!(close.contains("cap_close"));
+        let policy = std::fs::read_to_string(
+            root.join("src/kernel_objects/cap_shadow_policy_logic_shared.rs"),
+        )
+        .unwrap();
+        assert!(policy.contains("close_slot_with_arena"));
+        assert!(policy.contains("smros_close_slot_arena_ok!"));
         let transfer = {
             let start = syscall.find("fn transfer_between_pids(").unwrap();
             let body = &syscall[start..];

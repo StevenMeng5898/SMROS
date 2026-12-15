@@ -239,7 +239,7 @@ macro_rules! smros_cap_model_derive_body {
 // ---------------------------------------------------------------- close
 // Mark live and zombie nodes in `subtree` revoked. `keep_root` skips `root`.
 macro_rules! smros_cap_model_revoke_mark_body {
-    ($wrap:ident, $nodes:expr, $subtree:expr, $root:expr, $keep_root:expr, $i:ident, $count:ident, [$($inv:tt)*], [$($pre:tt)*], [$($step:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $subtree:expr, $root:expr, $keep_root:expr, $i:ident, $count:ident, [$($inv:tt)*], [$($pre:tt)*], [$($step:tt)*], [$($after:tt)*]) => {
         $wrap!({
         let mut $i: usize = 0;
         let mut $count: u32 = 0;
@@ -262,68 +262,79 @@ macro_rules! smros_cap_model_revoke_mark_body {
             $i = $i + 1;
             $($step)*
         }
+        $($after)*
         $count
         })
     };
 }
 
 // Free revoked nodes in `subtree` that have no refs and no children, then
-// cascade with the same ancestor step close uses. Returns false on fuel exhaustion.
+// cascade with the same ancestor step close uses. An absent node is not a
+// victim: freeing it again would push a slot that is already off the tree.
+// Returns false on fuel exhaustion or a subtree index past `nodes`.
 macro_rules! smros_cap_model_reclaim_body {
-    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, $cursor:ident, $victim:ident, [$($inv:tt)*], [$($inner_inv:tt)*], [$($inner_dec:tt)*], $node:ident, [$($scan:tt)*], $walk:ident, [$($walk_dec:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, $cursor:ident, $victim:ident, $progress:ident, $corrupt:ident, $idx:ident, $parent:ident, $up:ident, [$($inv:tt)*], [$($step_pre:tt)*], [$($inner_inv:tt)*], [$($inner_dec:tt)*], $node:ident, [$($scan:tt)*], [$($picked:tt)*], [$($none_proof:tt)*], [$($before_free:tt)*], $walk:ident, [$($walk_inv:tt)*], [$($walk_pre:tt)*], [$($walk_step:tt)*], [$($walk_done:tt)*], [$($freed:tt)*]) => {
         $wrap!({
         let mut $steps: usize = 0;
-        let mut corrupt = false;
-        let mut progress = true;
-        while progress && $steps < $fuel && !corrupt
+        let mut $corrupt = false;
+        let mut $progress = true;
+        while $progress && $steps < $fuel && !$corrupt
             $($inv)*
         {
             $steps = $steps + 1;
+            $($step_pre)*
             let mut $victim: Option<u32> = None;
             let mut $cursor: usize = 0;
-            while $cursor < $subtree.len() && $victim.is_none() && !corrupt
+            while $cursor < $subtree.len() && $victim.is_none() && !$corrupt
                 $($inner_inv)*
                 $($inner_dec)*
             {
                 if ($subtree[$cursor] as usize) >= $nodes.len() {
                     $cursor = $cursor + 1;
-                    corrupt = true;
+                    $corrupt = true;
                 } else {
-                    let idx = $subtree[$cursor];
+                    let $idx = $subtree[$cursor];
                     let $node = $nodes[$subtree[$cursor] as usize];
                     $($scan)*
                     $cursor = $cursor + 1;
-                    if $node.state == 2u8 && $node.slot_refs == 0 && $node.children == 0 {
-                        $victim = Some(idx);
+                    if $node.present && $node.state == 2u8 && $node.slot_refs == 0 && $node.children == 0 {
+                        $victim = Some($idx);
                     }
+                    $($picked)*
                 }
             }
             match $victim {
                 None => {
-                    progress = false;
+                    $($none_proof)*
+                    $progress = false;
                 }
-                Some(idx) => {
-                    let parent = $nodes[idx as usize].parent;
-                    if parent != 0xFFFF_FFFFu32 && (parent as usize) < $nodes.len() {
-                        let mut parent_node = $nodes[parent as usize];
+                Some($idx) => {
+                    let $parent = $nodes[$idx as usize].parent;
+                    $($before_free)*
+                    if $parent != 0xFFFF_FFFFu32 && ($parent as usize) < $nodes.len() {
+                        let mut parent_node = $nodes[$parent as usize];
                         if parent_node.children > 0 {
                             parent_node.children = parent_node.children - 1;
-                            smros_cap_model_write!($wrap, $nodes, parent as usize, parent_node);
+                            smros_cap_model_write!($wrap, $nodes, $parent as usize, parent_node);
                         }
                     }
-                    let _pushed = smros_cap_model_clear_freed!($wrap, $nodes, idx as usize, $free_head);
-                    let mut up = parent;
+                    let _pushed = smros_cap_model_clear_freed!($wrap, $nodes, $idx as usize, $free_head);
+                    $($freed)*
+                    let mut $up = $parent;
                     let mut $walk: usize = 0;
-                    while $walk < $nodes.len() && up != 0xFFFF_FFFFu32
-                        $($walk_dec)*
+                    while $walk < $nodes.len() && $up != 0xFFFF_FFFFu32
+                        $($walk_inv)*
                     {
+                        $($walk_pre)*
                         $walk = $walk + 1;
-                        smros_cap_model_cascade_body!($wrap, $nodes, $free_head, up);
+                        smros_cap_model_cascade_body!($wrap, $nodes, $free_head, $up);
+                        $($walk_step)*
                     }
+                    $($walk_done)*
                 }
             }
         }
-        !corrupt && !progress
+        !$corrupt && !$progress
         })
     };
 }
@@ -760,7 +771,7 @@ macro_rules! smros_cap_rebuild_links_body {
                     child.next_sibling = $old_first;
                     child.prev_sibling = 0xFFFF_FFFFu32;
                     smros_cap_model_write!($wrap, $nodes, $j, child);
-                    if $old_first != 0xFFFF_FFFFu32 {
+                    if $old_first != 0xFFFF_FFFFu32 && ($old_first as usize) < $nodes.len() {
                         $($link_old)*
                         let mut previous = $nodes[$old_first as usize];
                         previous.prev_sibling = $j as u32;

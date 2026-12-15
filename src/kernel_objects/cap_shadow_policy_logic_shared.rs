@@ -21,6 +21,21 @@ macro_rules! smros_cap_close_slot_policy_body {
     }};
 }
 
+// Syscall close_slot and the host test expand this same body. `$close` is
+// `cap_close` in the kernel and the host arena stand-in in the test.
+#[allow(unused_macros)]
+macro_rules! smros_process_close_slot_body {
+    ($handles:expr, $handle:expr, $close:path) => {{
+        let value = $handles
+            .lookup($handle)
+            .copied()
+            .ok_or(HandleNamespaceError::Invalid)?;
+        $handles.close_slot_with_arena($handle, value.cap, |cap| {
+            smros_close_slot_arena_ok!(cap, $close(cap).is_ok())
+        })
+    }};
+}
+
 // CapError tag: 0 NoMemory, 2 AccessDenied, anything else a bad handle.
 // Namespace tag: 2 AccessDenied, 3 Full, 4 Invalid.
 macro_rules! smros_cap_error_namespace_body {
