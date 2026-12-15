@@ -2898,11 +2898,11 @@ fn symbol_range(start: usize, end: usize) -> (usize, usize) {
 
 /// Named `[base, end)` subranges a kernel thread may raw-copy.
 ///
-/// On aarch64, index 0 is read-only data (empty for writes), index 1 is
-/// mutable data together with zeroed storage, index 2 is the heap, and
-/// index 3 is the boot stack. Executable bytes are never listed. Other
-/// architectures keep the whole linked image, which already covers those
-/// same bytes.
+/// On aarch64, index 0 is read-only data and is empty for writes. Index 1
+/// is mutable data together with zeroed storage and is empty for writes.
+/// Index 2 is the heap. Executable bytes and the boot stack are not listed.
+/// Other architectures keep the whole linked image, which already covers
+/// those same bytes.
 fn kernel_resident_ranges(write: bool) -> [(usize, usize); 4] {
     #[cfg(target_arch = "aarch64")]
     {
@@ -2925,8 +2925,6 @@ fn aarch64_kernel_resident_ranges(write: bool) -> [(usize, usize); 4] {
         static __bss_end: u8;
         static __heap_start: u8;
         static __heap_end: u8;
-        static __boot_stack_base: u8;
-        static __stack_top: u8;
     }
     let rodata = symbol_range(
         core::ptr::addr_of!(__rodata_start) as usize,
@@ -2940,14 +2938,10 @@ fn aarch64_kernel_resident_ranges(write: bool) -> [(usize, usize); 4] {
         core::ptr::addr_of!(__heap_start) as usize,
         core::ptr::addr_of!(__heap_end) as usize,
     );
-    let boot_stack = symbol_range(
-        core::ptr::addr_of!(__boot_stack_base) as usize,
-        core::ptr::addr_of!(__stack_top) as usize,
-    );
     if write {
-        [(0, 0), data_bss, heap, boot_stack]
+        [(0, 0), (0, 0), heap, (0, 0)]
     } else {
-        [rodata, data_bss, heap, boot_stack]
+        [rodata, data_bss, heap, (0, 0)]
     }
 }
 

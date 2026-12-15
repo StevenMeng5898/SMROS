@@ -61,7 +61,6 @@ SECTIONS
     .stack (NOLOAD) : ALIGN(16)
     {
         __stack_bottom = .;
-        __boot_stack_base = .;
         . += 0x80000; /* 512KB stack */
         __stack_top = .;
     }
