@@ -511,8 +511,14 @@ pub fn run(serial: &mut Serial, which: &str) {
         "resource-create-guard" => run_one_kernel(serial, "resource-create-guard", run_resource_create_case),
         "bti-pin-guard" => run_one_kernel(serial, "bti-pin-guard", run_bti_pin_case),
         "process-memory-guard" => run_one_kernel(serial, "process-memory-guard", run_process_memory_case),
+        "uaccess-kernel-resident-guard" => run_one_kernel(
+            serial,
+            "uaccess-kernel-resident-guard",
+            run_uaccess_kernel_resident_case,
+        ),
+        "hb8" => run_hb8(serial),
         "list" => {
-            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | resource-create-guard | bti-pin-guard | process-memory-guard | vmo-koid-collision | handle-gen-wrap | <id>\n");
+            serial.write_str("sectest cases: all | undef | heap-fork | elf-memsz | vmo-physical-guard | resource-create-guard | bti-pin-guard | process-memory-guard | uaccess-kernel-resident-guard | hb8 | vmo-koid-collision | handle-gen-wrap | <id>\n");
             for case in cases() {
                 serial.write_str(case.id);
                 serial.write_str("\n");
@@ -578,6 +584,78 @@ fn run_one_kernel(serial: &mut Serial, id: &'static str, case: fn() -> bool) {
     record_kernel_case(serial, &mut tally, id, case());
     serial.write_str("SEC-HEARTBEAT\n");
     print_summary(serial, tally, false);
+}
+
+/// HB8 grouping. M1 contains only HB8-RC-004. Not part of `sectest all`
+/// (`SECTEST_ALL_CASE_COUNT` stays 106 until M2).
+fn run_hb8(serial: &mut Serial) {
+    let mut tally = Tally::new();
+    record_kernel_case(
+        serial,
+        &mut tally,
+        "uaccess-kernel-resident-guard",
+        run_uaccess_kernel_resident_case(),
+    );
+    serial.write_str("SEC-HEARTBEAT\n");
+    print_summary(serial, tally, false);
+}
+
+/// HB8-RC-004. Kernel-thread context (no Linux pid). Bad addresses must return
+/// Err without a raw copy; a stack buffer and a heap Vec must round-trip.
+fn run_uaccess_kernel_resident_case() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if linux_process::current_pid().is_ok() {
+            return false;
+        }
+        if crate::syscall::uaccess::el0_syscall_active() {
+            return false;
+        }
+        let bad = [
+            0x10usize,
+            linux_process_memory::LINUX_USER_BASE,
+            0xffff_0000_0000_0000,
+            usize::MAX - 8,
+        ];
+        for address in bad {
+            let mut sink = [0u8; 16];
+            if linux_process_memory::copy_from_current(address, &mut sink).is_ok() {
+                return false;
+            }
+            let source = [0xA5u8; 16];
+            if linux_process_memory::copy_to_current(address, &source).is_ok() {
+                return false;
+            }
+        }
+        let pattern = [0x5Au8; 16];
+        let mut stack = [0u8; 16];
+        let stack_addr = stack.as_mut_ptr() as usize;
+        let mut got = [0u8; 16];
+        if linux_process_memory::copy_to_current(stack_addr, &pattern).is_err() || stack != pattern {
+            return false;
+        }
+        if linux_process_memory::copy_from_current(stack_addr, &mut got).is_err() || got != pattern {
+            return false;
+        }
+        let mut heap = Vec::new();
+        if heap.try_reserve_exact(16).is_err() {
+            return false;
+        }
+        heap.resize(16, 0);
+        let heap_addr = heap.as_mut_ptr() as usize;
+        if linux_process_memory::copy_to_current(heap_addr, &pattern).is_err() || heap[..] != pattern
+        {
+            return false;
+        }
+        if linux_process_memory::copy_from_current(heap_addr, &mut got).is_err() || got != pattern {
+            return false;
+        }
+        true
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        true
+    }
 }
 
 fn expect_zx(result: crate::syscall::ZxResult, expected: crate::syscall::ZxError) -> bool {
