@@ -1855,21 +1855,6 @@ impl Scheduler {
         ThreadId(crate::kernel_lowlevel::cpu_local::current_thread_id())
     }
 
-    /// `[base, end)` of the kernel stack recorded for `id`.
-    ///
-    /// Read-only. Idle is the static image stack; other threads are the
-    /// heap block from `ThreadStack::alloc` stored on the TCB.
-    pub(crate) fn kernel_stack_range(&self, id: usize) -> Option<(usize, usize)> {
-        let thread = self.threads.get(id)?;
-        let base = thread.stack.0 as usize;
-        let size = thread.stack_size;
-        if base == 0 || size == 0 {
-            return None;
-        }
-        let end = base.checked_add(size)?;
-        Some((base, end))
-    }
-
     fn current_on(&self, cpu_id: usize) -> ThreadId {
         ThreadId(crate::kernel_lowlevel::cpu_local::current_thread_id_on(cpu_id))
     }

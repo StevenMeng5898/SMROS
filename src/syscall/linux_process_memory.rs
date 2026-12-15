@@ -2879,7 +2879,7 @@ fn kernel_resident_copy_allowed(address: usize, len: usize) -> bool {
     // after the thread was scheduled out.
     //
     // HB8-004: a failed pid lookup is not enough. The span must sit inside a
-    // named resident range (kernel image, or this thread's kernel stack).
+    // named resident range (the linked kernel image).
     if el0_entry_forbids_raw_copy() {
         return false;
     }
@@ -2891,14 +2891,11 @@ fn kernel_resident_copy_allowed(address: usize, len: usize) -> bool {
 
 /// Named `[base, end)` ranges a kernel thread may raw-copy.
 ///
-/// The image is `[_start, __kernel_end)` from linker/kernel.ld (heap and the
-/// boot stack sit before `__kernel_end`). Scheduler thread stacks are heap
-/// allocations recorded on the TCB, listed separately so the allow is a
-/// stack bound and not "any non-zero pointer".
-fn kernel_resident_ranges() -> [(usize, usize); 2] {
-    let image = kernel_image_resident_range();
-    let stack = crate::kernel_lowlevel::thread::current_kernel_stack_range().unwrap_or((0, 0));
-    [image, stack]
+/// The image is `[_start, __kernel_end)` from linker/kernel.ld. Heap blocks,
+/// idle storage, and the boot stack sit inside that image, so a separate
+/// scheduler query is not required.
+fn kernel_resident_ranges() -> [(usize, usize); 1] {
+    [kernel_image_resident_range()]
 }
 
 fn kernel_image_resident_range() -> (usize, usize) {

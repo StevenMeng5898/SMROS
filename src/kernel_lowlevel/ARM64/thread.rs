@@ -497,15 +497,6 @@ impl ThreadStack {
     }
 }
 
-/// `[base, end)` of the scheduler thread currently running on this CPU.
-///
-/// Idle uses the static image stack. Every other thread stack comes from
-/// `ThreadStack::alloc` (kernel heap) and is recorded on the TCB.
-pub(crate) fn current_kernel_stack_range() -> Option<(usize, usize)> {
-    let scheduler = crate::kernel_objects::scheduler::scheduler();
-    scheduler.kernel_stack_range(scheduler.current().0)
-}
-
 impl Drop for ThreadStack {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
