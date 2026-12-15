@@ -17521,6 +17521,57 @@ mod cap_arena {
     }
 
     #[test]
+    fn handle_image_matches_mint_close_transfer_fork_release_and_exit() {
+        let mut arena = CapArena::new(8);
+        let parent = arena.mint_at(7, 0x4000_0001, 9, 3, 2, 0b111).unwrap();
+        let tables = vec![(7u32, 0x4000_0001u32, parent)];
+        assert!(arena.handle_image_matches(&tables));
+        let moved = arena.mint_at(7, 0x4000_0002, 9, 3, 2, 0b111).unwrap();
+        arena.retarget(moved, 7, 0x4000_0003).unwrap();
+        let tables = vec![(7u32, 0x4000_0001u32, parent), (7u32, 0x4000_0003u32, moved)];
+        assert!(arena.handle_image_matches(&tables));
+        arena.fork_pid(7, 9).unwrap();
+        let child = arena.child_bindings(9);
+        assert_eq!(child.len(), 2);
+        let mut forked = tables.clone();
+        let mut child_at = 0usize;
+        while child_at < child.len() {
+            assert_eq!(child[child_at].1, CAP_NONE);
+            forked.push((9u32, child[child_at].0, child[child_at].1));
+            child_at += 1;
+        }
+        assert!(arena.handle_image_matches(&forked));
+        arena.close(parent).unwrap();
+        let mut after_close = vec![(7u32, 0x4000_0003u32, moved)];
+        let mut child_at = 0usize;
+        while child_at < child.len() {
+            after_close.push((9u32, child[child_at].0, CAP_NONE));
+            child_at += 1;
+        }
+        assert!(arena.handle_image_matches(&after_close));
+        arena.release_pid(7).unwrap();
+        arena.release_pid(9).unwrap();
+        assert!(arena.handle_image_matches(&[]));
+        assert!(!arena.handle_image_matches(&[(8u32, 1u32, moved)]));
+    }
+
+    #[test]
+    fn missed_handle_update_fails_the_image_check() {
+        let mut arena = CapArena::new(4);
+        let cap = arena.mint_at(4, 11, 1, 1, 1, 1).unwrap();
+        assert!(arena.handle_image_matches(&[(4u32, 11u32, cap)]));
+        arena.handles.push(CapHandleRow {
+            pid: 4,
+            handle: 12,
+            cap,
+            koid: 1,
+            object: 1,
+            otype: 1,
+            rights: 1,
+        });
+        assert!(!arena.handle_image_matches(&[(4u32, 11u32, cap)]));
+    }
+
     fn fork_child_caps_come_from_the_macro_and_are_none() {
         let mut arena = CapArena::new(4);
         let parent = arena.mint_root(9, 3, 2, 0b111, 7).unwrap();

@@ -230,6 +230,40 @@ fn assign_forked_caps(
     matched == child_caps.len()
 }
 
+fn process_cap_image(resources: &[LinuxProcessResources]) -> Vec<crate::kernel_objects::cap::ProcessCapRef> {
+    let mut rows = Vec::new();
+    let mut proc = 0usize;
+    while proc < resources.len() {
+        let pid = resources[proc].pid as u32;
+        let slots = resources[proc].handles.slots();
+        let mut index = 0usize;
+        while index < slots.len() {
+            let generation = slots[index].generation;
+            let occupied = slots[index].value.is_some();
+            if occupied {
+                if let Some(handle) = encode_process_handle(index, generation) {
+                    if let Some(value) = slots[index].value {
+                        if rows.try_reserve(1).is_ok() {
+                            rows.push(crate::kernel_objects::cap::ProcessCapRef {
+                                pid,
+                                handle,
+                                cap: value.cap,
+                            });
+                        }
+                    }
+                }
+            }
+            index += 1;
+        }
+        proc += 1;
+    }
+    rows
+}
+
+fn require_process_handle_image(resources: &[LinuxProcessResources]) -> Result<(), crate::kernel_objects::cap::CapError> {
+    crate::kernel_objects::cap::cap_require_handle_image(&process_cap_image(resources))
+}
+
 fn place_process_cap(
     handles: &mut HandleNamespace<ProcessHandleObject>,
     object: ProcessHandleObject,
@@ -2478,14 +2512,18 @@ impl MemorySyscallState {
         };
         let koid = crate::kernel_objects::cap::alloc_koid();
         let object = crate::kernel_objects::cap::object_key_for_koid(koid);
-        place_process_cap(
+        let handle = place_process_cap(
             handles,
             ProcessHandleObject {
                 owns_object: true,
                 cap: crate::kernel_objects::cap::CAP_NONE,
             },
             |arena, handle| arena.mint_at(pid as u32, handle, koid, object, obj_type as u8, rights),
-        )
+        )?;
+        if require_process_handle_image(&self.linux_process_resources).is_err() {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        Ok(handle)
     }
 
     fn insert_process_alias(
@@ -2501,7 +2539,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        place_process_cap(
+        let handle = place_process_cap(
             handles,
             ProcessHandleObject {
                 owns_object,
@@ -2514,7 +2552,11 @@ impl MemorySyscallState {
                     arena.derive_at(parent, rights, pid as u32, handle)
                 }
             },
-        )
+        )?;
+        if require_process_handle_image(&self.linux_process_resources).is_err() {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        Ok(handle)
     }
 
     fn adopt_process_object(
@@ -2548,7 +2590,11 @@ impl MemorySyscallState {
                 arena.mint_at(pid as u32, handle, object as u64, object, obj_type as u8, rights)
             },
         )
-        .map(|_| ())
+        .map(|_| ())?;
+        if require_process_handle_image(&self.linux_process_resources).is_err() {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        Ok(())
     }
 
     fn publish_encoded_object(
@@ -2570,7 +2616,7 @@ impl MemorySyscallState {
         let Some(handles) = self.process_handles_mut(pid) else {
             return Err(HandleNamespaceError::Missing);
         };
-        place_process_cap(
+        let handle = place_process_cap(
             handles,
             ProcessHandleObject {
                 owns_object: false,
@@ -2579,7 +2625,11 @@ impl MemorySyscallState {
             |arena, handle| {
                 arena.mint_at(pid as u32, handle, object as u64, object, obj_type as u8, rights)
             },
-        )
+        )?;
+        if require_process_handle_image(&self.linux_process_resources).is_err() {
+            return Err(HandleNamespaceError::Invalid);
+        }
+        Ok(handle)
     }
 
     fn drop_object_aliases(&mut self, object: u32) {
@@ -2812,10 +2862,16 @@ impl MemorySyscallState {
     }
 
     fn forget_process_handle(&mut self, pid: usize, handle: u32) -> bool {
-        let Some(handles) = self.process_handles_mut(pid) else {
-            return false;
+        let closed = {
+            let Some(handles) = self.process_handles_mut(pid) else {
+                return false;
+            };
+            close_slot(handles, handle).is_ok()
         };
-        close_slot(handles, handle).is_ok()
+        if closed && require_process_handle_image(&self.linux_process_resources).is_err() {
+            return false;
+        }
+        closed
     }
 
     /// Drop the encoded process slot that `publish_created_handle` installed
@@ -2914,6 +2970,7 @@ impl MemorySyscallState {
             Ok(())
         });
         renamed?;
+        require_process_handle_image(&self.linux_process_resources).map_err(|_| ZxError::ErrBadState)?;
         Ok(moved)
     }
 
@@ -2981,7 +3038,9 @@ impl MemorySyscallState {
                     Err(namespace_error(error))
                 }
             }
-        })
+        })?;
+        require_process_handle_image(&self.linux_process_resources).map_err(|_| ZxError::ErrBadState)?;
+        Ok(preview)
     }
 
     fn stats(&self) -> MemorySyscallStats {
@@ -4071,6 +4130,25 @@ impl MemorySyscallState {
                 }
                 return Err(SysError::ENOMEM);
             }
+            let mut image = process_cap_image(&self.linux_process_resources);
+            let mut cap_at = 0usize;
+            while cap_at < child_caps.len() {
+                if image.try_reserve(1).is_err() {
+                    return Err(SysError::ENOMEM);
+                }
+                image.push(crate::kernel_objects::cap::ProcessCapRef {
+                    pid: shadow,
+                    handle: child_caps[cap_at].0,
+                    cap: child_caps[cap_at].1,
+                });
+                cap_at += 1;
+            }
+            if crate::kernel_objects::cap::cap_require_handle_image(&image).is_err() {
+                if crate::kernel_objects::cap::cap_release_pid(shadow).is_err() {
+                    crate::kernel_objects::cap::note_cap_release_fault();
+                }
+                return Err(SysError::ENOMEM);
+            }
             return Ok(LinuxProcessForkState {
                 credentials: parent.credentials.fork_child(),
                 umask: parent.umask,
@@ -4441,6 +4519,19 @@ impl MemorySyscallState {
             || release_table_caps(&handles).is_err()
         {
             crate::kernel_objects::cap::note_cap_release_fault();
+        }
+        if require_process_handle_image(&self.linux_process_resources).is_err() {
+            crate::kernel_objects::cap::note_cap_release_fault();
+        }
+        let released_pid = pid as u32;
+        let leftover = crate::kernel_objects::cap::with_cap_arena(|arena| arena.child_bindings(released_pid));
+        let mut left = 0usize;
+        while left < leftover.len() {
+            if leftover[left].1 != crate::kernel_objects::cap::CAP_NONE {
+                crate::kernel_objects::cap::note_cap_release_fault();
+                break;
+            }
+            left += 1;
         }
         for (object, otype) in owned {
             if self.object_reference_count(object) > 0 {

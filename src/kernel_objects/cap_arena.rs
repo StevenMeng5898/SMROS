@@ -676,6 +676,71 @@ impl CapArena {
         out
     }
 
+    pub fn handle_image_matches(&self, tables: &[(u32, u32, CapId)]) -> bool {
+        let mut cursor = 0usize;
+        while cursor < tables.len() {
+            let (pid, handle, cap) = tables[cursor];
+            cursor += 1;
+            if cap == CAP_NONE {
+                continue;
+            }
+            let bindings = self.child_bindings(pid);
+            let mut seen = false;
+            let mut at = 0usize;
+            while at < bindings.len() {
+                if bindings[at].0 == handle && bindings[at].1 == cap {
+                    seen = true;
+                }
+                at += 1;
+            }
+            if !seen {
+                return false;
+            }
+        }
+        let mut pid_marks: Vec<u32> = Vec::new();
+        cursor = 0;
+        while cursor < tables.len() {
+            let pid = tables[cursor].0;
+            cursor += 1;
+            let mut known = false;
+            let mut mark = 0usize;
+            while mark < pid_marks.len() {
+                if pid_marks[mark] == pid {
+                    known = true;
+                }
+                mark += 1;
+            }
+            if known {
+                continue;
+            }
+            if pid_marks.try_reserve(1).is_err() {
+                return false;
+            }
+            pid_marks.push(pid);
+            let bindings = self.child_bindings(pid);
+            let mut at = 0usize;
+            while at < bindings.len() {
+                let (handle, cap) = bindings[at];
+                at += 1;
+                if cap == CAP_NONE {
+                    continue;
+                }
+                let mut found = false;
+                let mut table_at = 0usize;
+                while table_at < tables.len() {
+                    if tables[table_at].0 == pid && tables[table_at].1 == handle && tables[table_at].2 == cap {
+                        found = true;
+                    }
+                    table_at += 1;
+                }
+                if !found {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn child_bindings(&self, pid: u32) -> Vec<(u32, CapId)> {
         let mut out = Vec::new();
         let mut cursor = 0usize;

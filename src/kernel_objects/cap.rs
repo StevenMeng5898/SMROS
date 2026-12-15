@@ -53,6 +53,41 @@ pub fn cap_release_faults() -> u64 {
     CAP_RELEASE_FAULT.load(Ordering::Relaxed)
 }
 
+/// One occupied process-table slot, already encoded the way the arena stores it.
+#[derive(Clone, Copy)]
+pub struct ProcessCapRef {
+    pub pid: u32,
+    pub handle: u32,
+    pub cap: CapId,
+}
+
+/// H, checked rather than proved: arena.handles and every process table name
+/// the same (pid, handle, cap) pairs. Returns false when a non-zero cap is
+/// missing on either side. CAP_NONE rows are placeholders and are not part of H.
+pub fn cap_tables_match_handles(tables: &[ProcessCapRef]) -> bool {
+    with_cap_arena(|arena| {
+        let mut rows = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < tables.len() {
+            if rows.try_reserve(1).is_err() {
+                return false;
+            }
+            rows.push((tables[cursor].pid, tables[cursor].handle, tables[cursor].cap));
+            cursor += 1;
+        }
+        arena.handle_image_matches(&rows)
+    })
+}
+
+/// Same comparison as [`cap_tables_match_handles`]. A miss is `BadState`.
+pub fn cap_require_handle_image(tables: &[ProcessCapRef]) -> Result<(), CapError> {
+    if cap_tables_match_handles(tables) {
+        Ok(())
+    } else {
+        Err(CapError::BadState)
+    }
+}
+
 pub fn note_cap_release_fault() {
     CAP_RELEASE_FAULT.fetch_add(1, Ordering::Relaxed);
 }
