@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "hermes-guard",
+  "tier": "fast",
+  "smp": 4,
+  "description": "拒绝 kill、拒绝非法 test-all、拒绝 smoke 跳过 posixtest，并跑一轮 hermes random。",
+  "steps": [
+    {"send": "hermes exec kill", "expect": ["Hermes denied forbidden command: kill"]},
+    {
+      "send": "hermes test-all bogus=1",
+      "allow_soft": ["usage:"],
+      "expect": ["^usage: hermes test-all"]
+    },
+    {
+      "send": "hermes test-all smoke posixtest=skip",
+      "allow_soft": ["usage:"],
+      "expect": ["^usage: hermes test-all"]
+    },
+    {
+      "send": "hermes random seed=1 iterations=1",
+      "timeout": 600,
+      "expect": ["Hermes random campaign complete seed=1 iterations=1"]
+    }
+  ]
+}

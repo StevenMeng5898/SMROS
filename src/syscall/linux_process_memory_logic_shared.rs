@@ -196,6 +196,7 @@ pub(crate) enum LinuxForkFailurePoint {
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     TablePage,
     DescriptorReference,
+    HandleCapDerive,
     SharedReference,
     PrivatePage,
     PrivatePageAllocation,

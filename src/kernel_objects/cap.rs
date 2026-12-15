@@ -93,6 +93,22 @@ pub fn with_cap_arena<R>(f: impl FnOnce(&mut CapArena) -> R) -> R {
     f(&mut guard)
 }
 
+pub fn cap_mint_root(
+    koid: u64,
+    object: u32,
+    otype: u8,
+    rights: u32,
+    owner: u32,
+) -> Result<CapId, CapError> {
+    CAP_ARENA
+        .lock()
+        .mint_root(koid, object, otype, rights, owner)
+}
+
+pub fn cap_derive(parent: CapId, rights: u32, owner: u32) -> Result<CapId, CapError> {
+    CAP_ARENA.lock().derive(parent, rights, owner)
+}
+
 pub fn cap_mint_at(
     pid: u32,
     handle: u32,
@@ -184,33 +200,31 @@ pub fn cap_close_many(ids: &[CapId]) -> Result<(), CapError> {
     CAP_ARENA.lock().close_ids(ids)
 }
 
+pub fn cap_parent_of(id: CapId) -> Option<CapId> {
+    CAP_ARENA.lock().parent_of(id)
+}
+
 pub fn cap_derive_many(
     parents: &[CapId],
     owner: u32,
     out: &mut Vec<CapId>,
 ) -> Result<(), CapError> {
-    let mut guard = CAP_ARENA.lock();
-    let mut made = 0usize;
+    out.try_reserve_exact(parents.len())
+        .map_err(|_| CapError::NoMemory)?;
+    let start = out.len();
     for parent in parents {
-        let rights = guard.get(*parent).map(|view| view.rights).unwrap_or(0);
-        match guard.derive(*parent, rights, owner) {
-            Ok(id) => {
-                out.push(id);
-                made += 1;
-            }
+        let step = {
+            let mut guard = CAP_ARENA.lock();
+            derive_many_in(&mut guard, &[*parent], owner, None)
+        };
+        match step {
+            Ok(ids) => out.extend(ids),
             Err(error) => {
-                let start = out.len() - made;
-                let mut rollback_error = None;
-                while out.len() > start {
-                    if let Some(id) = out.pop() {
-                        if let Err(close_error) = guard.close(id) {
-                            if rollback_error.is_none() {
-                                rollback_error = Some(close_error);
-                            }
-                        }
-                    }
+                let made: Vec<CapId> = out.drain(start..).collect();
+                if let Err(close_error) = cap_close_many(&made) {
+                    return Err(close_error);
                 }
-                return Err(rollback_error.unwrap_or(error));
+                return Err(error);
             }
         }
     }

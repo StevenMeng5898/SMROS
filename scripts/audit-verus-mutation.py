@@ -793,6 +793,154 @@ def audit_production_macro_mutants(bin_path, env):
     return status
 
 
+NEEDLE_LOOKUP_GEN = '|| !smros_handle_generation_matches_body!($slots[index].generation, generation)\n'
+NEEDLE_LOOKUP_RET = '} else if $slots[index].retired\n                    || !smros_handle_generation_matches_body!($slots[index].generation, generation)'
+NEEDLE_CLOSE_BUMP = '$slots[index] = HandleSlot {\n                                generation: next.unwrap(),\n                                retired: false,\n                                value: None,\n                            };'
+NEEDLE_CLOSE_WRAP = '$slots[index] = HandleSlot {\n                                generation: slot_generation,\n                                retired: true,\n                                value: None,\n                            };'
+NEEDLE_FIND = '$found.is_none() && $slots[$i].value.is_none() && !$slots[$i].retired'
+NEEDLE_PUSH = '} else if $slots.len() >= $limit {\n                result = Err(HandleNamespaceError::Full);\n            } else if $slots.try_reserve(1).is_err() {\n                result = Err(HandleNamespaceError::Full);\n            } else {\n                let $idx = $slots.len();\n                let $gen: u32 = 1;\n                let $enc = smros_handle_encode_body!(\n                    $idx, $gen, 1024usize, 0x000f_ffffu32, 0x4000_0000u32, 10\n                );\n                if $enc.is_none() {\n                    result = Err(HandleNamespaceError::Invalid);\n                } else {\n                    $slots.push(HandleSlot {\n                        generation: $gen,\n                        retired: false,\n                        value: Some($value),\n                    });\n                    $($ok_proof)*\n                    result = Ok($enc.unwrap());\n                }\n            }'
+NEEDLE_PUSH_MUTANT = '} else if $slots.try_reserve(1).is_err() {\n                result = Err(HandleNamespaceError::Full);\n            } else {\n                let $idx = $slots.len();\n                let $gen: u32 = 1;\n                let $enc = smros_handle_encode_body!(\n                    $idx, $gen, 1024usize, 0x000f_ffffu32, 0x4000_0000u32, 10\n                );\n                $slots.push(HandleSlot {\n                    generation: $gen,\n                    retired: false,\n                    value: Some($value),\n                });\n                if $slots.len() > $limit || $enc.is_none() {\n                    result = Err(HandleNamespaceError::Full);\n                } else {\n                    $($ok_proof)*\n                    result = Ok($enc.unwrap());\n                }\n            }'
+NEEDLE_DIST = 'if $handles[$j] == $handles[$k] {\n                            $failed = true;\n                        }'
+NEEDLE_FREE = '} else if free < count {\n                    result = Err(HandleNamespaceError::Full);\n                } else if need_new > 0 && $dst_slots.try_reserve(need_new).is_err() {'
+
+def needle_status(text, needle, label):
+    """fail (return 1) unless needle occurs exactly once."""
+    count = text.count(needle)
+    if count != 1:
+        why = "target missing" if count == 0 else f"needle not unique ({count})"
+        return fail(f"{label} {why}")
+    return 0
+
+
+def classify_hns_mutant(code, output):
+    """Production-macro kills include a broken loop invariant, not only postconditions."""
+    kind = classify(code, output)
+    if kind == "invalid" and "invariant not satisfied" in output:
+        return "killed"
+    return kind
+
+
+def _record_hns_mutant(name, kind):
+    """Append one row. Leave functions=/killed= alone: those count harness bodies."""
+    if not SUMMARY.is_file():
+        return
+    text = SUMMARY.read_text()
+    line = f"hns::{name}\tverus-syscall.log\t{name}\t\t\t{kind}"
+    if not text.endswith("\n"):
+        text += "\n"
+    SUMMARY.write_text(text + line + "\n")
+
+
+def _within_close_before_insert(text):
+    """Swap commit's insert loop and close loop. Returns (new_text, needle) or (None, None)."""
+    start_tok = "            let mut $k: usize = 0;\n            while $k < $vals.len()"
+    start = text.find(start_tok)
+    if start < 0:
+        return None, None
+    end = text.find("            if $failed {", start)
+    if end < 0:
+        return None, None
+    chunk = text[start:end]
+    if text.count(chunk) != 1:
+        return None, None
+    marker = "            $k = 0;\n            while $k < $handles.len()"
+    split = chunk.find(marker)
+    if split < 0:
+        return None, None
+    insert = chunk[:split]
+    close = chunk[split:]
+    close_body = close.replace("            $k = 0;\n", "", 1)
+    insert_body = insert.replace("            let mut $k: usize = 0;\n", "", 1)
+    swapped = "            let mut $k: usize = 0;\n" + close_body + "            $k = 0;\n" + insert_body
+    return text.replace(chunk, swapped, 1), chunk
+
+
+def audit_handle_namespace_macro_mutants(bin_path, env):
+    """Kill mutants of handle-namespace production macros. Do not edit audit_production_macro_mutants."""
+    path = ROOT / "src/syscall/handle_namespace_logic_shared.rs"
+    original = path.read_text()
+    harness = HARNESS["verus-syscall.log"]
+    mutants = [
+        (
+            "hns-lookup-no-gen",
+            "verified_hns_lookup",
+            NEEDLE_LOOKUP_GEN,
+            "|| false\n",
+        ),
+        (
+            "hns-lookup-no-retired",
+            "verified_hns_lookup",
+            NEEDLE_LOOKUP_RET,
+            NEEDLE_LOOKUP_RET.replace("$slots[index].retired", "false", 1),
+        ),
+        (
+            "hns-close-no-bump",
+            "verified_hns_close",
+            NEEDLE_CLOSE_BUMP,
+            NEEDLE_CLOSE_BUMP.replace("generation: next.unwrap(),", "generation: slot_generation,", 1),
+        ),
+        (
+            "hns-close-wraps",
+            "verified_hns_close",
+            NEEDLE_CLOSE_WRAP,
+            NEEDLE_CLOSE_WRAP.replace("generation: slot_generation,\n                                retired: true,", "generation: 1,\n                                retired: false,", 1),
+        ),
+        (
+            "hns-insert-retired",
+            "verified_hns_find_free",
+            NEEDLE_FIND,
+            "$found.is_none() && $slots[$i].value.is_none()",
+        ),
+        (
+            "hns-insert-push-first",
+            "verified_hns_insert",
+            NEEDLE_PUSH,
+            NEEDLE_PUSH_MUTANT,
+        ),
+        (
+            "hns-transfer-no-distinct",
+            "verified_hns_transfer_check",
+            NEEDLE_DIST,
+            "if false {\n                            $failed = true;\n                        }",
+        ),
+        (
+            "hns-transfer-commit-before-check",
+            "verified_hns_transfer_to",
+            NEEDLE_FREE,
+            "} else if need_new > 0 && $dst_slots.try_reserve(need_new).is_err() {",
+        ),
+    ]
+    status = 0
+    try:
+        for name, function, needle, mutant in mutants:
+            status |= needle_status(original, needle, name)
+            if needle not in original:
+                continue
+            path.write_text(original.replace(needle, mutant, 1))
+            code, out = run_verus(bin_path, harness, function, env, timeout=90)
+            kind = classify_hns_mutant(code, out)
+            print(f"{name} {kind}")
+            _record_hns_mutant(name, kind)
+            if kind != "killed":
+                status |= fail(f"{name} mutant survived ({kind})")
+            path.write_text(original)
+        swapped, chunk = _within_close_before_insert(original)
+        if chunk is None or swapped is None:
+            status |= fail("hns-within-close-before-insert target missing")
+        else:
+            status |= needle_status(original, chunk, "hns-within-close-before-insert")
+            path.write_text(swapped)
+            code, out = run_verus(bin_path, harness, "verified_hns_transfer_within", env, timeout=90)
+            kind = classify_hns_mutant(code, out)
+            print(f"hns-within-close-before-insert {kind}")
+            _record_hns_mutant("hns-within-close-before-insert", kind)
+            if kind != "killed":
+                status |= fail(f"hns-within-close-before-insert mutant survived ({kind})")
+    finally:
+        path.write_text(original)
+    return status
+
+
 def audit_sched_pick_on_cpu_mutant(bin_path, env):
     """Kill a production-macro mutant that lets pick ignore on_cpu."""
     shared = ROOT / "src/kernel_objects/scheduler_logic_shared.rs"
@@ -1107,6 +1255,7 @@ def audit(argv):
         status |= audit_protocol_token_mutants(bin_path, env)
         status |= audit_sched_pick_on_cpu_mutant(bin_path, env)
         status |= audit_production_macro_mutants(bin_path, env)
+        status |= audit_handle_namespace_macro_mutants(bin_path, env)
     print(
         f"mutation gate functions={proved} killed={killed} signed_off={signed_count} status={status}"
     )
@@ -1409,6 +1558,20 @@ fn bounded(x: usize) -> (out: (usize, usize))
         except TypeError as exc:
             print(f"timeout bytes join raised {exc}", file=sys.stderr)
             failures += 1
+    if needle_status("alpha NEEDLE beta", "NEEDLE", "unique-sample") != 0:
+        failures += 1
+    else:
+        print("unique needle accepted")
+    if needle_status("alpha beta", "NEEDLE", "missing-sample") == 0:
+        print("missing needle was accepted", file=sys.stderr)
+        failures += 1
+    else:
+        print("missing needle: fail")
+    if needle_status("NEEDLE and NEEDLE", "NEEDLE", "duplicate-sample") == 0:
+        print("duplicate needle was accepted", file=sys.stderr)
+        failures += 1
+    else:
+        print("duplicate needle: fail")
     if failures:
         print("mutation self-test failed", file=sys.stderr)
         return 1

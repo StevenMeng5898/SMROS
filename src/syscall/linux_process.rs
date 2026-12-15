@@ -785,6 +785,9 @@ impl Drop for LinuxResourceClone {
         if self.committed {
             return;
         }
+        if let Some(state) = self.process_state.as_ref() {
+            super::release_table_caps_of_fork_state(state);
+        }
         super::linux_process_memory::release_shared_attachments(&self.shared_attachments);
         super::release_linux_resource_clone(&self.descriptors, &self.objects);
     }
@@ -800,6 +803,7 @@ pub(crate) fn reserve_resource_clone(
         match super::linux_process_memory::reserve_shared_attachments(parent_pid) {
             Ok(attachments) => attachments,
             Err(error) => {
+                super::release_table_caps_of_fork_state(&process_state);
                 super::release_linux_resource_clone(&descriptors, &objects);
                 return Err(error);
             }

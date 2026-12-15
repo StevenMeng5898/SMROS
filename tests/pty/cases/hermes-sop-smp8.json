@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "hermes-sop-smp8",
+  "tier": "long",
+  "smp": 8,
+  "steps": [
+    {
+      "send": "hermes test-all sop",
+      "wait": {"until": "^Hermes test-all result: (PASS|FAIL)$", "then_prompt": true},
+      "grade": {"profile": "auto", "post_guest": "auto", "mode": "strict"},
+      "stall_s": "profile"
+    }
+  ]
+}

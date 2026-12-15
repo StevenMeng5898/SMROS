@@ -50,8 +50,63 @@ fn handle_namespace_wrappers_are_single_macro_calls() {
 }
 
 #[test]
+fn handle_namespace_shared_file_is_inside_verus() {
+    let source = repo_file("verification/syscall/src/lib.rs");
+    let verus_at = source.find("verus!").expect("verus!");
+    let needle = "include!(\"../../../src/syscall/handle_namespace_logic_shared.rs\");";
+    assert!(
+        source[verus_at..].contains(needle),
+        "shared include must appear after verus!"
+    );
+}
+
+#[test]
 fn handle_namespace_shared_file_has_no_methods() {
     let source = repo_file("src/syscall/handle_namespace_logic_shared.rs");
     assert!(!source.contains("impl<"));
     assert!(!source.contains("fn "));
+}
+
+fn ensures_of(source: &str, name: &str) -> String {
+    let needle = format!("fn {name}");
+    let start = source.find(&needle).unwrap_or_else(|| panic!("missing {name}"));
+    let ens = source[start..].find("ensures").unwrap_or_else(|| panic!("{name} has no ensures")) + start;
+    let open = source[ens..].find('{').unwrap_or_else(|| panic!("{name} has no body")) + ens;
+    source[ens..open].to_string()
+}
+
+#[test]
+fn hns_mutating_ops_ensure_evolves() {
+    let source = repo_file("verification/syscall/src/lib.rs");
+    for name in [
+        "verified_hns_close",
+        "verified_hns_insert",
+        "verified_hns_transfer_commit",
+        "verified_hns_transfer_to",
+        "verified_hns_transfer_within",
+    ] {
+        let ensures = ensures_of(&source, name);
+        assert!(
+            ensures.contains("hns_evolves("),
+            "{name} ensures must mention hns_evolves(: {ensures}"
+        );
+    }
+}
+
+#[test]
+fn handle_namespace_no_bypass_of_wrappers() {
+    let source = repo_file("src/syscall/syscall.rs");
+    let mut rest = source.as_str();
+    let mut seen = 0usize;
+    while let Some(at) = rest.find(".slots") {
+        let after = &rest[at + ".slots".len()..];
+        assert!(
+            after.starts_with('('),
+            "syscall.rs touches .slots directly near {}",
+            &after[..after.len().min(48)]
+        );
+        seen += 1;
+        rest = &after[1..];
+    }
+    assert!(seen > 0, "syscall.rs should use the .slots() reader");
 }

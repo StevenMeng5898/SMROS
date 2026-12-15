@@ -13212,8 +13212,8 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         campaign_case_index_for_mode(1, 86, HermesCampaignMode::Ops),
     )
     .expect("default seed iteration 87");
-    assert_eq!(iteration_87.command, "smp");
-    assert_eq!(iteration_87.args[0], "fair");
+    assert_eq!(iteration_87.command, "svc");
+    assert_eq!(iteration_87.arg_count, 0);
     let mut label = [0u8; 64];
     let len = hermes_shell_logic::format_op_label(
         iteration_87.command,
@@ -13221,7 +13221,7 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
         &mut label,
     )
     .expect("op label");
-    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "smp fair");
+    assert_eq!(core::str::from_utf8(&label[..len]).unwrap(), "svc");
 }
 
 #[test]
@@ -13238,7 +13238,7 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
-    assert_eq!(HERMES_SECTEST_ALL_CASES, 104);
+    assert_eq!(HERMES_SECTEST_ALL_CASES, 106);
     assert_eq!(
         parse_campaign_options(&["seed=1", "iterations=100"]),
         Some(hermes_shell_logic::HermesCampaignOptions {
@@ -13618,7 +13618,7 @@ fn hermes_campaign_vm_create_recycles_after_linux_boot() {
         HERMES_CAMPAIGN_VM_XML,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 38);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 39);
     assert_eq!(HERMES_CAMPAIGN_VM_NAME, "linux-demo");
     assert_eq!(HERMES_CAMPAIGN_VM_XML, "/shared/vm-demo.xml");
     assert_eq!(campaign_vm_recycle_name(), "linux-demo");
@@ -13717,7 +13717,7 @@ fn hermes_campaign_fuzzsc_uses_campaign_seed_and_fifty_iterations() {
     )
     .expect("seed 93938 iteration 144");
     assert_eq!(crash_round.command, "smp");
-    assert_eq!(crash_round.args[0], "fair");
+    assert_eq!(crash_round.args[0], "lockrank");
 
     let mut saw_ops = false;
     for index in 0..HERMES_CAMPAIGN_CASES {
@@ -13762,7 +13762,7 @@ fn hermes_campaign_covers_product_api_levels() {
         HERMES_SYSCALL_CAMPAIGN_CASES,
     };
 
-    assert_eq!(HERMES_CAMPAIGN_CASES, 38);
+    assert_eq!(HERMES_CAMPAIGN_CASES, 39);
     assert_eq!(HERMES_SYSCALL_CAMPAIGN_CASES, 14);
     assert_eq!(parse_campaign_options(&["mode=ui"]), None);
     assert_eq!(
@@ -17417,5 +17417,88 @@ mod cap_arena {
         assert_ne!(arena.nodes[mid_index].state, CapState::Revoked);
         assert!(!arena.nodes[mid_index].present);
         consistent(&arena, 0, 0);
+    }
+
+    #[test]
+    fn audit_table_reports_stale_cap() {
+        let mut arena = CapArena::new(8);
+        let id = arena.mint_root(1, 2, 1, 0b111, 7).unwrap();
+        arena.close(id).unwrap();
+        let audit = audit_cap_slots(&arena, &[(7, id)]);
+        assert_eq!(audit.violations, 1);
+        assert_eq!(audit.kept[0].reason, 1);
+    }
+
+    #[test]
+    fn audit_table_reports_foreign_owner() {
+        let mut arena = CapArena::new(8);
+        let id = arena.mint_root(1, 2, 1, 0b111, 7).unwrap();
+        let audit = audit_cap_slots(&arena, &[(9, id)]);
+        assert_eq!(audit.violations, 1);
+        assert_eq!(audit.kept[0].reason, 2);
+    }
+
+    #[test]
+    fn audit_table_reports_duplicate_cap_across_tables() {
+        let mut arena = CapArena::new(8);
+        let id = arena.mint_root(1, 2, 1, 0b111, 7).unwrap();
+        let audit = audit_cap_slots(&arena, &[(7, id), (7, id)]);
+        assert!(audit.violations >= 1);
+        assert!(audit.kept.iter().any(|item| item.reason == 3));
+    }
+
+    #[test]
+    fn audit_table_ignores_empty_slots() {
+        let arena = CapArena::new(8);
+        let audit = audit_cap_slots(&arena, &[]);
+        assert_eq!(audit.slot_count, 0);
+        assert_eq!(audit.violations, 0);
+    }
+
+    #[test]
+    fn object_of_follows_the_generation() {
+        let mut arena = CapArena::new(4);
+        let id = arena.mint_root(9, 3, 2, 0b111, 8).unwrap();
+        assert_eq!(arena.object_of(id), 3);
+        arena.close(id).unwrap();
+        assert_eq!(arena.object_of(id), u32::MAX);
+        let reused = arena.mint_root(4, 5, 1, 0b111, 8).unwrap();
+        assert_ne!(reused, id);
+        assert_eq!(arena.object_of(id), u32::MAX);
+        assert_eq!(arena.object_of(reused), 5);
+    }
+
+    #[test]
+    fn fork_handle_cap_derive_failure_restores_the_arena() {
+        let mut arena = CapArena::new(64);
+        let root = arena.mint_root(1, 10, 1, 0b111, 7).unwrap();
+        let narrowed = arena.derive(root, 0b001, 7).unwrap();
+        let other = arena.mint_root(2, 11, 2, 0b111, 7).unwrap();
+        let parents = [root, narrowed, other];
+        let before = arena.used;
+        let mut occurrence = 0usize;
+        loop {
+            match derive_many_in(&mut arena, &parents, CAP_OWNER_KERNEL, Some(occurrence)) {
+                Err(_) => {
+                    assert_eq!(arena.used, before, "used after fail_at={occurrence}");
+                    assert!(arena.get(root).is_some());
+                    assert!(arena.get(narrowed).is_some());
+                    assert!(arena.get(other).is_some());
+                }
+                Ok(ids) => {
+                    assert!(occurrence >= parents.len());
+                    for id in ids {
+                        arena.close(id).unwrap();
+                    }
+                    assert_eq!(arena.used, before);
+                    assert!(arena.get(root).is_some());
+                    assert!(arena.get(narrowed).is_some());
+                    assert!(arena.get(other).is_some());
+                    break;
+                }
+            }
+            occurrence += 1;
+            assert!(occurrence < 8, "fail injector never stopped firing");
+        }
     }
 }

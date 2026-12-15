@@ -917,11 +917,56 @@ impl Drop for TestCompleteGuard {
 static HERMES_TESTSC_PASSED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+fn write_process_time_fail(
+    ctx: &mut ShellContext,
+    which: &str,
+    errno: Option<crate::syscall::SysError>,
+    cpu_enter: u32,
+    cpu_now: u32,
+    dispatch: bool,
+    el0: bool,
+    tv_sec: i64,
+    tv_nsec: i64,
+) {
+    ctx.serial
+        .write_str("[FAIL] process/time path failed which=");
+    ctx.serial.write_str(which);
+    ctx.serial.write_str(" errno=");
+    match errno {
+        Some(err) => print_number(&mut ctx.serial, err as u32),
+        None => ctx.serial.write_str("none"),
+    }
+    ctx.serial.write_str(" cpu_enter=");
+    print_number(&mut ctx.serial, cpu_enter);
+    ctx.serial.write_str(" cpu_now=");
+    print_number(&mut ctx.serial, cpu_now);
+    ctx.serial.write_str(" dispatch=");
+    ctx.serial.write_str(if dispatch { "1" } else { "0" });
+    ctx.serial.write_str(" el0=");
+    ctx.serial.write_str(if el0 { "1" } else { "0" });
+    ctx.serial.write_str(" tv_sec=");
+    if tv_sec < 0 {
+        ctx.serial.write_str("-");
+        print_u64(&mut ctx.serial, tv_sec.unsigned_abs());
+    } else {
+        print_u64(&mut ctx.serial, tv_sec as u64);
+    }
+    ctx.serial.write_str(" tv_nsec=");
+    if tv_nsec < 0 {
+        ctx.serial.write_str("-");
+        print_u64(&mut ctx.serial, tv_nsec.unsigned_abs());
+    } else {
+        print_u64(&mut ctx.serial, tv_nsec as u64);
+    }
+    ctx.serial.write_str("\n");
+}
+
 /// Command: testsc - Test syscall interface
 fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
     HERMES_TESTSC_PASSED.store(false, core::sync::atomic::Ordering::Relaxed);
     let _reclaim = KernelTestReclaimGuard;
     let _linux_guard = KernelSyscallTestGuard::enter();
+    let cpu_at_enter = crate::kernel_lowlevel::smp::current_cpu_id();
     let mut complete = TestCompleteGuard { printed: false };
     ctx.serial.write_str("\n=== Memory Syscall Test ===\n\n");
     print_memory_syscall_snapshot(ctx, "before");
@@ -981,14 +1026,63 @@ fn cmd_test_syscall(ctx: &mut ShellContext, _args: &[&str]) {
     // without failing the smoke path.
     let _ = crate::syscall::sys_execve(exec_path.as_ptr() as usize, 0, 0);
     let _ = crate::syscall::sys_wait4(0, &mut wait_status as *mut i32 as usize, 0);
-    if crate::syscall::sys_getppid().is_err()
-        || crate::syscall::sys_gettid().is_err()
-        || crate::syscall::sys_clock_gettime(1, &mut now as *mut ShellTimespec as usize).is_err()
-        || now.tv_sec < 0
-        || now.tv_nsec < 0
-        || crate::syscall::sys_nanosleep_linux(&sleep_req as *const ShellTimespec as usize).is_err()
-    {
-        ctx.serial.write_str("[FAIL] process/time path failed\n");
+    let cpu_now = crate::kernel_lowlevel::smp::current_cpu_id();
+    let dispatch = crate::syscall::linux_task::kernel_dispatch_active();
+    let el0 = crate::syscall::uaccess::el0_syscall_active();
+    let ppid = crate::syscall::sys_getppid();
+    if let Err(err) = ppid {
+        write_process_time_fail(
+            ctx, "getppid", Some(err), cpu_at_enter, cpu_now, dispatch, el0, now.tv_sec, now.tv_nsec,
+        );
+        return;
+    }
+    let tid = crate::syscall::sys_gettid();
+    if let Err(err) = tid {
+        write_process_time_fail(
+            ctx, "gettid", Some(err), cpu_at_enter, cpu_now, dispatch, el0, now.tv_sec, now.tv_nsec,
+        );
+        return;
+    }
+    let clock = crate::syscall::sys_clock_gettime(1, &mut now as *mut ShellTimespec as usize);
+    if let Err(err) = clock {
+        write_process_time_fail(
+            ctx,
+            "clock_gettime",
+            Some(err),
+            cpu_at_enter,
+            cpu_now,
+            dispatch,
+            el0,
+            now.tv_sec,
+            now.tv_nsec,
+        );
+        return;
+    }
+    if now.tv_sec < 0 {
+        write_process_time_fail(
+            ctx, "tv_sec", None, cpu_at_enter, cpu_now, dispatch, el0, now.tv_sec, now.tv_nsec,
+        );
+        return;
+    }
+    if now.tv_nsec < 0 {
+        write_process_time_fail(
+            ctx, "tv_nsec", None, cpu_at_enter, cpu_now, dispatch, el0, now.tv_sec, now.tv_nsec,
+        );
+        return;
+    }
+    let sleep = crate::syscall::sys_nanosleep_linux(&sleep_req as *const ShellTimespec as usize);
+    if let Err(err) = sleep {
+        write_process_time_fail(
+            ctx,
+            "nanosleep",
+            Some(err),
+            cpu_at_enter,
+            cpu_now,
+            dispatch,
+            el0,
+            now.tv_sec,
+            now.tv_nsec,
+        );
         return;
     }
     ctx.serial.write_str("[OK] process/time calls returned\n");
@@ -13563,20 +13657,23 @@ fn cmd_smp_ipistorm(ctx: &mut ShellContext) {
     for cpu in 1..online {
         let before = crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize);
         let rounds = 64u64;
-        for _ in 0..rounds {
-            crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
-        }
+        // GICv3 keeps one pending bit per SGI. A tight burst coalesces, so
+        // wait until this CPU has taken the previous IPI before sending again.
         let deadline = crate::kernel_lowlevel::timer::get_nanoseconds().saturating_add(50_000_000);
-        while crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
-            < before.saturating_add(rounds)
-            && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
-        {
-            core::hint::spin_loop();
-        }
-        if crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
-            < before.saturating_add(rounds)
-        {
-            ok = false;
+        for n in 0..rounds {
+            crate::kernel_lowlevel::interrupt::send_resched_ipi(cpu);
+            while crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
+                < before.saturating_add(n + 1)
+                && crate::kernel_lowlevel::timer::get_nanoseconds() < deadline
+            {
+                core::hint::spin_loop();
+            }
+            if crate::kernel_lowlevel::interrupt::ipi_recv_count(cpu as usize)
+                < before.saturating_add(n + 1)
+            {
+                ok = false;
+                break;
+            }
         }
     }
     smp7_line(ctx, "ipistorm", ok);
@@ -13600,31 +13697,62 @@ fn cmd_smp_lockrank(ctx: &mut ShellContext) {
 }
 
 fn cmd_cap(ctx: &mut ShellContext, args: &[&str]) {
-    if args != ["stat"] {
+    if args == ["stat"] {
+        match crate::kernel_objects::cap::cap_audit() {
+            Ok(stats) => {
+                ctx.serial.write_str("cap stat used=");
+                print_usize(&mut ctx.serial, stats.live + stats.zombie + stats.revoked);
+                ctx.serial.write_str(" free=");
+                print_usize(&mut ctx.serial, stats.free);
+                ctx.serial.write_str(" retired=");
+                print_usize(&mut ctx.serial, stats.retired);
+                ctx.serial.write_str(" zombie=");
+                print_usize(&mut ctx.serial, stats.zombie);
+                ctx.serial.write_str(" revoked=");
+                print_usize(&mut ctx.serial, stats.revoked);
+                ctx.serial.write_str("\n");
+            }
+            Err(_) => ctx.serial.write_str("cap stat audit-error\n"),
+        }
+        return;
+    }
+    if args != ["audit"] {
         ctx.serial.write_str("usage: cap stat | cap audit\n");
         return;
     }
-    match crate::kernel_objects::cap::cap_audit() {
-        Ok(stats) => {
-            ctx.serial.write_str("cap stat used=");
-            print_usize(&mut ctx.serial, stats.live + stats.zombie + stats.revoked);
-            ctx.serial.write_str(" free=");
-            print_usize(&mut ctx.serial, stats.free);
-            ctx.serial.write_str(" retired=");
-            print_usize(&mut ctx.serial, stats.retired);
-            ctx.serial.write_str(" zombie=");
-            print_usize(&mut ctx.serial, stats.zombie);
-            ctx.serial.write_str(" revoked=");
-            print_usize(&mut ctx.serial, stats.revoked);
-            ctx.serial.write_str(" shadow_mismatch=");
-            print_usize(
-                &mut ctx.serial,
-                crate::kernel_objects::cap::CAP_SHADOW_MISMATCH.load(core::sync::atomic::Ordering::Relaxed)
-                    as usize,
-            );
-            ctx.serial.write_str("\n");
-        }
-        Err(_) => ctx.serial.write_str("cap stat audit-error\n"),
+    let report = crate::syscall::cap_audit_all();
+    ctx.serial.write_str("cap audit result=");
+    ctx.serial
+        .write_str(if report.violations == 0 { "PASS" } else { "FAIL" });
+    ctx.serial.write_str(" cpu=");
+    print_usize(&mut ctx.serial, report.cpu as usize);
+    ctx.serial.write_str(" nodes=");
+    print_usize(&mut ctx.serial, report.nodes);
+    ctx.serial.write_str(" live=");
+    print_usize(&mut ctx.serial, report.live);
+    ctx.serial.write_str(" zombie=");
+    print_usize(&mut ctx.serial, report.zombie);
+    ctx.serial.write_str(" revoked=");
+    print_usize(&mut ctx.serial, report.revoked);
+    ctx.serial.write_str(" free=");
+    print_usize(&mut ctx.serial, report.free);
+    ctx.serial.write_str(" retired=");
+    print_usize(&mut ctx.serial, report.retired);
+    ctx.serial
+        .write_str(if report.tables_checked { " tables=checked" } else { " tables=skipped" });
+    ctx.serial.write_str(" slots=");
+    print_usize(&mut ctx.serial, report.slot_count);
+    ctx.serial.write_str(" violations=");
+    print_usize(&mut ctx.serial, report.violations);
+    ctx.serial.write_str(" unreferenced=");
+    print_usize(&mut ctx.serial, report.unreferenced);
+    ctx.serial.write_str(" dangling_objects=");
+    print_usize(&mut ctx.serial, report.dangling_objects);
+    ctx.serial.write_str(" ticks=");
+    print_usize(&mut ctx.serial, report.ticks as usize);
+    ctx.serial.write_str("\n");
+    if report.violations != 0 {
+        panic!("CAP_AUDIT_VIOLATION");
     }
 }
 

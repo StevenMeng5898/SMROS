@@ -1,6 +1,6 @@
 // Kernel and host unit tests only. Object-id scans live here until one
 // entry point replaces them. This file is not included by Verus.
-include!("handle_namespace_macros.rs");
+// Transfer macros live in handle_namespace_logic_shared.rs (included first).
 
 #[cfg(test)]
 use core::sync::atomic::AtomicU32;

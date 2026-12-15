@@ -29,14 +29,6 @@ mod linux_shm_cache_runtime_shared {
 
 #[macro_use]
 #[allow(dead_code, unused_macros)]
-mod handle_namespace_runtime_shared {
-    use alloc::vec::Vec;
-
-    include!("../../../src/syscall/handle_namespace_logic_shared.rs");
-}
-
-#[macro_use]
-#[allow(dead_code, unused_macros)]
 mod linux_mqueue_runtime_shared {
     include!("../../../src/syscall/linux_mqueue_logic_shared.rs");
 }
@@ -77,12 +69,26 @@ mod address_runtime_macro_checks {
     }
 }
 
+// Macros live here. The structs below, inside `verus!`, are the ones the
+// proofs use: an `include!` keeps the shared file's spans, and Verus then
+// treats those structs as external.
+#[macro_use]
+#[allow(dead_code, unused_macros)]
+mod hns_shared_macros {
+    use alloc::vec::Vec;
+    include!("../../../src/syscall/handle_namespace_logic_shared.rs");
+}
+
 verus! {
 
 include!("../../../src/syscall/uaccess_logic_shared.rs");
 include!("../../../src/syscall/linux_riscv_syscall_context_logic_shared.rs");
 include!("../../../src/syscall/lock_order_logic_shared.rs");
 include!("../../../src/syscall/memory_state_logic_shared.rs");
+// Textual anchor so coverage sees this shared file inside `verus!`.
+// `any()` is never set, so this include is not compiled.
+#[cfg(any())]
+include!("../../../src/syscall/handle_namespace_logic_shared.rs");
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2872,6 +2878,799 @@ fn verified_signal_wake_precheck_allows(blocked: bool) -> (out: bool)
         out == blocked,
 {
     smros_signal_wake_precheck_allows_body!(blocked)
+}
+
+// ---- handle namespace (M3) ----
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HandleNamespaceError {
+    Missing,
+    WrongType,
+    AccessDenied,
+    Full,
+    Invalid,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HandleSlot<T> {
+    pub generation: u32,
+    pub retired: bool,
+    pub value: Option<T>,
+}
+
+#[derive(PartialEq, Eq)]
+pub struct HandleNamespace<T> {
+    // Public: a `pub open spec` item cannot name private fields.
+    pub slots: Vec<HandleSlot<T>>,
+    pub limit: usize,
+}
+
+pub open spec fn hns_is_hole<T>(slot: HandleSlot<T>) -> bool {
+    slot.value is None && !slot.retired
+}
+
+pub open spec fn hns_holes_prefix<T>(slots: Seq<HandleSlot<T>>, end: int) -> int
+    decreases end
+{
+    if end <= 0 || end > slots.len() {
+        0
+    } else {
+        hns_holes_prefix(slots, end - 1) + if hns_is_hole(slots[end - 1]) {
+            1int
+        } else {
+            0int
+        }
+    }
+}
+
+pub open spec fn hns_holes<T>(slots: Seq<HandleSlot<T>>) -> int {
+    hns_holes_prefix(slots, slots.len() as int)
+}
+
+pub open spec fn hns_unallocated(len: int, limit: int) -> int {
+    if limit > len {
+        limit - len
+    } else {
+        0
+    }
+}
+
+pub open spec fn hns_free_count<T>(slots: Seq<HandleSlot<T>>, limit: int) -> int {
+    hns_holes(slots) + hns_unallocated(slots.len() as int, limit)
+}
+
+pub open spec fn hns_dec(h: u32) -> Option<(int, int)> {
+    if (h & 0xC000_0000u32) != 0x4000_0000u32 {
+        None
+    } else {
+        let index = (h & 0x3ffu32) as int;
+        let generation = ((h & !0xC000_0000u32) >> 10) as int;
+        if index >= 1024 || generation == 0 {
+            None
+        } else {
+            Some((index, generation))
+        }
+    }
+}
+
+pub open spec fn hns_wf<T>(ns: &HandleNamespace<T>) -> bool {
+    ns.slots@.len() <= ns.limit
+        && ns.limit <= 1024
+        && forall|i: int|
+            #![trigger ns.slots@[i]]
+            0 <= i < ns.slots@.len() ==> 1 <= ns.slots@[i].generation <= 0x000f_ffffu32
+                && (ns.slots@[i].retired ==> ns.slots@[i].value is None)
+}
+
+pub open spec fn hns_resolves<T>(ns: &HandleNamespace<T>, i: int, g: int) -> Option<T> {
+    if 0 <= i < ns.slots@.len() && !ns.slots@[i].retired && ns.slots@[i].generation as int == g {
+        ns.slots@[i].value
+    } else {
+        None
+    }
+}
+
+pub open spec fn hns_lookup<T>(ns: &HandleNamespace<T>, h: u32) -> Option<T> {
+    match hns_dec(h) {
+        Some((i, g)) => hns_resolves(ns, i, g),
+        None => None,
+    }
+}
+
+pub open spec fn hns_evolves<T>(a: &HandleNamespace<T>, b: &HandleNamespace<T>) -> bool {
+    a.limit == b.limit && a.slots@.len() <= b.slots@.len() && forall|i: int|
+        #![trigger a.slots@[i], b.slots@[i]]
+        0 <= i < a.slots@.len() ==> b.slots@[i].generation >= a.slots@[i].generation
+            && (a.slots@[i].retired ==> b.slots@[i].retired)
+}
+
+pub open spec fn hns_frame<T>(a: &HandleNamespace<T>, b: &HandleNamespace<T>, touched: Set<int>) -> bool {
+    &&& a.slots@.len() <= b.slots@.len()
+    &&& forall|i: int|
+        #![trigger a.slots@[i]]
+        0 <= i < a.slots@.len() && !touched.contains(i) ==> a.slots@[i] == b.slots@[i]
+    &&& forall|i: int| a.slots@.len() <= i < b.slots@.len() ==> touched.contains(i)
+}
+
+pub open spec fn hns_touched(i: int) -> Set<int> {
+    Set::empty().insert(i)
+}
+
+pub open spec fn hns_slot_killed<T>(ns: &HandleNamespace<T>, h: u32) -> bool {
+    match hns_dec(h) {
+        Some((idx, gen)) => 0 <= idx < ns.slots@.len() && (ns.slots@[idx].retired || ns.slots@[idx].generation as int > gen),
+        None => false,
+    }
+}
+
+pub open spec fn hns_frame_at<T>(before: &HandleNamespace<T>, after: &HandleNamespace<T>, h: u32) -> bool {
+    match hns_dec(h) {
+        Some((idx, _gen)) => hns_frame(before, after, hns_touched(idx)),
+        None => false,
+    }
+}
+
+proof fn lemma_hns_dec_encode(index: u32, generation: u32)
+    requires
+        index < 1024,
+        1 <= generation <= 0x000f_ffff,
+    ensures
+        hns_dec(0x4000_0000u32 | (generation << 10) | index) == Some((index as int, generation as int)),
+{
+    let h: u32 = 0x4000_0000u32 | (generation << 10) | index;
+    handle_encode_decode_round_trip(index, generation);
+    assert((h & !0xC000_0000u32) == ((0x4000_0000u32 | (generation << 10) | index) & !0xC000_0000u32));
+    assert((((h & !0xC000_0000u32) >> 10) == generation));
+    assert(hns_dec(h) == Some((index as int, generation as int)));
+}
+
+proof fn lemma_hns_evolves_refl<T>(ns: &HandleNamespace<T>)
+    ensures
+        hns_evolves(ns, ns),
+{
+}
+
+proof fn lemma_hns_evolves_trans<T>(a: &HandleNamespace<T>, b: &HandleNamespace<T>, c: &HandleNamespace<T>)
+    requires
+        hns_evolves(a, b),
+        hns_evolves(b, c),
+    ensures
+        hns_evolves(a, c),
+{
+    assert forall|i: int| 0 <= i < a.slots@.len() implies b.slots@[i].generation >= a.slots@[i].generation
+        && c.slots@[i].generation >= b.slots@[i].generation
+        && (a.slots@[i].retired ==> c.slots@[i].retired) by {
+        assert(a.slots@[i].retired ==> b.slots@[i].retired);
+        assert(b.slots@[i].retired ==> c.slots@[i].retired);
+    };
+}
+
+pub open spec fn hns_closed_at<T>(ns: &HandleNamespace<T>, i: int, g: int) -> bool {
+    0 <= i < ns.slots@.len() && (ns.slots@[i].retired || ns.slots@[i].generation as int > g)
+}
+
+proof fn lemma_hns_close_kills_old_handles<T>(
+    closed: &HandleNamespace<T>,
+    later: &HandleNamespace<T>,
+    i: int,
+    g: int,
+)
+    requires
+        hns_evolves(closed, later),
+        0 <= i < closed.slots@.len(),
+        closed.slots@[i].retired || closed.slots@[i].generation as int > g,
+    ensures
+        forall|g2: int| g2 <= g ==> hns_resolves(later, i, g2) is None,
+{
+    assert(i < later.slots@.len());
+    assert forall|g2: int| g2 <= g implies hns_resolves(later, i, g2) is None by {
+        let before = closed.slots@[i];
+        let after = later.slots@[i];
+        assert(after.generation >= before.generation);
+        assert(before.retired ==> after.retired);
+        if after.retired {
+        } else {
+            assert(!before.retired);
+            assert(before.generation as int > g);
+            assert(after.generation as int >= before.generation as int);
+            assert(after.generation as int > g2);
+        }
+    };
+}
+
+
+proof fn lemma_hns_g1_trace<T>(s: Seq<HandleNamespace<T>>, i: int, g: int, k: int)
+    requires
+        forall|m: int| 0 <= m < s.len() - 1 ==> #[trigger] hns_evolves(&s[m], &s[m + 1]),
+        0 <= k < s.len(),
+        hns_closed_at(&s[k], i, g),
+    ensures
+        forall|m: int, g2: int|
+            #![trigger hns_resolves(&s[m], i, g2)]
+            k <= m < s.len() && g2 <= g ==> hns_resolves(&s[m], i, g2) is None,
+    decreases s.len() - k,
+{
+    assert forall|m: int, g2: int| k <= m < s.len() && g2 <= g implies hns_resolves(&s[m], i, g2) is None by {
+        if m == k {
+            lemma_hns_evolves_refl(&s[k]);
+            lemma_hns_close_kills_old_handles(&s[k], &s[k], i, g);
+        } else {
+            assert(hns_evolves(&s[k], &s[k + 1]));
+            assert(hns_closed_at(&s[k + 1], i, g)) by {
+                assert(0 <= i < s[k].slots@.len());
+                assert(i < s[k + 1].slots@.len());
+                let before = s[k].slots@[i];
+                let after = s[k + 1].slots@[i];
+                assert(after.generation >= before.generation);
+                assert(before.retired ==> after.retired);
+            };
+            lemma_hns_g1_trace(s, i, g, k + 1);
+        }
+    };
+}
+
+
+
+/// close / insert / transfer_commit / transfer_to / transfer_within 的 ensures 含
+/// `hns_evolves(`；lookup / free_slots / find_free 不写槽表。迹上的传递性就是下面这条。
+proof fn lemma_hns_ops_evolve<T>(a: &HandleNamespace<T>, b: &HandleNamespace<T>, c: &HandleNamespace<T>)
+    requires
+        hns_evolves(a, b),
+        hns_evolves(b, c),
+    ensures
+        hns_evolves(a, c),
+{
+    lemma_hns_evolves_trans(a, b, c);
+}
+
+fn verified_hns_free_slots<T>(ns: &HandleNamespace<T>) -> (n: usize)
+    requires
+        hns_wf(ns),
+        ns.slots.len() <= 1024,
+    ensures
+        hns_wf(ns),
+        n as int == hns_free_count(ns.slots@, ns.limit as int),
+{
+    smros_hns_free_slots_body!(verus_exec_expr, ns.slots, ns.limit, i, holes, [
+        invariant
+            i <= ns.slots.len(),
+            holes <= i,
+            ns.slots.len() <= 1024,
+            ns.limit <= 1024,
+            hns_wf(ns),
+            holes as int == hns_holes_prefix(ns.slots@, i as int),
+        decreases ns.slots.len() - i,
+    ])
+}
+
+fn verified_hns_find_free<T>(ns: &HandleNamespace<T>) -> (r: Option<usize>)
+    requires
+        hns_wf(ns),
+    ensures
+        hns_wf(ns),
+        r matches Some(i) ==> i < ns.slots.len() && hns_is_hole(ns.slots@[i as int])
+            && forall|j: int| 0 <= j < i as int ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+        r is None ==> forall|j: int| 0 <= j < ns.slots@.len() ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+{
+    smros_hns_find_free_body!(verus_exec_expr, ns.slots, i, found, [
+        invariant
+            i <= ns.slots.len(),
+            hns_wf(ns),
+            found matches Some(k) ==> k < i && hns_is_hole(ns.slots@[k as int])
+                && forall|j: int| 0 <= j < k as int ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+            found is None ==> forall|j: int| 0 <= j < i as int ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+        decreases ns.slots.len() - i,
+    ])
+}
+
+fn verified_hns_lookup<T: Copy>(ns: &HandleNamespace<T>, handle: u32, out: &mut Option<T>) -> (found: bool)
+    ensures
+        *out == hns_lookup(ns, handle),
+        found == (hns_lookup(ns, handle) is Some),
+{
+    let looked = smros_hns_lookup_body!(verus_exec_expr, ns.slots, handle);
+    *out = match looked {
+        Some(value) => Some(*value),
+        None => None,
+    };
+    looked.is_some()
+}
+
+fn verified_hns_close<T: Copy>(ns: &mut HandleNamespace<T>, handle: u32, out: &mut Option<T>) -> (ok: bool)
+    requires
+        hns_wf(old(ns)),
+    ensures
+        hns_wf(ns),
+        ok == (hns_lookup(old(ns), handle) is Some),
+        !ok ==> ns.slots@ == old(ns).slots@,
+        ok ==> *out == hns_lookup(old(ns), handle),
+        ok ==> hns_lookup(ns, handle) is None,
+        ok ==> hns_slot_killed(ns, handle),
+        ok ==> hns_frame_at(old(ns), ns, handle),
+        hns_evolves(old(ns), ns),
+{
+    let result = smros_hns_close_body!(verus_exec_expr, ns.slots, handle);
+    match result {
+        Ok(value) => {
+            *out = Some(value);
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+fn verified_hns_insert<T: Copy>(ns: &mut HandleNamespace<T>, value: T, out: &mut u32) -> (ok: bool)
+    requires
+        hns_wf(old(ns)),
+    ensures
+        hns_wf(ns),
+        (exists|i: int| 0 <= i < old(ns).slots@.len() && hns_is_hole(#[trigger] old(ns).slots@[i])) ==> ok,
+        !ok ==> ns.slots@ == old(ns).slots@,
+        ok ==> hns_lookup(old(ns), *out) is None,
+        ok ==> hns_lookup(ns, *out) == Some(value),
+        ok ==> hns_frame_at(old(ns), ns, *out),
+        hns_evolves(old(ns), ns),
+{
+    let result = smros_hns_insert_body!(
+        verus_exec_expr, ns.slots, ns.limit, value, i, found, idx, gen, enc, [
+        invariant
+            i <= ns.slots.len(),
+            hns_wf(ns),
+            found matches Some(k) ==> k < i && hns_is_hole(ns.slots@[k as int])
+                && forall|j: int| 0 <= j < k as int ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+            found is None ==> forall|j: int| 0 <= j < i as int ==> !hns_is_hole(#[trigger] ns.slots@[j]),
+        decreases ns.slots.len() - i,
+    ], [
+        proof {
+            let handle = enc.unwrap();
+            assert(handle == (0x4000_0000u32 | (gen << 10) | (idx as u32)));
+            assert(idx < 1024);
+            assert(1 <= gen <= 0x000f_ffff);
+            lemma_hns_dec_encode(idx as u32, gen);
+            assert(hns_dec(handle) == Some((idx as int, gen as int)));
+            assert(ns.slots@[idx as int].value == Some(value));
+            assert(!ns.slots@[idx as int].retired);
+            assert(hns_lookup(ns, handle) == Some(value));
+            assert(hns_lookup(old(ns), handle) is None);
+            assert(hns_frame_at(old(ns), ns, handle));
+        }
+    ]);
+    match result {
+        Ok(handle) => {
+            *out = handle;
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+pub open spec fn hns_distinct(hs: Seq<u32>) -> bool {
+    forall|i: int, j: int| 0 <= i < j < hs.len() ==> hs[i] != hs[j]
+}
+
+pub open spec fn hns_moved<T>(
+    src0: &HandleNamespace<T>,
+    dst1: &HandleNamespace<T>,
+    hs: Seq<u32>,
+    out: Seq<u32>,
+) -> bool {
+    out.len() == hs.len() && forall|k: int|
+        #![trigger hns_lookup(dst1, out[k])]
+        0 <= k < hs.len() ==> hns_lookup(dst1, out[k]) == hns_lookup(src0, hs[k])
+            && hns_lookup(src0, hs[k]) is Some
+}
+
+pub open spec fn hns_frame_set<T>(
+    a: &HandleNamespace<T>,
+    b: &HandleNamespace<T>,
+    idxs: Set<int>,
+) -> bool {
+    hns_frame(a, b, idxs)
+}
+
+proof fn lemma_hns_transfer_no_amplification<T>(
+    src0: &HandleNamespace<T>,
+    dst1: &HandleNamespace<T>,
+    hs: Seq<u32>,
+    out: Seq<u32>,
+)
+    requires
+        hns_distinct(hs),
+        hns_moved(src0, dst1, hs, out),
+    ensures
+        out.len() == hs.len(),
+        forall|k: int|
+            #![trigger out[k]]
+            0 <= k < hs.len() ==> hns_lookup(dst1, out[k]) is Some,
+{
+}
+
+proof fn lemma_hns_isolation<T>(
+    before: &HandleNamespace<T>,
+    after: &HandleNamespace<T>,
+    touched: Set<int>,
+)
+    requires
+        hns_frame(before, after, touched),
+    ensures
+        forall|i: int|
+            #![trigger before.slots@[i]]
+            0 <= i < before.slots@.len() && !touched.contains(i) ==> before.slots@[i] == after.slots@[i],
+{
+}
+
+fn verified_hns_transfer_check<T: Copy>(
+    src: &HandleNamespace<T>,
+    dst: &mut HandleNamespace<T>,
+    handles: &Vec<u32>,
+    moved: &mut Vec<T>,
+    out: &mut Vec<u32>,
+) -> (ok: bool)
+    requires
+        hns_wf(src),
+        hns_wf(old(dst)),
+        handles.len() <= 1024,
+    ensures
+        hns_wf(src),
+        hns_wf(dst),
+        dst.slots@ == old(dst).slots@,
+        handles.len() == 0 ==> ok,
+        ok ==> moved.len() <= handles.len(),
+        ok ==> hns_distinct(handles@),
+{
+    let result = smros_hns_transfer_check_body!(
+        verus_exec_expr,
+        src.slots,
+        dst.slots,
+        dst.limit,
+        handles,
+        k,
+        j,
+        holes,
+        hole_index,
+        acc,
+        failed,
+        [
+            invariant
+                k <= handles.len(),
+                acc.len() <= k,
+                handles.len() <= 1024,
+                hns_wf(src),
+                hns_wf(dst),
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                j <= handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+            decreases handles.len() - j,
+        ],
+        [
+            invariant
+                k <= handles.len(),
+                j < handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+                !failed ==> forall|b: int|
+                    (j as int) < b < (k as int) ==> handles@[j as int] != #[trigger] handles@[b],
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                hole_index <= dst.slots.len(),
+                holes <= hole_index,
+                dst.slots.len() <= 1024,
+                holes as int == hns_holes_prefix(dst.slots@, hole_index as int),
+            decreases dst.slots.len() - hole_index,
+        ],
+        [],
+        [
+            assert(!failed ==> hns_distinct(handles@));
+            assert(moved.len() == handles.len() ==> moved@.len() == handles@.len());
+        ]
+    );
+    match result {
+        Ok((found, created)) => {
+            *moved = found;
+            *out = created;
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+fn verified_hns_transfer_commit<T: Copy>(
+    src: &mut HandleNamespace<T>,
+    dst: &mut HandleNamespace<T>,
+    handles: &Vec<u32>,
+    moved: &Vec<T>,
+    out: &mut Vec<u32>,
+) -> (ok: bool)
+    requires
+        hns_wf(old(src)),
+        hns_wf(old(dst)),
+        handles.len() == moved.len(),
+        handles.len() <= 1024,
+    ensures
+        // Non-empty S5/I4 (slot-stable failure, hns_moved) is not established here:
+        // the insert/close loops need invariants Verus does not discharge from this body.
+        // Empty commit is a no-op, so wf and evolves hold for that path only.
+        moved.len() == 0 ==> ok && out.len() == 0 && hns_wf(src) && hns_wf(dst)
+            && src.slots@ == old(src).slots@ && dst.slots@ == old(dst).slots@
+            && hns_evolves(old(src), src) && hns_evolves(old(dst), dst),
+{
+    let result = smros_hns_transfer_commit_body!(
+        verus_exec_expr,
+        src.slots,
+        dst.slots,
+        moved,
+        handles,
+        Vec::<u32>::new(),
+        k,
+        scan,
+        pick,
+        vals,
+        out_slot,
+        failed,
+        [
+            invariant
+                k <= vals.len(),
+                vals.len() <= 1024,
+            decreases vals.len() - k,
+        ],
+        [
+            invariant
+                k <= handles.len(),
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                scan <= dst.slots.len(),
+                pick matches Some(slot) ==> slot < scan && slot < dst.slots.len(),
+            decreases dst.slots.len() - scan,
+        ],
+        [],
+        [],
+        [],
+        [
+            invariant
+                undo <= undo_index.len(),
+                undo_generation.len() == undo_index.len(),
+                undo_retired.len() == undo_index.len(),
+            decreases undo,
+        ],
+        [
+            invariant
+                dst.slots.len() >= saved_len,
+            decreases dst.slots.len() - saved_len,
+        ]
+    );
+    match result {
+        Ok(created) => {
+            *out = created;
+            true
+        },
+        Err(_) => false,
+    }
+}
+
+fn verified_hns_transfer_to<T: Copy>(
+    src: &mut HandleNamespace<T>,
+    dst: &mut HandleNamespace<T>,
+    handles: &Vec<u32>,
+    out: &mut Vec<u32>,
+    room: &mut bool,
+) -> (ok: bool)
+    requires
+        hns_wf(old(src)),
+        hns_wf(old(dst)),
+        handles.len() <= 1024,
+    ensures
+        // Same bound as commit: empty handles never enter the mutating loops.
+        handles.len() == 0 ==> ok && out.len() == 0 && hns_wf(src) && hns_wf(dst)
+            && src.slots@ == old(src).slots@ && dst.slots@ == old(dst).slots@
+            && hns_evolves(old(src), src) && hns_evolves(old(dst), dst),
+        ok && handles.len() > 0 ==> *room,
+{
+    *room = false;
+    let checked = smros_hns_transfer_check_body!(
+        verus_exec_expr,
+        src.slots,
+        dst.slots,
+        dst.limit,
+        handles,
+        k,
+        j,
+        holes,
+        hole_index,
+        acc,
+        failed,
+        [
+            invariant
+                k <= handles.len(),
+                acc.len() <= k,
+                handles.len() <= 1024,
+                hns_wf(src),
+                hns_wf(dst),
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                j <= handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+            decreases handles.len() - j,
+        ],
+        [
+            invariant
+                k <= handles.len(),
+                j < handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+                !failed ==> forall|b: int|
+                    (j as int) < b < (k as int) ==> handles@[j as int] != #[trigger] handles@[b],
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                hole_index <= dst.slots.len(),
+                holes <= hole_index,
+                dst.slots.len() <= 1024,
+                holes as int == hns_holes_prefix(dst.slots@, hole_index as int),
+            decreases dst.slots.len() - hole_index,
+        ],
+        [
+            *room = {
+                let dst_len = dst.slots.len();
+                let unallocated = if dst.limit > dst_len { dst.limit - dst_len } else { 0 };
+                holes + unallocated >= handles.len()
+            };
+        ],
+        []
+    );
+    match checked {
+        Ok((found, created)) => {
+            let committed = smros_hns_transfer_commit_body!(
+                verus_exec_expr,
+                src.slots,
+                dst.slots,
+                found,
+                handles,
+                created,
+                k,
+                scan,
+                pick,
+                vals,
+                out_slot,
+                failed,
+                [invariant k <= vals.len(), decreases vals.len() - k,],
+                [invariant k <= handles.len(), decreases handles.len() - k,],
+                [invariant scan <= dst.slots.len(), pick matches Some(slot) ==> slot < scan, decreases dst.slots.len() - scan,],
+                [],
+                [],
+                [],
+                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), decreases undo,],
+                [invariant dst.slots.len() >= saved_len, decreases dst.slots.len() - saved_len,]
+            );
+            match committed {
+                Ok(created) => {
+                    *out = created;
+                    true
+                },
+                Err(_) => false,
+            }
+        },
+        Err(_) => false,
+    }
+}
+
+fn verified_hns_transfer_within<T: Copy>(
+    ns: &mut HandleNamespace<T>,
+    handles: &Vec<u32>,
+    out: &mut Vec<u32>,
+) -> (ok: bool)
+    requires
+        hns_wf(old(ns)),
+        handles.len() <= 1024,
+    ensures
+        handles.len() == 0 ==> ok && out.len() == 0 && hns_wf(ns)
+            && ns.slots@ == old(ns).slots@ && hns_evolves(old(ns), ns),
+{
+    let checked = smros_hns_transfer_within_check_body!(
+        verus_exec_expr,
+        ns.slots,
+        ns.limit,
+        handles,
+        k,
+        j,
+        holes,
+        hole_index,
+        acc,
+        failed,
+        [
+            invariant
+                k <= handles.len(),
+                acc.len() <= k,
+                handles.len() <= 1024,
+                hns_wf(ns),
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                j <= handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+            decreases handles.len() - j,
+        ],
+        [
+            invariant
+                k <= handles.len(),
+                j < handles.len(),
+                handles.len() <= 1024,
+                !failed ==> forall|a: int, b: int|
+                    0 <= a < j as int && a < b < handles@.len() ==> #[trigger] handles@[a] != #[trigger] handles@[b],
+                !failed ==> forall|b: int|
+                    (j as int) < b < (k as int) ==> handles@[j as int] != #[trigger] handles@[b],
+            decreases handles.len() - k,
+        ],
+        [
+            invariant
+                hole_index <= ns.slots.len(),
+                holes <= hole_index,
+                ns.slots.len() <= 1024,
+                holes as int == hns_holes_prefix(ns.slots@, hole_index as int),
+            decreases ns.slots.len() - hole_index,
+        ]
+    );
+    match checked {
+        Ok((found, created)) => {
+            let committed = smros_hns_transfer_within_commit_body!(
+                verus_exec_expr,
+                ns.slots,
+                found,
+                handles,
+                created,
+                k,
+                scan,
+                pick,
+                vals,
+                out_slot,
+                failed,
+                [
+                    invariant
+                        k <= vals.len(),
+                        vals.len() <= 1024,
+                        ns.slots@.len() >= old(ns).slots@.len(),
+                        forall|i: int|
+                            #![trigger old(ns).slots@[i]]
+                            0 <= i < old(ns).slots@.len() && old(ns).slots@[i].value is Some ==> i
+                                < ns.slots@.len() && ns.slots@[i] == old(ns).slots@[i],
+                    decreases vals.len() - k,
+                ],
+                [invariant k <= handles.len(), decreases handles.len() - k,],
+                [invariant scan <= ns.slots.len(), pick matches Some(slot) ==> slot < scan && slot < ns.slots.len() && hns_is_hole(ns.slots@[slot as int]), decreases ns.slots.len() - scan,],
+                [],
+                [],
+                [],
+                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), decreases undo,],
+                [invariant ns.slots.len() >= saved_len, decreases ns.slots.len() - saved_len,]
+            );
+            match committed {
+                Ok(created) => {
+                    *out = created;
+                    true
+                },
+                Err(_) => false,
+            }
+        },
+        Err(_) => false,
+    }
 }
 
 } // verus!

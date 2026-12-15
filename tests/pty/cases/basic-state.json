@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "name": "basic-state",
+  "tier": "fast",
+  "smp": 4,
+  "description": "同一 boot 内跨命令状态。echo 的客人输出是 Echo:（user_shell.rs cmd_echo）。",
+  "steps": [
+    {"send": "echo hello", "expect": ["^Echo: hello$"]},
+    {"send": "mkdir /pty1", "expect": ["^created /pty1$"]},
+    {"send": "cd /pty1", "expect_prompt": "smros:/pty1> $"},
+    {"send": "write note.txt state-ok", "expect": ["^wrote 8 bytes to /pty1/note.txt$"]},
+    {"send": "cat note.txt", "expect": ["^state-ok$"]},
+    {"send": "pwd", "expect": ["^/pty1$"]},
+    {"send": "cd /"}
+  ]
+}

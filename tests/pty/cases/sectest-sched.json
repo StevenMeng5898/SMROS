@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "sectest-sched",
+  "tier": "fast",
+  "smp": 4,
+  "description": "调度策略在 sectest 前后保持。策略名以 as_str 为准，标定时只允许改格式。",
+  "steps": [
+    {"send": "sched status", "expect": ["^scheduler policy: "]},
+    {"send": "sched set edf", "expect": ["^scheduler policy set to edf$"]},
+    {"send": "sectest list", "expect": ["sectest cases:", "el0-read-kernel-ram"]},
+    {"send": "sectest undef", "timeout": 300, "expect": ["SECTEST SUMMARY pass=\\d+ fail=0"]},
+    {"send": "sched status", "expect": ["^scheduler policy: edf"]},
+    {"send": "sched set rr", "expect": ["^scheduler policy set to round-robin$"]}
+  ]
+}

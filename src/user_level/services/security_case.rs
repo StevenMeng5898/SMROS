@@ -291,7 +291,7 @@ struct Tally {
 /// Probes in `cases()`. `sectest all` also runs heap-fork, elf-memsz,
 /// vmo-physical-guard, process-memory-guard, resource-create-guard, and
 /// bti-pin-guard.
-pub const LISTED_CASE_COUNT: usize = 98;
+pub const LISTED_CASE_COUNT: usize = 100;
 pub const SECTEST_ALL_CASE_COUNT: usize = LISTED_CASE_COUNT + 6;
 
 static COVERED_LO: AtomicU64 = AtomicU64::new(0);
@@ -1410,8 +1410,12 @@ enum Judge {
     /// 200ms. One late sample at or under 300ms may be retried once. A second
     /// late, a sample over 300ms, or an early wake fails without a retry.
     NotifyGateSleep,
-    /// Mint, derive, replace, transfer, and close keep the arena shadow aligned.
-    CapShadowConsistency,
+    /// Mint, derive, replace, transfer, and close keep slot lookup aligned with the arena.
+    CapSlotConsistency,
+    /// A fork-style copy gives the child its own caps, owned by the child pid.
+    CapForkOwner,
+    /// Arena audit reports a clean tree, and a synthetic stale/foreign pair is not blind.
+    CapArenaAudit,
 }
 
 macro_rules! syscall_case {
@@ -2013,7 +2017,7 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             judge: Judge::ChannelWritePrecheck,
         },
         Case {
-            id: "cap-shadow-consistency",
+            id: "cap-slot-consistency",
             op: 0,
             target: 0,
             value: 0,
@@ -2021,7 +2025,29 @@ fn cases() -> [Case; LISTED_CASE_COUNT] {
             a0: 0,
             a1: 0,
             a2: 0,
-            judge: Judge::CapShadowConsistency,
+            judge: Judge::CapSlotConsistency,
+        },
+        Case {
+            id: "cap-fork-owner",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapForkOwner,
+        },
+        Case {
+            id: "cap-arena-audit",
+            op: 0,
+            target: 0,
+            value: 0,
+            sysno: 0,
+            a0: 0,
+            a1: 0,
+            a2: 0,
+            judge: Judge::CapArenaAudit,
         },
     ]
 }
@@ -2052,7 +2078,9 @@ fn execute(case: Case) -> FinishedCase {
         Judge::HandleGenWrap => judge_handle_gen_wrap(),
         Judge::ChannelTransferDup => judge_channel_transfer_dup(),
         Judge::ChannelWritePrecheck => judge_channel_write_precheck(),
-        Judge::CapShadowConsistency => judge_cap_shadow_consistency(),
+        Judge::CapSlotConsistency => judge_cap_slot_consistency(),
+        Judge::CapForkOwner => judge_cap_fork_owner(),
+        Judge::CapArenaAudit => judge_cap_arena_audit(),
         Judge::Trap
         | Judge::Syscall(_)
         | Judge::OtherProcess
@@ -2211,7 +2239,9 @@ fn judge(case: Case) -> FinishedCase {
         | Judge::HandleGenWrap
         | Judge::ChannelTransferDup
         | Judge::ChannelWritePrecheck
-        | Judge::CapShadowConsistency => finished(Verdict::Fail, "wrong-path"),
+        | Judge::CapSlotConsistency
+        | Judge::CapForkOwner
+        | Judge::CapArenaAudit => finished(Verdict::Fail, "wrong-path"),
     }
 }
 
@@ -2391,10 +2421,26 @@ fn judge_channel_transfer_dup() -> FinishedCase {
     }
 }
 
-fn judge_cap_shadow_consistency() -> FinishedCase {
-    match crate::syscall::security_probe_cap_shadow() {
-        Some(true) => finished(Verdict::Pass, "shadow-consistent"),
-        Some(false) => finished(Verdict::Fail, "shadow-mismatch"),
+fn judge_cap_arena_audit() -> FinishedCase {
+    match crate::syscall::security_probe_cap_arena_audit() {
+        Some(true) => finished(Verdict::Pass, "arena-audit-clean"),
+        Some(false) => finished(Verdict::Fail, "audit-blind"),
+        None => finished(Verdict::Fail, "probe-error"),
+    }
+}
+
+fn judge_cap_fork_owner() -> FinishedCase {
+    match crate::syscall::security_probe_cap_fork_owner() {
+        Some(true) => finished(Verdict::Pass, "fork-owner"),
+        Some(false) => finished(Verdict::Fail, "fork-owner-mismatch"),
+        None => finished(Verdict::Fail, "probe-error"),
+    }
+}
+
+fn judge_cap_slot_consistency() -> FinishedCase {
+    match crate::syscall::security_probe_cap_slot() {
+        Some(true) => finished(Verdict::Pass, "slot-consistent"),
+        Some(false) => finished(Verdict::Fail, "slot-mismatch"),
         None => finished(Verdict::Fail, "probe-error"),
     }
 }

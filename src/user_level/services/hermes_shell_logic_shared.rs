@@ -1,6 +1,6 @@
 pub const HERMES_MAX_ARGS: usize = 8;
 pub const HERMES_MAX_ARG_LEN: usize = 96;
-pub const HERMES_CAMPAIGN_CASES: usize = 38;
+pub const HERMES_CAMPAIGN_CASES: usize = 39;
 pub const HERMES_SYSCALL_CAMPAIGN_CASES: usize = 14;
 pub const HERMES_REPORT_DETAIL_LIMIT: usize = 64;
 pub const HERMES_CAMPAIGN_FUZZSC_ITERATIONS: u64 = 50;
@@ -199,9 +199,9 @@ pub enum HermesExtraStage {
 
 pub const HERMES_EXTRA_STAGE_COUNT: usize = 17;
 pub const HERMES_GUEST_CASE_COUNT: usize = 16;
-/// `sectest all`: 98 listed probes plus heap-fork, elf-memsz, vmo-physical-guard,
+/// `sectest all`: 100 listed probes plus heap-fork, elf-memsz, vmo-physical-guard,
 /// process-memory-guard, resource-create-guard, and bti-pin-guard.
-pub const HERMES_SECTEST_ALL_CASES: usize = 104;
+pub const HERMES_SECTEST_ALL_CASES: usize = 106;
 pub const HERMES_GUEST_CASES: [&str; HERMES_GUEST_CASE_COUNT] = [
     "/shared/f1_seccomp.elf",
     "/shared/f2_landlock.elf",
@@ -404,6 +404,7 @@ const CAMPAIGN_CATALOG: [HermesCampaignCase; HERMES_CAMPAIGN_CASES] = [
     campaign_case_const("smp", "ipistorm", "", 1),
     campaign_case_const("smp", "fair", "", 1),
     campaign_case_const("smp", "lockrank", "", 1),
+    campaign_case_const("cap", "audit", "", 1),
     campaign_case_const("reboot", "", "", 0),
 ];
 
@@ -556,7 +557,7 @@ fn sigstress_policy(args: &[&str]) -> HermesShellPolicy {
 }
 
 fn cap_policy(args: &[&str]) -> HermesShellPolicy {
-    if matches!(args, ["stat"]) {
+    if matches!(args, ["stat"] | ["audit"]) {
         HermesShellPolicy::Allowed
     } else {
         HermesShellPolicy::Forbidden

@@ -126,6 +126,134 @@ pub struct CapArena {
     handles: Vec<CapHandleRow>,
 }
 
+/// Derive one child per parent, copying the parent's rights.
+/// `fail_after == Some(k)` fails after the k-th successful derive (0-based)
+/// and closes every child this call created.
+pub fn derive_many_in(
+    arena: &mut CapArena,
+    parents: &[CapId],
+    owner: u32,
+    fail_after: Option<usize>,
+) -> Result<Vec<CapId>, CapError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(parents.len())
+        .map_err(|_| CapError::NoMemory)?;
+    let mut index = 0usize;
+    while index < parents.len() {
+        let parent = parents[index];
+        let rights = arena
+            .get(parent)
+            .map(|view| view.rights)
+            .ok_or(CapError::BadHandle)?;
+        let id = match arena.derive(parent, rights, owner) {
+            Ok(id) => id,
+            Err(error) => {
+                rollback_derived(arena, &mut out);
+                return Err(error);
+            }
+        };
+        out.push(id);
+        if fail_after == Some(index) {
+            rollback_derived(arena, &mut out);
+            return Err(CapError::BadState);
+        }
+        index += 1;
+    }
+    Ok(out)
+}
+
+fn rollback_derived(arena: &mut CapArena, out: &mut Vec<CapId>) {
+    while let Some(id) = out.pop() {
+        let _ = arena.close(id);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapAuditViolation {
+    pub pid: u32,
+    pub cap: CapId,
+    pub reason: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapSlotAudit {
+    pub slot_count: usize,
+    pub violations: usize,
+    pub unreferenced: usize,
+    pub kept: Vec<CapAuditViolation>,
+    pub skipped_dup_check: u8,
+}
+
+/// `reason`: 1 = not live, 2 = owner mismatch, 3 = duplicate cap.
+pub fn audit_cap_slots(arena: &CapArena, rows: &[(u32, CapId)]) -> CapSlotAudit {
+    let mut kept = Vec::new();
+    let mut violations = 0usize;
+    let mut record = |pid: u32, cap: CapId, reason: u8| {
+        violations += 1;
+        if kept.len() < 8 && kept.try_reserve(1).is_ok() {
+            kept.push(CapAuditViolation { pid, cap, reason });
+        }
+    };
+    let mut row = 0usize;
+    while row < rows.len() {
+        let pid = rows[row].0;
+        let cap = rows[row].1;
+        row += 1;
+        match arena.get(cap) {
+            Some(view) if view.owner == pid => {}
+            Some(_) => record(pid, cap, 2),
+            None => record(pid, cap, 1),
+        }
+    }
+    let mut skipped_dup_check = 0u8;
+    let mut ids = Vec::new();
+    if ids.try_reserve_exact(rows.len()).is_err() {
+        skipped_dup_check = 1;
+    } else {
+        let mut index = 0usize;
+        while index < rows.len() {
+            ids.push(rows[index].1);
+            index += 1;
+        }
+        ids.sort_unstable();
+        index = 1;
+        while index < ids.len() {
+            if ids[index] != CAP_NONE && ids[index] == ids[index - 1] {
+                record(0, ids[index], 3);
+            }
+            index += 1;
+        }
+    }
+    let mut unreferenced = 0usize;
+    let mut index = 0usize;
+    while index < arena.nodes.len() {
+        let node = arena.nodes[index];
+        if node.state == CAP_STATE_LIVE && node.owner != CAP_OWNER_KERNEL {
+            let id = smros_cap_id_encode_body!(index as u32, node.gen);
+            let mut seen = false;
+            let mut row = 0usize;
+            while row < rows.len() {
+                if rows[row].1 == id {
+                    seen = true;
+                    break;
+                }
+                row += 1;
+            }
+            if !seen {
+                unreferenced += 1;
+            }
+        }
+        index += 1;
+    }
+    CapSlotAudit {
+        slot_count: rows.len(),
+        violations,
+        unreferenced,
+        kept,
+        skipped_dup_check,
+    }
+}
+
 impl CapArena {
     pub const fn new(limit: usize) -> Self {
         let limit = if limit > CAP_ARENA_LIMIT {
@@ -679,6 +807,10 @@ impl CapArena {
         self.require_held(id).is_ok()
     }
 
+    pub fn holds_cap(&self, id: CapId) -> bool {
+        self.is_held(id)
+    }
+
     fn note_residuals(&mut self, ids: &[CapId]) {
         let mut cursor = 0usize;
         while cursor < ids.len() {
@@ -768,6 +900,32 @@ impl CapArena {
             rights: node.rights,
             owner: node.owner,
         })
+    }
+
+    pub fn parent_of(&self, id: CapId) -> Option<CapId> {
+        let (index, gen) = smros_cap_id_decode_body!(id, self.nodes.len())?;
+        let node = self.nodes[index];
+        if node.gen != gen || node.state != CAP_STATE_LIVE || node.parent == CAP_LINK_NONE {
+            return None;
+        }
+        let parent_index = node.parent as usize;
+        if parent_index >= self.nodes.len() {
+            return None;
+        }
+        let parent = self.nodes[parent_index];
+        Some(smros_cap_id_encode_body!(node.parent, parent.gen))
+    }
+
+    /// Object id for a live, revoked, or zombie node. A stale or missing id is `u32::MAX`.
+    pub fn object_of(&self, id: CapId) -> u32 {
+        let Some((index, gen)) = smros_cap_id_decode_body!(id, self.nodes.len()) else {
+            return u32::MAX;
+        };
+        let node = self.nodes[index];
+        if node.gen != gen || node.state == CAP_STATE_FREE {
+            return u32::MAX;
+        }
+        node.object
     }
 
     pub fn audit(&self) -> Result<CapAuditStats, CapError> {

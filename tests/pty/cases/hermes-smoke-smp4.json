@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "hermes-smoke-smp4",
+  "tier": "long",
+  "smp": 4,
+  "steps": [
+    {
+      "send": "hermes test-all smoke",
+      "wait": {"until": "^Hermes test-all result: (PASS|FAIL)$", "then_prompt": true},
+      "grade": {"profile": "auto", "post_guest": "auto", "mode": "strict"},
+      "stall_s": "profile"
+    }
+  ]
+}

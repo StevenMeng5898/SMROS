@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "pre-sop-smp8",
+  "tier": "long",
+  "smp": 8,
+  "description": "8 核、rotate、sectest、重启续跑、host 作业每 100 轮一次。advisory 判卷。目标 20–40 分钟，以 M2 标定为准。",
+  "steps": [
+    {
+      "send": "hermes test-all sop iterations=300 hostjobs_every=100 vmc=off posixtest=skip verus=skip cbmc-futex=skip signal-wake-model=skip futex-stress=skip posix-tool-test=skip posix-fetch=skip posix-audit=skip posix-build=skip posix-stage=skip",
+      "wait": {"until": "^Hermes test-all result: (PASS|FAIL)$", "then_prompt": true},
+      "grade": {"profile": "auto", "post_guest": "auto", "mode": "advisory"},
+      "stall_s": "profile"
+    }
+  ]
+}
