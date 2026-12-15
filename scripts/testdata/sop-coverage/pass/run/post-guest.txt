@@ -1,3 +1,5 @@
 Post-guest stage el0 PASS
 Post-guest stage skt PASS
+git_head=abc
+git_dirty=false
 Post-guest stage st PASS

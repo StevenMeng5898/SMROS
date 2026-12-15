@@ -98,12 +98,6 @@ def synthetic_log(
         lines.append("Hermes phase verus phase=skip pass=0 fail=0 unavailable=0")
     if extra:
         lines.append(extra)
-    if suite == "sop":
-        lines.append(
-            "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS "
-            "log=target/coverage/sop/fixture/coverage.log "
-            "report=target/coverage/sop/fixture/coverage.md"
-        )
     lines += [
         f"Hermes test-all summary native=pass posixtest=1600/1600 fail=0 unresolved=0 timeout=0 "
         f"launch_errors=0 sectest={cases}/0/0/0 random={iterations}/{iterations} op_timeouts=0 "
@@ -117,6 +111,18 @@ def run_summarizer(log_text: str, iterations: int, *extra: str) -> subprocess.Co
     with tempfile.TemporaryDirectory() as tmp:
         log = Path(tmp) / "serial.log"
         log.write_text(log_text, encoding="utf-8")
+        # Host coverage lives in post-guest.log, never in the guest serial.
+        # The run directory name must match the line's run= field.
+        post = Path(tmp) / "post-guest.log"
+        if "suite=sop" in log_text:
+            post.write_text(
+                "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS "
+                "log=target/coverage/sop/fixture/coverage.log "
+                "report=target/coverage/sop/fixture/coverage.md "
+                f"head=abc1234 dirty=false run={Path(tmp).name}\n",
+                encoding="utf-8",
+            )
+            extra = ("--post-guest", str(post), *extra)
         return subprocess.run(
             [sys.executable, str(SUMMARIZER), "--profile", "smp4", "--iterations", str(iterations),
              "--allow-cpu0-only", *extra, str(log)],

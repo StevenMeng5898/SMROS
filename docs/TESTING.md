@@ -391,9 +391,9 @@ Any missing class is the literal `missing`, `status=FAIL`, and the make target e
 | Class | Figure | Source |
 | --- | --- | --- |
 | UT | llvm-cov lines of `src/` from `cargo llvm-cov --lib`, ignoring `tests/host/src/lib.rs`. Regions and functions are printed beside the line rate. | `SOP_RUN_DIR` is not used. |
-| IT | Same line rate from `cargo llvm-cov --tests`. | Same ignore rule. |
-| ST | Case coverage: posixtest pass/selected + sectest pass/registered + guest pass/registered + post-guest el0/skt/st. This is not guest kernel line coverage. `st_syscalls` is registered Linux dispatch numbers hit by serial `err_list=` tokens; `PosixCoverageTracker` does not print syscall ids, so a run with no error list reports `0/<registered>`. | `SOP_RUN_DIR=<hermes run dir>` (`serial.log` + `post-guest.log`). Without it, `make sop-coverage` uses a locked `make skt` + `make st` fallback and refuses that fallback until `/home/gr/.smros-sop-rehearsal/outbox/DONE` exists. |
-| Formal | `proved / (proved+pending+tcb+assumed+uncovered)`. `oos` is not in the denominator. File-level 已证明 ratio and CBMC (`formal_cbmc`) are printed beside the main number and do not enter it. | `FORMAL_LOG=<make verus log>`. The log's `git_head` must match `HEAD`, or the class is `missing` (rerun `make verus`). |
+| IT | Same line rate from `cargo llvm-cov --test '*'`. That selects integration-test targets only, matching `make it`. It does not include the lib unit tests. | Same ignore rule. No floor; the number is a baseline. |
+| ST | Case coverage: posixtest pass/selected + sectest pass/registered + guest pass/registered + post-guest el0/skt/st. This is not guest kernel line coverage. The serial `git_head` must match `HEAD` with `git_dirty=false`, the banner must be `suite=sop` at the SOP default iteration count, and posixtest/sectest counts must match the registrations read from source. A mismatch is `st=missing reason=...`. `st_syscalls` is `unmeasured reason=no-syscall-trace` unless the serial contains `PosixCoverageTracker` output. | `SOP_RUN_DIR=<hermes run dir>` (`serial.log` + `post-guest.log`). Without `SOP_RUN_DIR` the target exits 2 and tells you to type `hermes test-all sop` first. There is no QEMU fallback. |
+| Formal | `proved / (proved+pending+tcb+assumed+uncovered)`. `oos` is not in the denominator. File-level 已证明 ratio counts `src/` and `verification/` only. CBMC (`formal_cbmc`) is printed beside the main number, and as its own `formal_cbmc=missing reason=...` line when the log is absent. It does not change `status`. | `FORMAL_LOG=<make verus log>`. The log must contain `git_head` matching `HEAD`, `git_dirty=false`, `errors=0`, and `status=PASS`. |
 
 Artifacts: `target/coverage/sop/<UTC>-<short sha>/{coverage.log,coverage.json,coverage.md}`. Paste `coverage.md` into the SOP report and attach `coverage.log`. The report template is `docs/SOP_REPORT_TEMPLATE.md`. Gate cases GC-SOPCOV-1/2/3 are in `docs/GATE_CASES_SOPCOV.md` and `scripts/test-sop-coverage.py`.
 
@@ -401,7 +401,7 @@ Artifacts: `target/coverage/sop/<UTC>-<short sha>/{coverage.log,coverage.json,co
 
 ```bash
 make sop-coverage-test
-make sop-coverage SOP_RUN_DIR=target/hermes-sop/smp8 FORMAL_LOG=verification/logs/verus-final-summary.txt
+make sop-coverage SOP_RUN_DIR=target/hermes-sop/smp8 FORMAL_LOG=target/hermes-tests/verus.log
 ```
 
 ## Verification Harnesses

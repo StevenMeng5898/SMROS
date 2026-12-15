@@ -11,14 +11,14 @@
 | 类 | 覆盖率 | 分子/分母 | 口径 | 来源 |
 | --- | --- | --- | --- | --- |
 | UT | `<ut>%` | `<covered>/<total>` 行 | host `--lib` llvm-cov，忽略 `tests/host/src/lib.rs`；低于 87% 记失败 | `coverage.log` |
-| IT | `<it>%` | `<covered>/<total>` 行 | host `--tests` llvm-cov，同一忽略规则；本卡不设下限 | `coverage.log` |
-| ST | `<st>%` | `<passed>/<registered>` 用例；并列 `st_syscalls=<hit>/<registered>` | posixtest + sectest + guest cases + post-guest el0/skt/st。不是客人内核行覆盖 | `SOP_RUN_DIR` 的 `serial.log` 与 `post-guest.log` |
-| 形式化 | `<formal>%` | `proved/(proved+pending+tcb+assumed+uncovered)` | `oos` 不计入分母。`VERUS-SUMMARY` 不是 `status=PASS` 时本格为 FAIL。CBMC 只并列，不并入主数字 | `FORMAL_LOG`（必须与 HEAD 同一提交） |
+| IT | `<it>%` | `<covered>/<total>` 行 | host `cargo llvm-cov --test '*'`，只含集成测试目标，不含 lib 单测；本卡不设下限 | `coverage.log` |
+| ST | `<st>%` | `<passed>/<registered>` 用例；并列 `st_syscalls=<hit>/<registered>` 或 `unmeasured` | posixtest + sectest + guest cases + post-guest el0/skt/st。串口 `git_head` 必须等于 HEAD、`git_dirty=false`、`suite=sop`、迭代数等于 SOP 默认值，sectest/posixtest 等于源码登记数。不是客人内核行覆盖 | `SOP_RUN_DIR` 的 `serial.log` 与 `post-guest.log` |
+| 形式化 | `<formal>%` | `proved/(proved+pending+tcb+assumed+uncovered)` | `oos` 不计入分母。`errors` 必须为 0 且 `status=PASS`，否则本格为 FAIL。CBMC 只并列；缺失时另起一行 `formal_cbmc=missing reason=...`，不改变 status | `FORMAL_LOG`（必须带 `git_head` 与 `git_dirty=false`，且与 HEAD 同一提交） |
 
 SOP-COVERAGE 原文（最后一行必须整行抄录，不得改写）：
 
 ```text
-SOP-COVERAGE ut=<%>% it=<%>% st=<%>% formal=<%>% status=PASS|FAIL log=<coverage.log> report=<coverage.md>
+SOP-COVERAGE ut=<%>% it=<%>% st=<%>% formal=<%>% status=PASS|FAIL log=<coverage.log> report=<coverage.md> head=<40-hex> dirty=false run=<run-dir-name>
 ```
 
 四类明细原文：
@@ -75,7 +75,7 @@ SOP-COVERAGE-FORMAL ...
 | 建议的门槛收紧 | `<IT/ST/形式化目前只记基线；UT 维持 87% 行覆盖下限>` |
 | 回流 | 测试或任务层面交设计与任务 bot；目标、SPEC 或验收标准交目标与规范 bot |
 
-本卡登记的覆盖率门禁用例：GC-SOPCOV-1、GC-SOPCOV-2、GC-SOPCOV-3（见 `docs/GATE_CASES_SOPCOV.md`）。
+本卡登记的覆盖率门禁用例：GC-SOPCOV-1 至 GC-SOPCOV-10（见 `docs/GATE_CASES_SOPCOV.md`）。
 
 ## 两台 CLI 自动化与 Lorenzo 手动验收
 

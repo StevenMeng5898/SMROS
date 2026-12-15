@@ -180,6 +180,11 @@ sop_coverage_after_post_guest() {
     if "${cmd[@]}" >>"$log" 2>&1; then
         return 0
     fi
+    local rc=$?
+    local head
+    head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo missing)"
+    printf 'SOP-COVERAGE ut=missing it=missing st=missing formal=missing status=FAIL reason=rc%s head=%s run=%s\n' \
+        "$rc" "$head" "$(basename "$dir")" >>"$log"
     return 1
 }
 

@@ -818,6 +818,17 @@ def _grade_mode(opts: dict, case: dict, parsed: dict | None) -> str | None:
     return "strict" if parsed.get("strict") else "advisory"
 
 
+def _coverage_head() -> str:
+    proc = __import__("subprocess").run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return (proc.stdout or "").strip() or "missing"
+
+
 def _sop_coverage(run: Path, log: Path) -> None:
     """Ask this checkout's launcher to run the closed sop-coverage job.
 
@@ -848,6 +859,12 @@ def _sop_coverage(run: Path, log: Path) -> None:
             handle.write(proc.stderr)
             if not proc.stderr.endswith("\n"):
                 handle.write("\n")
+        if proc.returncode != 0:
+            head = _coverage_head()
+            handle.write(
+                "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
+                f"status=FAIL reason=rc{proc.returncode} head={head} run={run.name}\n"
+            )
 
 
 def _post_guest(run: Path, log: Path, started: float) -> None:

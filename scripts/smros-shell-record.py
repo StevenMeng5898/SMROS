@@ -510,6 +510,12 @@ def _append_sop_coverage(session: Path, log: Path) -> None:
         handle.write(proc.stdout or "")
         if proc.stderr:
             handle.write(proc.stderr)
+        if proc.returncode != 0:
+            head = _git_head() or "missing"
+            handle.write(
+                "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
+                f"status=FAIL reason=rc{proc.returncode} head={head} run={session.name}\n"
+            )
 
 
 def _write_post_guest_not_run(path: Path) -> None:

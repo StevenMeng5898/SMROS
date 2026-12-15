@@ -15,9 +15,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,8 +31,9 @@ LAUNCHER_JOB_LOG = ROOT / "target" / "hermes-tests" / "sop-coverage.log"
 UT_FLOOR = float(os.environ.get("SMROS_LLVM_COV_FAIL_UNDER", "87"))
 LAUNCHER_HOST = os.environ.get("SMROS_VM_LAUNCHER_HOST", "127.0.0.1")
 LAUNCHER_PORT = int(os.environ.get("SMROS_VM_LAUNCHER_PORT", "7070"))
-REHEARSAL_DONE = Path("/home/gr/.smros-sop-rehearsal/outbox/DONE")
-GATE_LOCK = Path("/tmp/smros-gate.lock")
+POSIX_SELECTED = 1600
+HERMES_SHARED = ROOT / "src" / "user_level" / "services" / "hermes_shell_logic_shared.rs"
+SUMMARIZER_PATH = ROOT / "scripts" / "summarize-hermes-campaign.py"
 
 LABELS = ("已证明", "待证明", "公理或可信计算基", "规范假设", "超出范围", "未覆盖")
 FILE_RE = re.compile(r"^- `([^`]+)`\s*$")
@@ -39,7 +42,25 @@ VERUS_LINE_RE = re.compile(r"^VERUS-SUMMARY\b.*$", re.M)
 COV_RE = re.compile(
     r"cov=proved:(\d+),pending:(\d+),tcb:(\d+),assumed:(\d+),oos:(\d+),uncovered:(\d+)"
 )
-GIT_HEAD_RE = re.compile(r"^git_head=([0-9a-fA-F]+)\s*$", re.M)
+GIT_HEAD_RE = re.compile(r"^git_head=([0-9a-fA-F]+)(-dirty)?\s*$", re.M)
+GIT_DIRTY_RE = re.compile(r"^git_dirty=(true|false)\s*$", re.M)
+SOP_BANNER_RE = re.compile(
+    r"^Hermes test-all suite=(\S+)\b.*?iterations=(\d+)\b",
+    re.M,
+)
+NONCE_RE = re.compile(r"^# nonce=([0-9a-f]+)\s*$", re.M)
+LOG_HEAD_RE = re.compile(r"^# head=([0-9a-fA-F]+)\s*$", re.M)
+LOG_RUN_RE = re.compile(r"^# run=(\S+)\s*$", re.M)
+FINAL_FIELD_RE = re.compile(r"\b(head|dirty|run|nonce)=(\S+)")
+ERRORS_RE = re.compile(r"\berrors=(\d+)\b")
+SECTEST_CONST_RE = re.compile(r"pub const HERMES_SECTEST_ALL_CASES:\s*usize\s*=\s*(\d+)\s*;")
+SUMMARIZER_SECTEST_RE = re.compile(r"^SECTEST_ALL_CASES\s*=\s*(\d+)\s*$", re.M)
+SOP_DEFAULT_RE = re.compile(
+    r"suite_kind == HERMES_SUITE_SOP \{.*?"
+    r"if !iterations_seen \{\s*iterations = (\d+);",
+    re.S,
+)
+POSIX_TRACKER_RE = re.compile(r"PosixCoverageTracker")
 CONST_RE = re.compile(r"^const (ARM64_SYS_[A-Z0-9_]+): u32 = (\d+);\s*$", re.M)
 ENUM_ARM_RE = re.compile(r"^\s+([A-Za-z0-9]+)\s*=\s*(\d+)\s*,", re.M)
 STUB_ARM_RE = re.compile(r"((?:\d+\s*\|\s*)*\d+)\s*=>")
@@ -64,6 +85,10 @@ SUMMARY_RE = re.compile(
 )
 
 
+def _strip_host_stamp(line: str) -> str:
+    return re.sub(r"^\[[0-9T:Z+-]+\]\s+", "", line)
+
+
 def percent(hit: int, total: int) -> str | None:
     if total <= 0:
         return None
@@ -81,6 +106,20 @@ def git_head() -> str:
     if result.returncode != 0:
         return ""
     return result.stdout.strip()
+
+
+def git_dirty_now() -> bool:
+    """True when tracked files differ from HEAD. `target/` is gitignored."""
+    result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return True
+    return bool(result.stdout.strip())
 
 
 def git_short() -> str:
@@ -112,11 +151,41 @@ def commits_match(logged: str, head: str) -> bool:
     return False
 
 
-def module_of(path: str) -> str:
+def module_of(path: str) -> str | None:
+    """File-level Verus rows count only src/ and verification/. Not target or third_party."""
     parts = path.split("/")
     if path.startswith("src/") and len(parts) >= 2:
         return "/".join(parts[:2])
-    return parts[0]
+    if path.startswith("verification/") and len(parts) >= 2:
+        return "/".join(parts[:2])
+    return None
+
+
+def read_registered_counts() -> tuple[int, int, int]:
+    """(sectest, posix, sop default iterations) from source, not a frozen 106.
+
+    Sectest must be the same number in the guest constant and the summarizer.
+    Posix selected is the summarizer's `selected=1600` requirement. SOP
+    iterations is the default assigned when the guest command omits the word.
+    """
+    shared = HERMES_SHARED.read_text(encoding="utf-8", errors="replace")
+    summarizer = SUMMARIZER_PATH.read_text(encoding="utf-8", errors="replace")
+    sectest_match = SECTEST_CONST_RE.search(shared)
+    summarizer_match = SUMMARIZER_SECTEST_RE.search(summarizer)
+    iterations_match = SOP_DEFAULT_RE.search(shared)
+    if sectest_match is None or summarizer_match is None:
+        raise RuntimeError("sectest registration missing from source")
+    guest_sectest = int(sectest_match.group(1))
+    summarizer_sectest = int(summarizer_match.group(1))
+    if guest_sectest != summarizer_sectest:
+        raise RuntimeError(
+            f"sectest registration mismatch guest={guest_sectest} summarizer={summarizer_sectest}"
+        )
+    if iterations_match is None:
+        raise RuntimeError("sop default iterations missing from hermes_shell_logic_shared.rs")
+    if not re.search(r"selected=1600 pass=1600", summarizer):
+        raise RuntimeError("summarizer no longer requires posixtest selected=1600")
+    return guest_sectest, POSIX_SELECTED, int(iterations_match.group(1))
 
 
 def verus_file_rows(text: str) -> list[tuple[str, int, int]]:
@@ -129,7 +198,9 @@ def verus_file_rows(text: str) -> list[tuple[str, int, int]]:
             continue
         label_match = LABEL_RE.match(raw)
         if pending is not None and label_match:
-            grouped[module_of(pending)].append(label_match.group(1))
+            module = module_of(pending)
+            if module is not None:
+                grouped[module].append(label_match.group(1))
             pending = None
     rows = []
     for module in sorted(grouped):
@@ -211,7 +282,11 @@ def run_llvm(mode: str, dest: Path, log) -> dict | None:
         "--summary-only",
         "--output-path",
         str(dest),
-        "--lib" if mode == "ut" else "--tests",
+        "--lib" if mode == "ut" else "--test",
+    ]
+    if mode == "it":
+        cmd.append("*")
+    cmd += [
     ]
     host = subprocess.run(
         ["rustc", "-vV"],
@@ -282,42 +357,37 @@ def parse_formal_line(line: str) -> dict | None:
     }
 
 
+def _git_head_tokens(text: str) -> list[tuple[str, bool]]:
+    """(sha, dirty-suffix) for each git_head= line. The suffix is not part of the sha."""
+    found = []
+    for match in GIT_HEAD_RE.finditer(text):
+        found.append((match.group(1), bool(match.group(2))))
+    return found
+
+
 def formal_from_log(text: str, head: str, formal_log_path: Path | None = None) -> dict:
     """Return a formal measurement, or a missing reason.
 
-    A VERUS-SUMMARY whose git commit is not HEAD is missing. The caller must
-    rerun `make verus`. `oos` is never part of the denominator.
+    The log itself must carry `git_head=` and `git_dirty=false` for this HEAD.
+    A sibling summary file is not a substitute. `errors` must be 0 and
+    `status` must be PASS. `oos` is never part of the denominator.
     """
+    del formal_log_path
     lines = VERUS_LINE_RE.findall(text)
     if not lines:
         return {"state": "missing", "reason": "no-verus-summary"}
     parsed = parse_formal_line(lines[-1])
     if parsed is None:
         return {"state": "missing", "reason": "bad-verus-summary"}
-    logged = ""
-    heads = GIT_HEAD_RE.findall(text)
-    if heads:
-        logged = heads[-1]
-    else:
-        summary_path = ROOT / "verification" / "logs" / "make-verus-summary.txt"
-        final_path = ROOT / "verification" / "logs" / "verus-final-summary.txt"
-        if summary_path.is_file() and final_path.is_file():
-            summary_text = summary_path.read_text(encoding="utf-8", errors="replace")
-            final_text = final_path.read_text(encoding="utf-8", errors="replace").strip()
-            summary_heads = GIT_HEAD_RE.findall(summary_text)
-            # `make verus` prints VERUS-SUMMARY from the summary file. A log that
-            # is exactly that line belongs to the same run when the summary's
-            # git_head matches HEAD.
-            if summary_heads and final_text == parsed["line"]:
-                logged = summary_heads[-1]
-        if not logged and formal_log_path is not None:
-            sibling = Path(formal_log_path).parent / "make-verus-summary.txt"
-            if sibling.is_file():
-                sibling_heads = GIT_HEAD_RE.findall(
-                    sibling.read_text(encoding="utf-8", errors="replace")
-                )
-                if sibling_heads:
-                    logged = sibling_heads[-1]
+    heads = _git_head_tokens(text)
+    dirties = GIT_DIRTY_RE.findall(text)
+    if not heads:
+        return {"state": "missing", "reason": "no-git-head", "hint": "rerun make verus"}
+    logged, logged_suffix = heads[-1]
+    if logged_suffix:
+        return {"state": "missing", "reason": "dirty", "logged": logged, "head": head}
+    if not dirties or dirties[-1] != "false":
+        return {"state": "missing", "reason": "no-git-dirty" if not dirties else "dirty"}
     if not commits_match(logged, head):
         return {
             "state": "missing",
@@ -328,26 +398,29 @@ def formal_from_log(text: str, head: str, formal_log_path: Path | None = None) -
         }
     if parsed["percent"] is None:
         return {"state": "missing", "reason": "empty-denominator", "detail": parsed}
-    if parsed["status"] != "PASS":
-        return {"state": "fail", "detail": parsed}
+    errors_match = ERRORS_RE.search(parsed["line"])
+    errors = int(errors_match.group(1)) if errors_match else None
+    if errors != 0 or parsed["status"] != "PASS":
+        return {"state": "fail", "detail": parsed, "errors": errors}
     return {"state": "pass", "detail": parsed}
 
 
-def cbmc_pair(log_name: str, kind: str) -> str:
+def cbmc_pair(log_name: str, kind: str) -> tuple[str, str]:
+    """(figure, reason). A missing log is `missing`, not a silent n/a."""
     path = ROOT / "verification" / "logs" / log_name
     if not path.is_file():
-        return f"{kind}=n/a"
+        return "missing", f"no-{kind}-log"
     text = path.read_text(encoding="utf-8", errors="replace")
     if kind == "futex":
         covered = re.findall(r"\*\* (\d+) of (\d+) covered", text)
         if not covered:
-            return "futex=n/a"
-        return f"futex={int(covered[-1][0])}/{int(covered[-1][1])}"
+            return "missing", "no-futex-figure"
+        return f"{int(covered[-1][0])}/{int(covered[-1][1])}", ""
     hit = len(re.findall(r"got=SUCCESSFUL", text))
     total = len(re.findall(r"^expect_", text, re.M))
     if total <= 0:
-        return "signal-wake=n/a"
-    return f"signal-wake={hit}/{total}"
+        return "missing", "no-signal-wake-figure"
+    return f"{hit}/{total}", ""
 
 
 def _strip_rust_comments(text: str) -> str:
@@ -427,42 +500,113 @@ def _last_match(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     return found
 
 
-def parse_st(serial: str, post_guest: str, registered: set[int]) -> dict | None:
-    """Case coverage across posixtest, sectest, guest cases, and post-guest.
+def _serial_commit_reason(serial: str, post_guest: str, head: str) -> str | None:
+    """None when serial and post-guest commits match HEAD and are clean."""
+    heads = _git_head_tokens(serial)
+    if not heads:
+        return "commit-mismatch"
+    logged, suffix = heads[-1]
+    dirties = GIT_DIRTY_RE.findall(serial)
+    if suffix or (dirties and dirties[-1] != "false"):
+        return "dirty"
+    if not commits_match(logged, head):
+        return "commit-mismatch"
+    post_heads = _git_head_tokens(post_guest)
+    post_dirties = GIT_DIRTY_RE.findall(post_guest)
+    if post_heads:
+        post_logged, post_suffix = post_heads[-1]
+        if post_suffix or (post_dirties and post_dirties[-1] != "false"):
+            return "dirty"
+        if not commits_match(post_logged, head):
+            return "commit-mismatch"
+    return None
 
-    Returns None when any of the four parts is absent. That is `st=missing`,
-    not a zero. Post-guest `not-run` stays in the denominator and is not a pass.
+
+def _suite_reason(serial: str, sop_iterations: int) -> str | None:
+    banners = list(SOP_BANNER_RE.finditer(serial))
+    sop = [item for item in banners if item.group(1) == "sop"]
+    if len(sop) != 1:
+        if any(item.group(1) == "smoke" for item in banners):
+            return "suite-not-sop"
+        return "suite-not-sop"
+    if int(sop[0].group(2)) != sop_iterations:
+        return "iterations"
+    return None
+
+
+def parse_st(
+    serial: str,
+    post_guest: str,
+    registered: set[int],
+    head: str,
+    sectest_registered_expected: int,
+    posix_expected: int,
+    sop_iterations: int,
+) -> dict:
+    """Case coverage, or `{"reason": ...}` when the run is not this SOP.
+
+    The serial must belong to this HEAD, be clean, be suite=sop, and use the
+    SOP default iteration count. Sectest and posixtest counts come from source.
+    A functional failure (a stage FAIL, or fail>0) is `sop-functional`, not
+    `missing`.
     """
+    if not serial.strip():
+        return {"reason": "no-serial"}
+    commit_reason = _serial_commit_reason(serial, post_guest, head)
+    if commit_reason:
+        return {"reason": commit_reason}
+    suite_reason = _suite_reason(serial, sop_iterations)
+    if suite_reason:
+        return {"reason": suite_reason}
     posix = _last_match(PHASE_POSIX_RE, serial)
     sectest = _last_match(PHASE_SECTEST_RE, serial)
     guest = _last_match(PHASE_GUEST_RE, serial)
     if posix is None or sectest is None or guest is None:
-        return None
+        return {"reason": "run-dir-unparsed"}
     stages = {}
     for match in POST_GUEST_RE.finditer(post_guest):
         stages[match.group(1)] = match.group(2)
     if any(name not in stages for name in ("el0", "skt", "st")):
-        return None
+        return {"reason": "post-guest-missing"}
     posix_selected = int(posix.group(1))
     posix_pass = int(posix.group(2))
-    if posix_selected <= 0:
-        return None
-    if sectest.group(6):
-        sectest_registered = int(sectest.group(6))
-    else:
-        sectest_registered = sum(int(sectest.group(index)) for index in range(1, 5))
+    if posix_selected != posix_expected or posix_pass != posix_selected:
+        return {"reason": "posix-count"}
+    if not sectest.group(6):
+        return {"reason": "sectest-count"}
+    sectest_registered = int(sectest.group(6))
+    sectest_ids = int(sectest.group(5))
     sectest_pass = int(sectest.group(1))
-    if sectest_registered <= 0:
-        return None
+    sectest_fail = int(sectest.group(2))
+    sectest_xfail = int(sectest.group(3))
+    sectest_xpass = int(sectest.group(4))
+    if (
+        sectest_registered != sectest_registered_expected
+        or sectest_ids != sectest_registered
+        or sectest_pass != sectest_registered
+        or sectest_fail != 0
+        or sectest_xfail != 0
+        or sectest_xpass != 0
+    ):
+        return {"reason": "sectest-count"}
     guest_pass = int(guest.group(1))
-    guest_registered = sum(int(guest.group(index)) for index in range(1, 4))
+    guest_fail = int(guest.group(2))
+    guest_unavailable = int(guest.group(3))
+    guest_registered = guest_pass + guest_fail + guest_unavailable
     if guest_registered <= 0:
-        return None
+        return {"reason": "run-dir-unparsed"}
     post_pass = sum(1 for name in ("el0", "skt", "st") if stages[name] == "PASS")
+    post_fail = any(stages[name] == "FAIL" for name in ("el0", "skt", "st"))
+    functional = post_fail or guest_fail > 0
     passed = posix_pass + sectest_pass + guest_pass + post_pass
     registered_cases = posix_selected + sectest_registered + guest_registered + 3
-    hits = observed_syscall_ids(serial, registered)
-    return {
+    syscall_figure = "unmeasured"
+    syscall_reason = "no-syscall-trace"
+    if POSIX_TRACKER_RE.search(serial):
+        hits = observed_syscall_ids(serial, registered)
+        syscall_figure = f"{len(hits)}/{len(registered)}"
+        syscall_reason = ""
+    result = {
         "percent": percent(passed, registered_cases),
         "cases_passed": passed,
         "cases_registered": registered_cases,
@@ -470,11 +614,16 @@ def parse_st(serial: str, post_guest: str, registered: set[int]) -> dict | None:
         "sectest": f"{sectest_pass}/{sectest_registered}",
         "guest": f"{guest_pass}/{guest_registered}",
         "post_guest": ",".join(f"{name}:{stages[name]}" for name in ("el0", "skt", "st")),
-        "syscalls_hit": len(hits),
-        "syscalls_registered": len(registered),
+        "st_syscalls": syscall_figure,
+        "st_syscalls_reason": syscall_reason,
+        "suite": "sop",
+        "iterations": str(sop_iterations),
         "note": "not-guest-kernel-line-coverage",
-        "syscalls_source": "dispatch-table+serial-err-list",
+        "st_status": "FAIL" if functional else "PASS",
     }
+    if functional:
+        result["reason"] = "sop-functional"
+    return result
 
 
 def legacy_lines(verus_text: str, ut: dict | None, it: dict | None, st: dict | None) -> list[str]:
@@ -495,9 +644,9 @@ def legacy_lines(verus_text: str, ut: dict | None, it: dict | None, st: dict | N
 
     emit("verus", rows)
     # CBMC stays a side figure, same as the previous script.
-    futex = cbmc_pair("cbmc-futex.log", "futex")
-    wake = cbmc_pair("signal-wake-model.log", "signal-wake")
-    lines.append(f"SOP coverage cbmc {futex} {wake}")
+    futex, _futex_reason = cbmc_pair("cbmc-futex.log", "futex")
+    wake, _wake_reason = cbmc_pair("signal-wake-model.log", "signal-wake")
+    lines.append(f"SOP coverage cbmc futex={futex} signal-wake={wake}")
     for name, measured in (("it", it), ("ut", ut)):
         if measured is None:
             lines.append(f"SOP coverage {name} rate=n/a modules=0")
@@ -512,7 +661,7 @@ def legacy_lines(verus_text: str, ut: dict | None, it: dict | None, st: dict | N
         lines.append(
             f"SOP coverage st rate={st['percent']} "
             f"cases={st['cases_passed']}/{st['cases_registered']} "
-            f"syscalls={st['syscalls_hit']}/{st['syscalls_registered']}"
+            f"syscalls={st.get('st_syscalls', 'unmeasured')}"
         )
     return lines
 
@@ -565,7 +714,7 @@ def render(measured: dict, log_path: Path, report_path: Path) -> tuple[list[str]
                 "it={percent} it_lines={lines_covered}/{lines_total} "
                 "regions={regions_covered}/{regions_total} "
                 "functions={functions_covered}/{functions_total} "
-                "source=cargo-llvm-cov --tests".format(**it),
+                "source=cargo-llvm-cov --test '*'".format(**it),
             )
         )
         it_field = it["percent"]
@@ -577,18 +726,29 @@ def render(measured: dict, log_path: Path, report_path: Path) -> tuple[list[str]
     else:
         fields = dict(st)
         fields.setdefault("source", "SOP_RUN_DIR")
+        syscall = fields.get("st_syscalls", "unmeasured")
+        syscall_reason = fields.get("st_syscalls_reason") or ""
+        syscall_text = f"st_syscalls={syscall}"
+        if syscall == "unmeasured":
+            syscall_text += f" reason={syscall_reason or 'no-syscall-trace'}"
         lines.append(
             class_line(
                 "ST",
                 "st={percent} st_cases={cases_passed}/{cases_registered} "
-                "st_syscalls={syscalls_hit}/{syscalls_registered} "
+                "{syscall_text} "
                 "posixtest={posixtest} sectest={sectest} guest={guest} "
-                "post_guest={post_guest} note={note} source={source}".format(**fields),
+                "post_guest={post_guest} suite={suite} iterations={iterations} "
+                "st_status={st_status} note={note} source={source}".format(
+                    syscall_text=syscall_text, **fields
+                ),
             )
         )
         st_field = st["percent"]
+        if st.get("st_status") == "FAIL":
+            failed = True
 
     formal = measured.get("formal") or {"state": "missing", "reason": "no-formal-log"}
+    cbmc_side = measured.get("formal_cbmc", "missing")
     if formal.get("state") == "missing":
         failed = True
         hint = f" hint={formal['hint']}" if formal.get("hint") else ""
@@ -596,7 +756,7 @@ def render(measured: dict, log_path: Path, report_path: Path) -> tuple[list[str]
             class_line(
                 "FORMAL",
                 f"formal=missing reason={formal.get('reason', 'missing')}{hint} "
-                f"formal_cbmc={measured.get('formal_cbmc', 'n/a')}",
+                f"formal_cbmc={cbmc_side}",
             )
         )
         formal_field = "missing"
@@ -610,8 +770,8 @@ def render(measured: dict, log_path: Path, report_path: Path) -> tuple[list[str]
                 "FORMAL",
                 f"formal=FAIL formal_rate={detail['percent']} formal_cov={cov} "
                 f"formal_files={measured.get('formal_files', 'n/a')} "
-                f"formal_cbmc={measured.get('formal_cbmc', 'n/a')} "
-                "source=VERUS-SUMMARY status=FAIL",
+                f"formal_cbmc={cbmc_side} "
+                "source=VERUS-SUMMARY errors-or-status",
             )
         )
         formal_field = "FAIL"
@@ -624,38 +784,41 @@ def render(measured: dict, log_path: Path, report_path: Path) -> tuple[list[str]
                 "FORMAL",
                 f"formal={detail['percent']} formal_cov={cov} "
                 f"formal_files={measured.get('formal_files', 'n/a')} "
-                f"formal_cbmc={measured.get('formal_cbmc', 'n/a')} "
-                "source=VERUS-SUMMARY status=PASS",
+                f"formal_cbmc={cbmc_side} "
+                "source=VERUS-SUMMARY errors=0 status=PASS",
             )
         )
         formal_field = detail["percent"]
 
     status = "FAIL" if failed else "PASS"
+    dirty = "true" if measured.get("dirty") else "false"
+    head = measured.get("head") or ""
+    run = measured.get("run") or "-"
     lines.append(
         "SOP-COVERAGE "
         f"ut={ut_field} it={it_field} st={st_field} formal={formal_field} "
-        f"status={status} log={log_path} report={report_path}"
+        f"status={status} log={log_path} report={report_path} "
+        f"head={head} dirty={dirty} run={run}"
     )
+    cbmc_reason = measured.get("formal_cbmc_reason") or ""
+    if cbmc_side == "missing" or "missing" in cbmc_side:
+        reason = cbmc_reason or "no-cbmc-log"
+        lines.append(f"formal_cbmc=missing reason={reason}")
     return lines, (1 if failed else 0)
 
 
 def _unstamped(text: str) -> str:
     """Drop the host `[timestamp]` prefix the campaign logger adds."""
-    return re.sub(r"(?m)^\[[0-9T:Z+-]+\]\s+", "", text)
+    return "\n".join(_strip_host_stamp(line) for line in text.splitlines())
 
 
 def read_run(run_dir: Path) -> tuple[str, str]:
+    """Serial comes only from serial.log. Another *.log is not a substitute."""
     serial = ""
     post = ""
-    for name in ("serial.log", "serial.txt", "transcript.log", "smros.log"):
-        path = run_dir / name
-        if path.is_file():
-            serial = path.read_text(encoding="utf-8", errors="replace")
-            break
-    if not serial:
-        logs = sorted(run_dir.glob("*.log"))
-        if logs:
-            serial = logs[0].read_text(encoding="utf-8", errors="replace")
+    serial_path = run_dir / "serial.log"
+    if serial_path.is_file():
+        serial = serial_path.read_text(encoding="utf-8", errors="replace")
     for name in ("post-guest.log", "post-guest.txt"):
         post_path = run_dir / name
         if post_path.is_file():
@@ -678,7 +841,7 @@ def coverage_fragment(lines: list[str], measured: dict) -> str:
 
     rows = [
         ("UT", cell(ut.get("percent")), f"{ut.get('lines_covered', '—')}/{ut.get('lines_total', '—')}", "cargo llvm-cov --lib，src/ 行覆盖，忽略 tests/host/src/lib.rs"),
-        ("IT", cell(it.get("percent")), f"{it.get('lines_covered', '—')}/{it.get('lines_total', '—')}", "cargo llvm-cov --tests，同一口径"),
+        ("IT", cell(it.get("percent")), f"{it.get('lines_covered', '—')}/{it.get('lines_total', '—')}", "cargo llvm-cov --test '*'，只含集成测试目标，不含 lib 单测；不设下限"),
         (
             "ST",
             cell(st.get("percent")),
@@ -719,7 +882,7 @@ def new_out_dir(explicit: str | None) -> Path:
 
 
 def measure(args: dict, log) -> dict:
-    head = args.get("head") or git_head()
+    head = git_head()
     ut_json = args.get("ut_json")
     it_json = args.get("it_json")
     out_dir: Path = args["out_dir"]
@@ -742,17 +905,16 @@ def measure(args: dict, log) -> dict:
 
     run_dir = args.get("run_dir")
     st: dict | None
+    run_name = ""
     if run_dir:
-        serial, post = read_run(Path(run_dir))
+        run_path = Path(run_dir)
+        run_name = run_path.name
+        serial, post = read_run(run_path)
         log.write(f"# ST run_dir={run_dir} serial_bytes={len(serial)} post_bytes={len(post)}\n")
         registered = load_registered_syscalls()
-        st = parse_st(serial, post, registered)
-        if st is None:
-            st = {"reason": "run-dir-unparsed", "source": str(run_dir)}
-        else:
-            st["source"] = str(run_dir)
-    elif args.get("qemu_fallback"):
-        st = qemu_fallback(log)
+        sectest_n, posix_n, sop_iterations = read_registered_counts()
+        st = parse_st(serial, post, registered, head, sectest_n, posix_n, sop_iterations)
+        st["source"] = str(run_dir)
     else:
         st = {"reason": "no-run-dir"}
 
@@ -768,16 +930,27 @@ def measure(args: dict, log) -> dict:
     coverage_text = coverage_doc.read_text(encoding="utf-8") if coverage_doc.is_file() else ""
     proved, files = file_proved_ratio(coverage_text)
     formal_files = f"{proved}/{files}" if files else "n/a"
-    formal_cbmc = cbmc_pair("cbmc-futex.log", "futex") + "," + cbmc_pair("signal-wake-model.log", "signal-wake")
+    futex, futex_reason = cbmc_pair("cbmc-futex.log", "futex")
+    wake, wake_reason = cbmc_pair("signal-wake-model.log", "signal-wake")
+    if futex == "missing" or wake == "missing":
+        formal_cbmc = "missing"
+        reasons = [item for item in (futex_reason, wake_reason) if item]
+        formal_cbmc_reason = "+".join(reasons) or "no-cbmc-log"
+    else:
+        formal_cbmc = f"futex={futex},signal-wake={wake}"
+        formal_cbmc_reason = ""
     legacy = legacy_lines(coverage_text, ut if ut.get("percent") else None, it if it.get("percent") else None, st if st and st.get("percent") else None)
     return {
         "head": head,
+        "dirty": git_dirty_now(),
+        "run": run_name,
         "ut": ut,
         "it": it,
         "st": st,
         "formal": formal,
         "formal_files": formal_files,
         "formal_cbmc": formal_cbmc,
+        "formal_cbmc_reason": formal_cbmc_reason,
         "legacy": legacy,
     }
 
@@ -786,48 +959,6 @@ def load_registered_syscalls() -> set[int]:
     syscall_rs = (ROOT / "src" / "syscall" / "syscall.rs").read_text(encoding="utf-8", errors="replace")
     logic_rs = (ROOT / "src" / "syscall" / "syscall_logic_shared.rs").read_text(encoding="utf-8", errors="replace")
     return registered_linux_syscalls(syscall_rs, logic_rs)
-
-
-def qemu_fallback(log) -> dict:
-    """Locked skt+st fallback. Refuses to start QEMU while rehearsal is active."""
-    if os.environ.get("SMROS_SOP_COVERAGE_FORBID_QEMU") == "1":
-        log.write("# qemu fallback forbidden by SMROS_SOP_COVERAGE_FORBID_QEMU\n")
-        return {"reason": "qemu-forbidden"}
-    if not REHEARSAL_DONE.is_file():
-        log.write("# qemu fallback skipped: rehearsal outbox/DONE is absent\n")
-        return {"reason": "rehearsal-not-done"}
-    fallback = ROOT / "target" / "coverage" / "sop-fallback"
-    fallback.mkdir(parents=True, exist_ok=True)
-    skt_log = fallback / "skt-serial.log"
-    st_log = fallback / "st-serial.log"
-    script = (
-        f"cd {ROOT} && "
-        f"make skt SMROS_HERMES_ISOLATED=1 FXFS_DISK={fallback / 'skt-fxfs.img'} SMROS_ST_LOG={skt_log} && "
-        f"make st SMROS_HERMES_ISOLATED=1 FXFS_DISK={fallback / 'st-fxfs.img'} SMROS_ST_LOG={st_log}"
-    )
-    log.write(f"$ flock -o -w 60 {GATE_LOCK} {script}\n")
-    log.flush()
-    completed = subprocess.run(
-        ["flock", "-o", "-w", "60", str(GATE_LOCK), "bash", "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    log.write(completed.stdout or "")
-    log.write(completed.stderr or "")
-    log.write(f"\n# qemu fallback rc={completed.returncode}\n")
-    if completed.returncode != 0:
-        return {"reason": "qemu-fallback-failed"}
-    serial = ""
-    post = ""
-    if st_log.is_file():
-        serial = st_log.read_text(encoding="utf-8", errors="replace")
-    registered = load_registered_syscalls()
-    parsed = parse_st(serial, post, registered)
-    if parsed is None:
-        return {"reason": "qemu-fallback-unparsed", "source": "make-skt+make-st"}
-    parsed["source"] = "make-skt+make-st"
-    return parsed
 
 
 def write_outputs(out_dir: Path, measured: dict, lines: list[str], log_handle) -> tuple[Path, Path]:
@@ -839,7 +970,9 @@ def write_outputs(out_dir: Path, measured: dict, lines: list[str], log_handle) -
     report_path.write_text(fragment, encoding="utf-8")
     payload = {
         "head": measured.get("head"),
-        "status": "PASS" if lines[-1].split("status=", 1)[1].startswith("PASS") else "FAIL",
+        "git_dirty": bool(measured.get("dirty")),
+        "run": measured.get("run"),
+        "status": "PASS" if any(line.startswith("SOP-COVERAGE ut=") and " status=PASS " in f" {line} " for line in lines) else "FAIL",
         "lines": lines,
         "ut": measured.get("ut"),
         "it": measured.get("it"),
@@ -863,11 +996,23 @@ def write_outputs(out_dir: Path, measured: dict, lines: list[str], log_handle) -
 
 
 def execute(args: dict) -> int:
+    if not args.get("run_dir"):
+        print(
+            "sop-coverage: SOP_RUN_DIR is required. "
+            "Type `hermes test-all sop` in the guest shell, then rerun with SOP_RUN_DIR=<that run directory>.",
+            file=sys.stderr,
+        )
+        return 2
     out_dir = new_out_dir(args.get("out_dir"))
     args["out_dir"] = out_dir
     log_path = out_dir / "coverage.log"
+    head = git_head()
+    dirty = git_dirty_now()
     with log_path.open("w", encoding="utf-8") as log:
-        log.write(f"# sop-coverage head={args.get('head') or git_head()} utc={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+        log.write(
+            f"# sop-coverage head={head} git_dirty={'true' if dirty else 'false'} "
+            f"utc={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+        )
         measured = measure(args, log)
         # Paths are known now; render embeds them. Rewrite once so the file matches stdout.
         report_path = out_dir / "coverage.md"
@@ -898,9 +1043,8 @@ def args_from_context(data: dict) -> dict:
         "formal_log": data.get("formal_log") or "",
         "ut_json": data.get("ut_json") or "",
         "it_json": data.get("it_json") or "",
-        "head": data.get("head") or "",
         "out_dir": data.get("out_dir") or "",
-        "qemu_fallback": False,
+        "nonce": data.get("nonce") or "",
     }
     return {key: value for key, value in args.items() if value}
 
@@ -936,11 +1080,42 @@ def launcher_is_this_repo() -> bool:
     return fields.get("root") == str(ROOT)
 
 
+def explicit_fail_line(reason: str, head: str, run: str) -> str:
+    return (
+        "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
+        f"status=FAIL reason=launcher-{reason} head={head or 'missing'} run={run or '-'}"
+    )
+
+
+def launcher_log_is_fresh(text: str, nonce: str, head: str, run: str, submitted_at: float) -> bool:
+    """The job log must be this request: nonce, head, run, and not an older file."""
+    if not LAUNCHER_JOB_LOG.is_file():
+        return False
+    if LAUNCHER_JOB_LOG.stat().st_mtime + 1 < submitted_at:
+        return False
+    nonces = NONCE_RE.findall(text)
+    heads = LOG_HEAD_RE.findall(text)
+    runs = LOG_RUN_RE.findall(text)
+    if not nonces or nonces[-1] != nonce:
+        return False
+    if not heads or not commits_match(heads[-1], head):
+        return False
+    if not runs or runs[-1] != run:
+        return False
+    return True
+
+
 def request_launcher(run_dir: str, formal_log: str, passthrough: dict) -> int:
     CONTEXT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    context = {"run_dir": run_dir, "formal_log": formal_log}
-    context.update({key: value for key, value in passthrough.items() if value})
+    if LAUNCHER_JOB_LOG.is_file():
+        LAUNCHER_JOB_LOG.unlink()
+    nonce = secrets.token_hex(8)
+    head = git_head()
+    run = Path(run_dir).name
+    context = {"run_dir": run_dir, "formal_log": formal_log, "nonce": nonce, "head": head}
+    context.update({key: value for key, value in passthrough.items() if value and key not in {"head"}})
     CONTEXT_PATH.write_text(json.dumps(context), encoding="utf-8")
+    submitted_at = time.time()
     if launcher_is_this_repo():
         try:
             accepted = launcher_exchange(b"SMROS_TEST_RUN 1\njob=sop-coverage\nend\n")
@@ -949,9 +1124,9 @@ def request_launcher(run_dir: str, formal_log: str, passthrough: dict) -> int:
             return execute(args_from_context(context))
         token_match = re.search(r"\btoken=(\d+)", accepted)
         if token_match is None or not accepted.startswith("OK "):
+            print(explicit_fail_line("rejected", head, run))
             print(accepted.strip(), file=sys.stderr)
-            print("sop-coverage launcher rejected the closed job; running it directly", file=sys.stderr)
-            return execute(args_from_context(context))
+            return 1
         token = token_match.group(1)
         deadline = datetime.now(timezone.utc).timestamp() + float(os.environ.get("SMROS_SOP_COVERAGE_TIMEOUT", "21600"))
         response = ""
@@ -961,28 +1136,33 @@ def request_launcher(run_dir: str, formal_log: str, passthrough: dict) -> int:
                     f"SMROS_TEST_STATUS 1\njob=sop-coverage\ntoken={token}\nend\n".encode()
                 )
             except OSError as exc:
+                print(explicit_fail_line("status", head, run))
                 print(f"sop-coverage launcher status failed: {exc}", file=sys.stderr)
                 return 1
             if "running=1" not in response:
                 break
-            try:
-                import time
-
-                time.sleep(2)
-            except KeyboardInterrupt:
-                return 1
+            time.sleep(2)
         else:
-            print("sop-coverage launcher job timed out", file=sys.stderr)
+            print(explicit_fail_line("timeout", head, run))
             return 1
+        text = ""
         if LAUNCHER_JOB_LOG.is_file():
             text = LAUNCHER_JOB_LOG.read_text(encoding="utf-8", errors="replace")
+        ok = response.startswith("OK ") and "status=0" in response and launcher_log_is_fresh(
+            text, nonce, head, run, submitted_at
+        )
+        if ok:
             for line in text.splitlines():
-                if line.startswith("SOP coverage ") or line.startswith("SOP-COVERAGE"):
+                if line.startswith("SOP coverage ") or line.startswith("SOP-COVERAGE") or line.startswith("formal_cbmc="):
                     print(line)
-        else:
-            print(response.strip())
-        if response.startswith("OK ") and "status=0" in response:
             return 0
+        if not LAUNCHER_JOB_LOG.is_file():
+            reason = "no-log"
+        elif not launcher_log_is_fresh(text, nonce, head, run, submitted_at):
+            reason = "nonce"
+        else:
+            reason = "ERR"
+        print(explicit_fail_line(reason, head, run))
         return 1
     print(
         "sop-coverage launcher is down or bound to another checkout; running the closed command directly",
@@ -997,9 +1177,7 @@ def parse_cli(argv: list[str]) -> dict:
         "formal_log": "",
         "ut_json": "",
         "it_json": "",
-        "head": "",
         "out_dir": "",
-        "qemu_fallback": False,
         "from_launcher_context": False,
         "request_launcher": False,
         "legacy_lines": False,
@@ -1009,15 +1187,15 @@ def parse_cli(argv: list[str]) -> dict:
     index = 0
     while index < len(argv):
         item = argv[index]
-        if item in {"--run-dir", "--formal-log", "--ut-json", "--it-json", "--head", "--out-dir"}:
+        if item == "--head":
+            raise SystemExit("--head was removed; head is always git rev-parse HEAD")
+        if item == "--qemu-fallback":
+            raise SystemExit("--qemu-fallback was removed; pass --run-dir from a hermes test-all sop run")
+        if item in {"--run-dir", "--formal-log", "--ut-json", "--it-json", "--out-dir"}:
             if index + 1 >= len(argv):
                 raise SystemExit(f"missing value for {item}")
             args[item[2:].replace("-", "_")] = argv[index + 1]
             index += 2
-            continue
-        if item == "--qemu-fallback":
-            args["qemu_fallback"] = True
-            index += 1
             continue
         if item == "--from-launcher-context":
             args["from_launcher_context"] = True
@@ -1077,15 +1255,41 @@ def self_test() -> int:
     if formal is None or formal["denominator"] != 2 or formal["percent"] != "50.0%":
         print(f"oos leaked into the formal denominator: {formal}", file=sys.stderr)
         return 1
-    mismatched = formal_from_log(
-        "git_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" + formal["line"] + "\n",
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    sectest_n, posix_n, sop_iterations = read_registered_counts()
+    bound = (
+        "git_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+        "git_dirty=false\n" + formal["line"] + "\n"
     )
+    mismatched = formal_from_log(bound, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
     if mismatched.get("state") != "missing" or mismatched.get("reason") != "commit-mismatch":
         print(f"stale formal log was accepted: {mismatched}", file=sys.stderr)
         return 1
+    no_dirty = formal_from_log(
+        "git_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" + formal["line"] + "\n",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    if no_dirty.get("reason") != "no-git-dirty":
+        print(f"formal log without git_dirty was accepted: {no_dirty}", file=sys.stderr)
+        return 1
+    dirty_formal = formal_from_log(
+        "git_head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ngit_dirty=true\n" + formal["line"] + "\n",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    if dirty_formal.get("reason") != "dirty":
+        print(f"dirty formal log was accepted: {dirty_formal}", file=sys.stderr)
+        return 1
+    errors_lie = formal_from_log(
+        "git_head=abc\ngit_dirty=false\n"
+        "VERUS-SUMMARY verified=1 errors=5 files=1 "
+        "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:1 "
+        "mutation=1/1 signed_off=0 status=PASS\n",
+        "abc",
+    )
+    if errors_lie.get("state") != "fail":
+        print(f"errors=5 status=PASS was accepted: {errors_lie}", file=sys.stderr)
+        return 1
     failed = formal_from_log(
-        "git_head=abc\nVERUS-SUMMARY verified=1 errors=1 files=1 "
+        "git_head=abc\ngit_dirty=false\nVERUS-SUMMARY verified=1 errors=1 files=1 "
         "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0 "
         "mutation=1/1 signed_off=0 status=FAIL\n",
         "abc",
@@ -1094,21 +1298,37 @@ def self_test() -> int:
         print(f"VERUS-SUMMARY FAIL was not formal=FAIL: {failed}", file=sys.stderr)
         return 1
     serial = (
+        "git_head=abc\n"
+        "git_dirty=false\n"
+        "Hermes test-all suite=sop iterations=" + str(sop_iterations) + " hostjobs_every=50\n"
         "Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 unresolved=0 timeout=0 launch_errors=0\n"
-        "Hermes phase sectest phase=done pass=106 fail=0 xfail=0 xpass=0 ids=106/106 undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
+        f"Hermes phase sectest phase=done pass={sectest_n} fail=0 xfail=0 xpass=0 ids={sectest_n}/{sectest_n} undef_pass=1 undef_fail=0 one_pass=1 one_fail=0\n"
         "Hermes phase guest phase=done pass=16 fail=0 unavailable=0\n"
         "Linux: calls=1 ok=1 err=1 enosys=0 err_list=172x1\n"
     )
     post = "Post-guest stage el0 PASS\nPost-guest stage skt PASS\nPost-guest stage st PASS\n"
-    st = parse_st(serial, post, {172, 98})
-    if st is None or st["cases_passed"] != 1725 or st["cases_registered"] != 1725:
+    st = parse_st(serial, post, {172, 98}, "abc", sectest_n, posix_n, sop_iterations)
+    if st.get("reason") or st["cases_passed"] != 1600 + sectest_n + 16 + 3:
         print(f"ST case parse failed: {st}", file=sys.stderr)
         return 1
-    if st["syscalls_hit"] != 1 or st["syscalls_registered"] != 2:
-        print(f"ST syscall parse failed: {st}", file=sys.stderr)
+    if st.get("st_syscalls") != "unmeasured":
+        print(f"err_list alone was counted as syscall coverage: {st}", file=sys.stderr)
         return 1
-    if parse_st(serial, "", {172}) is not None:
+    traced = serial + "PosixCoverageTracker tests=1/1\n"
+    traced_st = parse_st(traced, post, {172, 98}, "abc", sectest_n, posix_n, sop_iterations)
+    if traced_st.get("st_syscalls") != "1/2":
+        print(f"PosixCoverageTracker syscall parse failed: {traced_st}", file=sys.stderr)
+        return 1
+    if parse_st(serial, "", {172}, "abc", sectest_n, posix_n, sop_iterations).get("reason") != "post-guest-missing":
         print("ST without post-guest was accepted", file=sys.stderr)
+        return 1
+    smoke = serial.replace("suite=sop", "suite=smoke").replace(f"iterations={sop_iterations}", "iterations=10")
+    if parse_st(smoke, post, {172}, "abc", sectest_n, posix_n, sop_iterations).get("reason") != "suite-not-sop":
+        print("suite=smoke was accepted as SOP ST", file=sys.stderr)
+        return 1
+    rows = verus_file_rows("- `target/foo.rs`\n  - 已证明\n- `src/kernel/a.rs`\n  - 已证明\n")
+    if rows != [("src/kernel", 1, 1)]:
+        print(f"target leaked into verus file rows: {rows}", file=sys.stderr)
         return 1
     print("sop-coverage self-test passed")
     return 0
@@ -1120,15 +1340,18 @@ def main(argv: list[str]) -> int:
     args = parse_cli(argv)
     if args["from_launcher_context"]:
         if not CONTEXT_PATH.is_file():
-            print("SOP-COVERAGE-UT ut=missing reason=no-launcher-context", file=sys.stderr)
-            print(
-                "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
-                "status=FAIL log=missing report=missing"
-            )
+            print(explicit_fail_line("no-context", git_head(), "-"))
             return 1
         merged = args_from_context(load_context())
-        merged["qemu_fallback"] = False
-        return execute(merged)
+        nonce = str(merged.get("nonce") or "")
+        code = execute(merged)
+        # The launcher copies this process's stdout into sop-coverage.log.
+        # The stamp has to be on that stdout, not only inside coverage.log.
+        if nonce:
+            print(f"# nonce={nonce}")
+            print(f"# head={git_head()}")
+            print(f"# run={Path(merged.get('run_dir') or '-').name}")
+        return code
     if args["request_launcher"]:
         if not args["run_dir"]:
             print("sop-coverage --request-launcher requires --run-dir", file=sys.stderr)

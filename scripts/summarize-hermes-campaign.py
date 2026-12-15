@@ -15,6 +15,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COUNT_PREFIXES = (
@@ -534,46 +535,90 @@ def _nested_qemu_problems(text):
 
 
 SOP_COVERAGE_RE = re.compile(
-    r"^SOP-COVERAGE ut=(\S+) it=(\S+) st=(\S+) formal=(\S+) status=(PASS|FAIL)\b",
-    re.M,
+    r"^SOP-COVERAGE ut=(\S+) it=(\S+) st=(\S+) formal=(\S+) status=(PASS|FAIL)\b"
+    r"(?:.*\bhead=([0-9a-fA-F]+))?(?:.*\bdirty=(true|false))?(?:.*\brun=(\S+))?"
 )
+SOP_COVERAGE_LINE_RE = re.compile(r"^SOP-COVERAGE ut=\S+")
 
 
-def _sop_coverage_line(text, post_guest_text):
-    blob = text if not post_guest_text else text + "\n" + post_guest_text
-    found = None
-    for line in blob.splitlines():
-        if line.startswith("SOP-COVERAGE ut="):
-            found = line.strip()
-    return found
+def _host_coverage_lines(post_guest_text):
+    """Coverage lines the host wrote. The guest serial is not a source."""
+    if not post_guest_text:
+        return []
+    text = "\n".join(_strip_host_stamp(line) for line in post_guest_text.replace("\r", "").splitlines())
+    return [line.strip() for line in text.splitlines() if SOP_COVERAGE_LINE_RE.match(line.strip())]
 
 
-def _coverage_problems(text, post_guest_text, suite, summaries):
-    """suite=sop cannot be accepted as PASS without a passing SOP-COVERAGE line.
+def _coverage_binding_ok(line, serial_text, run_dir):
+    """PASS must name this commit, a clean tree, and this run directory."""
+    match = SOP_COVERAGE_RE.match(line)
+    if match is None or match.group(5) != "PASS":
+        return False
+    if any(match.group(index) == "missing" for index in range(1, 5)):
+        return False
+    logged = match.group(6) or ""
+    dirty = match.group(7) or ""
+    run = match.group(8) or ""
+    if dirty != "false" or not logged or not run:
+        return False
+    serial_head = _meta(serial_text, "git_head")
+    serial_sha = serial_head[: -len("-dirty")] if serial_head.endswith("-dirty") else serial_head
+    if serial_head.endswith("-dirty") or serial_sha in {"", "missing"}:
+        return False
+    if not (serial_sha.startswith(logged) or logged.startswith(serial_sha)):
+        return False
+    if len(logged) < 7 and len(serial_sha) < 7:
+        return False
+    # run_dir=None is the in-process self-test. A real log always passes the
+    # directory that contains post-guest.log, and the line must name it.
+    if run_dir is not None and Path(run_dir).name != run:
+        return False
+    return True
+
+
+def _sop_coverage_line(text, post_guest_text, run_dir=None):
+    """The host line that counts, or None. Serial lines are ignored.
+
+    Any host status=FAIL wins. A PASS counts only when it is the only host
+    line and its head, dirty, and run bind to this serial and this directory.
+    """
+    del text
+    lines = _host_coverage_lines(post_guest_text)
+    if not lines:
+        return None
+    if any("status=FAIL" in line for line in lines):
+        return next(line for line in lines if "status=FAIL" in line)
+    if len(lines) != 1:
+        return None
+    return lines[0]
+
+
+def _coverage_problems(text, post_guest_text, suite, summaries, run_dir=None):
+    """suite=sop cannot be accepted as PASS without a bound host SOP-COVERAGE line.
 
     smoke does not look at this line. A campaign that already says overall=FAIL
     keeps its existing reasons; the coverage gate applies when the guest claims PASS.
+    A line that lives only in the guest serial does not count.
     """
     if suite != "sop":
         return []
     if not any("overall=PASS" in line for line in summaries):
         return []
-    line = _sop_coverage_line(text, post_guest_text)
-    match = SOP_COVERAGE_RE.search(line or "")
-    if match is None or match.group(5) != "PASS":
+    line = _sop_coverage_line(text, post_guest_text, run_dir)
+    if line is None or "status=FAIL" in line:
         return ["coverage-missing"]
-    if any(match.group(index) == "missing" for index in range(1, 5)):
+    if not _coverage_binding_ok(line, text, run_dir):
         return ["coverage-missing"]
     return []
 
 
-def _hermes_coverage_line(text, post_guest_text, suite):
+def _hermes_coverage_line(text, post_guest_text, suite, run_dir=None):
     """Machine line for the SOP summary. Smoke output stays unchanged."""
     if suite != "sop":
         return None
-    line = _sop_coverage_line(text, post_guest_text)
-    match = SOP_COVERAGE_RE.search(line or "")
-    if match is None:
+    line = _sop_coverage_line(text, post_guest_text, run_dir)
+    match = SOP_COVERAGE_RE.match(line or "")
+    if match is None or not _coverage_binding_ok(line, text, run_dir):
         return "Hermes test-all coverage ut=missing it=missing st=missing formal=missing status=FAIL"
     return (
         "Hermes test-all coverage "
@@ -617,7 +662,7 @@ def _post_guest_problems(text, post_guest_text):
     return problems
 
 
-def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=None):
+def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=None, run_dir=None):
     """Missing finals, a failing count, or a contradiction. Empty means pass."""
     problems = []
     if POSIX_FINAL not in kept:
@@ -689,7 +734,7 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     problems.extend(_post_guest_problems(text, post_guest_text))
     problems.extend(_nested_qemu_problems(text))
     suite_name, _suite_err = resolve_suite(text, declared)
-    problems.extend(_coverage_problems(text, post_guest_text, suite_name, summaries))
+    problems.extend(_coverage_problems(text, post_guest_text, suite_name, summaries, run_dir))
     if profile_check is not None:
         problems.extend(
             _suite_problems(text, profile_check["iterations"], profile_check.get("suite"))
@@ -720,15 +765,24 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     return problems
 
 
-def summarize(serial_text, serial_bytes, diff_paths=None, profile_check=None, post_guest_text=None):
+def summarize(
+    serial_text,
+    serial_bytes,
+    diff_paths=None,
+    profile_check=None,
+    post_guest_text=None,
+    run_dir=None,
+):
     text = "\n".join(_strip_host_stamp(line) for line in serial_text.replace("\r", "").splitlines())
     kept = []
     for line in text.splitlines():
         if line.startswith(COUNT_PREFIXES):
             kept.append(line)
-    problems = _problems(kept, text, diff_paths, profile_check, post_guest_text)
+    problems = _problems(kept, text, diff_paths, profile_check, post_guest_text, run_dir)
     declared = profile_check.get("suite") if profile_check else None
-    coverage_line = _hermes_coverage_line(text, post_guest_text, resolve_suite(text, declared)[0])
+    coverage_line = _hermes_coverage_line(
+        text, post_guest_text, resolve_suite(text, declared)[0], run_dir
+    )
     if "missing-posixtest-final" in problems:
         kept.append("posixtest final missing")
     if "missing-sectest-92" in problems:
@@ -767,9 +821,9 @@ def load_serial(path):
 def _passing_serial():
     return (
         "utc=2026-01-01T00:00:00Z\n"
-        "git_head=abc\n"
+        "git_head=abc1234\n"
         "git_dirty=false\n"
-        "smros_commit=abc\n"
+        "smros_commit=abc1234\n"
         f"{POSIX_FINAL}\n"
         "NOTIFY-GATE SUMMARY attempts=1 late=0 values=1\n"
         "NOTIFY-GATE CAMPAIGN late=0 threshold=1\n"
@@ -891,8 +945,8 @@ def main():
             ),
             (
                 _passing_serial()
-                .replace("git_head=abc", "git_head=479b0b5")
-                .replace("smros_commit=abc", "smros_commit=479b0b5")
+                .replace("git_head=abc1234", "git_head=479b0b5")
+                .replace("smros_commit=abc1234", "smros_commit=479b0b5")
                 + 'SMROS_POSIX_EVENT {"smros_commit":"3bd7e4162ab2481a3674f7844d40364516163e24"}\n',
                 "posix-event-commit",
                 "3bd7e41 under git_head=479b0b5",
@@ -906,12 +960,12 @@ def main():
                 "CAMPAIGN late=5",
             ),
             (
-                _passing_serial().replace("smros_commit=abc", "smros_commit=abc-dirty"),
+                _passing_serial().replace("smros_commit=abc1234", "smros_commit=abc1234-dirty"),
                 "commit-dirty",
                 "dirty smros_commit",
             ),
             (
-                _passing_serial().replace("smros_commit=abc", "smros_commit=other"),
+                _passing_serial().replace("smros_commit=abc1234", "smros_commit=other"),
                 "commit-mismatch",
                 "smros_commit differs from git_head",
             ),
@@ -1003,8 +1057,8 @@ def main():
         def lag_rc(paths, extra="", git_head="head"):
             sample = (
                 _passing_serial()
-                .replace("git_head=abc", f"git_head={git_head}")
-                .replace("smros_commit=abc", f"smros_commit={git_head}")
+                .replace("git_head=abc1234", f"git_head={git_head}")
+                .replace("smros_commit=abc1234", f"smros_commit={git_head}")
                 + 'SMROS_POSIX_EVENT {"smros_commit":"0123456789abcdef0123456789abcdef01234567"}\n'
                 + extra
             )
@@ -1210,17 +1264,38 @@ def main():
         ):
             print("suite=sop PASS without SOP-COVERAGE was accepted", file=sys.stderr)
             return 1
-        sop_covered = sop_bare + (
+        host_pass = (
             "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS "
-            "log=coverage.log report=coverage.md\n"
+            "log=coverage.log report=coverage.md head=abc1234 dirty=false run=smp8\n"
         )
         if _coverage_problems(
-            sop_covered,
+            sop_bare,
+            host_pass,
+            "sop",
+            ["Hermes test-all summary overall=PASS"],
+            run_dir="target/pty-runs/smp8",
+        ):
+            print("suite=sop PASS with a bound host SOP-COVERAGE was rejected", file=sys.stderr)
+            return 1
+        forged = sop_bare + host_pass
+        if "coverage-missing" not in _coverage_problems(
+            forged,
             None,
             "sop",
             ["Hermes test-all summary overall=PASS"],
+            run_dir="target/pty-runs/smp8",
         ):
-            print("suite=sop PASS with SOP-COVERAGE was rejected", file=sys.stderr)
+            print("guest-forged SOP-COVERAGE was accepted", file=sys.stderr)
+            return 1
+        stale_head = host_pass.replace("head=abc1234", "head=bbbbbbb")
+        if "coverage-missing" not in _coverage_problems(
+            sop_bare,
+            stale_head,
+            "sop",
+            ["Hermes test-all summary overall=PASS"],
+            run_dir="target/pty-runs/smp8",
+        ):
+            print("stale-head SOP-COVERAGE was accepted", file=sys.stderr)
             return 1
         smoke_bare = _passing_serial() + "Hermes test-all suite=smoke iterations=10\n"
         if _coverage_problems(
@@ -1241,8 +1316,8 @@ def main():
         )
         injected_sample = (
             _passing_serial()
-            .replace("git_head=abc", "git_head=head")
-            .replace("smros_commit=abc", "smros_commit=head")
+            .replace("git_head=abc1234", "git_head=head")
+            .replace("smros_commit=abc1234", "smros_commit=head")
             + injected_event
         )
         _text, launcher_found = summarize(
@@ -1285,8 +1360,8 @@ def main():
         else:
             stale_sample = (
                 _passing_serial()
-                .replace("git_head=abc", f"git_head={head_short}")
-                .replace("smros_commit=abc", f"smros_commit={head_short}")
+                .replace("git_head=abc1234", f"git_head={head_short}")
+                .replace("smros_commit=abc1234", f"smros_commit={head_short}")
                 + f'SMROS_POSIX_EVENT {{"smros_commit":"{stale_event}"}}\n'
             )
             _text, stale_found = summarize(stale_sample, stale_sample.encode())
@@ -1344,15 +1419,22 @@ def main():
     text, raw = load_serial(path)
     post_guest_text = None
     post_guest_flag = _argv_value("--post-guest")
+    post_guest_path = None
     if post_guest_flag:
-        post_guest_text = pathlib.Path(post_guest_flag).read_text(encoding="utf-8", errors="replace")
+        post_guest_path = pathlib.Path(post_guest_flag)
+        post_guest_text = post_guest_path.read_text(encoding="utf-8", errors="replace")
+    run_dir = str(post_guest_path.parent) if post_guest_path is not None else str(path.parent)
     out = ROOT / "verification/logs/campaign-summary.txt"
     if profile_name is not None:
         seed = _argv_value("--seed") or "noseed"
         suite = resolve_suite(text, profile_check.get("suite"))[0] or "unknown"
         out = ROOT / "verification" / "logs" / f"summary-{suite}.txt"
     rendered, problems = summarize(
-        text, raw, profile_check=profile_check, post_guest_text=post_guest_text
+        text,
+        raw,
+        profile_check=profile_check,
+        post_guest_text=post_guest_text,
+        run_dir=run_dir,
     )
     out.write_text(rendered)
     print(out)

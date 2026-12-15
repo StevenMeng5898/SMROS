@@ -230,18 +230,17 @@ coverage-st:
 # SKT remains a QEMU milestone smoke because guest line coverage is not wired.
 coverage: coverage-host coverage-st
 
-# UT/IT/ST/formal coverage for one SOP. SOP_RUN_DIR is a hermes run directory.
-# Without it, the tool takes the locked QEMU fallback (make skt + make st)
-# and only after the rehearsal outbox is done. FORMAL_LOG must be a make verus
-# log from this HEAD; a different commit is formal=missing.
+# UT/IT/ST/formal coverage for one SOP. SOP_RUN_DIR is the hermes run directory
+# produced by typing `hermes test-all sop` in the guest. There is no QEMU
+# fallback. FORMAL_LOG must be a make verus log from this HEAD with
+# git_dirty=false; a different commit is formal=missing.
 sop-coverage:
 	@set -eu; \
-	args=""; \
-	if [ -n "$(SOP_RUN_DIR)" ]; then \
-		args="$$args --run-dir $(SOP_RUN_DIR)"; \
-	else \
-		args="$$args --qemu-fallback"; \
+	if [ -z "$(SOP_RUN_DIR)" ]; then \
+		echo "sop-coverage: SOP_RUN_DIR is required. Type \`hermes test-all sop\` in the guest shell, then rerun with SOP_RUN_DIR=<that run directory>." >&2; \
+		exit 2; \
 	fi; \
+	args="--run-dir $(SOP_RUN_DIR)"; \
 	if [ -n "$(FORMAL_LOG)" ]; then \
 		args="$$args --formal-log $(FORMAL_LOG)"; \
 	fi; \

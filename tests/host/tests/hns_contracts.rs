@@ -113,13 +113,8 @@ fn handle_namespace_no_bypass_of_wrappers() {
     let mut seen = 0usize;
     while let Some(at) = rest.find(".slots") {
         let after = &rest[at + ".slots".len()..];
-        let next = after.chars().next();
-        let allowed = matches!(
-            next,
-            Some('(' | ':' | ' ' | '>' | '<' | ',' | ';' | ')' | '\n' | '=')
-        );
         assert!(
-            allowed,
+            after.starts_with('('),
             "syscall.rs touches .slots directly near {}",
             &after[..after.len().min(48)]
         );
