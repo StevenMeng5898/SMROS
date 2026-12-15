@@ -12485,4 +12485,70 @@ fn verified_cap_model_revoke_mark(
     marked
 }
 
+fn verified_cap_model_reclaim(
+    nodes: &mut Vec<CapModelNode>,
+    slots: &Vec<CapShadowSlot>,
+    free_head: &mut u32,
+    subtree: &Vec<u32>,
+    fuel: usize,
+) -> (ok: bool)
+    requires
+        cm_inv_revoked(old(nodes)@, slots@, *old(free_head)),
+        forall|i: int|
+            0 <= i < old(nodes)@.len() && !(#[trigger] old(nodes)@[i]).present ==> old(nodes)@[i].state
+                == 0u8,
+    ensures
+        nodes@ == old(nodes)@,
+        *free_head == *old(free_head),
+        cm_inv_revoked(nodes@, slots@, *free_head),
+{
+    let ghost n0 = nodes@;
+    let ghost h0: u32 = *free_head;
+    let ok = smros_cap_model_reclaim_body!(
+        verus_exec_expr, nodes, free_head, subtree, fuel, reclaim_steps, cursor, victim, [
+            invariant
+                reclaim_steps <= fuel,
+                nodes@ == n0,
+                *free_head == h0,
+                cm_inv_revoked(nodes@, slots@, *free_head),
+                forall|i: int|
+                    0 <= i < nodes@.len() && !(#[trigger] nodes@[i]).present ==> nodes@[i].state == 0u8,
+            decreases (fuel - reclaim_steps) as int,
+        ], [
+            invariant
+                cursor <= subtree.len(),
+                nodes@ == n0,
+                *free_head == h0,
+                victim.is_none(),
+                cm_inv_revoked(nodes@, slots@, *free_head),
+                forall|i: int|
+                    0 <= i < nodes@.len() && !(#[trigger] nodes@[i]).present ==> nodes@[i].state == 0u8,
+            decreases (subtree.len() - cursor) as int,
+        ], [], node, [
+            proof {
+                let j = subtree@[cursor as int] as int;
+                assert(0 <= cursor < subtree.len());
+                assert(0 <= j < nodes@.len());
+                if nodes@[j].present {
+                    assert(nodes@[j].state == 2u8 ==> nodes@[j].slot_refs > 0 || nodes@[j].children > 0);
+                } else {
+                    assert(!nodes@[j].present);
+                    assert(nodes@[j].state == 0u8);
+                }
+                assert(node.state == nodes@[j].state);
+                assert(node.slot_refs == nodes@[j].slot_refs);
+                assert(node.children == nodes@[j].children);
+                assert(!(node.state == 2u8 && node.slot_refs == 0 && node.children == 0));
+            }
+        ], walk, [
+            decreases (nodes.len() - walk) as int,
+        ]
+    );
+    proof {
+        assert(nodes@ == n0);
+        assert(cm_inv_revoked(nodes@, slots@, *free_head));
+    }
+    ok
+}
+
 } // verus!

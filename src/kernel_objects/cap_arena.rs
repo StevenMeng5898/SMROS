@@ -536,7 +536,7 @@ impl CapArena {
         );
         let fuel = self.fuel();
         let reclaimed = smros_cap_model_reclaim_body!(
-            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, []
+            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, cursor, victim, [], [], [], node, [], walk, []
         );
         if !reclaimed {
             return Err(CapError::Corrupt);

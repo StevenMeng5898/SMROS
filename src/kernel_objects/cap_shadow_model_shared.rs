@@ -270,7 +270,7 @@ macro_rules! smros_cap_model_revoke_mark_body {
 // Free revoked nodes in `subtree` that have no refs and no children, then
 // cascade with the same ancestor step close uses. Returns false on fuel exhaustion.
 macro_rules! smros_cap_model_reclaim_body {
-    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, [$($inv:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, $cursor:ident, $victim:ident, [$($inv:tt)*], [$($inner_inv:tt)*], [$($inner_dec:tt)*], $node:ident, [$($scan:tt)*], $walk:ident, [$($walk_dec:tt)*]) => {
         $wrap!({
         let mut $steps: usize = 0;
         let mut corrupt = false;
@@ -279,21 +279,26 @@ macro_rules! smros_cap_model_reclaim_body {
             $($inv)*
         {
             $steps = $steps + 1;
-            let mut victim: Option<u32> = None;
-            let mut cursor: usize = 0;
-            while cursor < $subtree.len() && victim.is_none() && !corrupt {
-                let idx = $subtree[cursor];
-                cursor = cursor + 1;
-                if (idx as usize) >= $nodes.len() {
+            let mut $victim: Option<u32> = None;
+            let mut $cursor: usize = 0;
+            while $cursor < $subtree.len() && $victim.is_none() && !corrupt
+                $($inner_inv)*
+                $($inner_dec)*
+            {
+                if ($subtree[$cursor] as usize) >= $nodes.len() {
+                    $cursor = $cursor + 1;
                     corrupt = true;
                 } else {
-                    let node = $nodes[idx as usize];
-                    if node.state == 2u8 && node.slot_refs == 0 && node.children == 0 {
-                        victim = Some(idx);
+                    let idx = $subtree[$cursor];
+                    let $node = $nodes[$subtree[$cursor] as usize];
+                    $($scan)*
+                    $cursor = $cursor + 1;
+                    if $node.state == 2u8 && $node.slot_refs == 0 && $node.children == 0 {
+                        $victim = Some(idx);
                     }
                 }
             }
-            match victim {
+            match $victim {
                 None => {
                     progress = false;
                 }
@@ -308,9 +313,11 @@ macro_rules! smros_cap_model_reclaim_body {
                     }
                     let _pushed = smros_cap_model_clear_freed!($wrap, $nodes, idx as usize, $free_head);
                     let mut up = parent;
-                    let mut walk: usize = 0;
-                    while walk < $nodes.len() && up != 0xFFFF_FFFFu32 {
-                        walk = walk + 1;
+                    let mut $walk: usize = 0;
+                    while $walk < $nodes.len() && up != 0xFFFF_FFFFu32
+                        $($walk_dec)*
+                    {
+                        $walk = $walk + 1;
                         smros_cap_model_cascade_body!($wrap, $nodes, $free_head, up);
                     }
                 }
