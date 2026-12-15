@@ -516,10 +516,7 @@ pub fn last_fail_test_ids(out: &mut [u8]) -> usize {
 }
 
 pub fn last_timeout_test_id(out: &mut [u8]) -> usize {
-    let len = core::cmp::min(
-        LAST_TIMEOUT_TEST_LEN.load(Ordering::Acquire),
-        out.len(),
-    );
+    let len = core::cmp::min(LAST_TIMEOUT_TEST_LEN.load(Ordering::Acquire), out.len());
     for (index, slot) in out.iter_mut().enumerate().take(len) {
         *slot = LAST_TIMEOUT_TEST[index].load(Ordering::Relaxed);
     }
@@ -733,11 +730,7 @@ pub fn enforce_timeout() {
         .is_some_and(|task| task.tgid == crate::syscall::linux_process::LINUX_ROOT_PID);
     let root_live = crate::syscall::linux_task::root_has_live_task();
     let deadline = crate::syscall::linux_task::root_timeout_armed();
-    match posix_test_logic_shared::posix_timeout_disposition(
-        deadline,
-        current_is_root,
-        root_live,
-    ) {
+    match posix_test_logic_shared::posix_timeout_disposition(deadline, current_is_root, root_live) {
         posix_test_logic_shared::PosixTimeoutDisposition::Idle => {}
         posix_test_logic_shared::PosixTimeoutDisposition::CompleteOrphan => {
             complete_orphan_timeout();
@@ -2458,7 +2451,10 @@ mod tests {
             split_timeout_option(&["all", "timeout=30000"]),
             Ok((["all"].as_slice(), Some(30_000)))
         );
-        assert_eq!(split_timeout_option(&["all"]), Ok((["all"].as_slice(), None)));
+        assert_eq!(
+            split_timeout_option(&["all"]),
+            Ok((["all"].as_slice(), None))
+        );
         assert!(split_timeout_option(&["all", "timeout=0"]).is_err());
         assert!(split_timeout_option(&["test", "fork/18-1.c", "timeout=10ms"]).is_err());
         assert_eq!(parse_filter(&["all"]), Ok(PosixFilter::All));

@@ -9,7 +9,9 @@ fn repo_file(rel: &str) -> String {
 
 fn method_body(source: &str, name: &str) -> String {
     let needle = format!("fn {name}(");
-    let start = source.find(&needle).unwrap_or_else(|| panic!("missing {name}"));
+    let start = source
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing {name}"));
     let open = source[start..].find('{').unwrap() + start;
     let mut depth = 0usize;
     for (offset, byte) in source.as_bytes()[open..].iter().copied().enumerate() {
@@ -40,7 +42,10 @@ fn handle_namespace_wrappers_are_single_macro_calls() {
     }
     for name in ["transfer_to", "transfer_within"] {
         let body = method_body(&source, name);
-        assert!(body.contains("smros_hns_transfer") && body.contains("check_body!"), "{name}");
+        assert!(
+            body.contains("smros_hns_transfer") && body.contains("check_body!"),
+            "{name}"
+        );
         assert!(body.contains("commit_body!"), "{name}");
         assert_eq!(body.matches("smros_plain_expr").count(), 2, "{name}");
         for token in ["while ", "for ", "loop", "if ", "match "] {
@@ -69,9 +74,17 @@ fn handle_namespace_shared_file_has_no_methods() {
 
 fn ensures_of(source: &str, name: &str) -> String {
     let needle = format!("fn {name}");
-    let start = source.find(&needle).unwrap_or_else(|| panic!("missing {name}"));
-    let ens = source[start..].find("ensures").unwrap_or_else(|| panic!("{name} has no ensures")) + start;
-    let open = source[ens..].find('{').unwrap_or_else(|| panic!("{name} has no body")) + ens;
+    let start = source
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    let ens = source[start..]
+        .find("ensures")
+        .unwrap_or_else(|| panic!("{name} has no ensures"))
+        + start;
+    let open = source[ens..]
+        .find('{')
+        .unwrap_or_else(|| panic!("{name} has no body"))
+        + ens;
     source[ens..open].to_string()
 }
 
