@@ -290,6 +290,12 @@ impl ThreadStack {
     }
 }
 
+/// `[base, end)` of the scheduler thread currently running on this CPU.
+pub(crate) fn current_kernel_stack_range() -> Option<(usize, usize)> {
+    let scheduler = crate::kernel_objects::scheduler::scheduler();
+    scheduler.kernel_stack_range(scheduler.current().0)
+}
+
 impl Drop for ThreadStack {
     fn drop(&mut self) {
         if !self.ptr.is_null() {

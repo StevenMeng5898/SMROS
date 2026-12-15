@@ -15,6 +15,7 @@ use super::{linux_process, linux_task, syscall_logic, SysError};
 
 include!("linux_process_memory_logic_shared.rs");
 include!("linux_runtime_lock_shared.rs");
+include!("kernel_resident_range_logic_shared.rs");
 
 static LINUX_MEMORY_GENERATION: AtomicUsize = AtomicUsize::new(0);
 const LINUX_SHARED_FILE_PAGE_CACHE_LIMIT: usize = 64;
@@ -2876,10 +2877,42 @@ fn kernel_resident_copy_allowed(address: usize, len: usize) -> bool {
     // space on that scheduler thread, so walking user mappings returns ESRCH.
     // An EL0 entry must not use that raw path, even when current_pid() fails
     // after the thread was scheduled out.
+    //
+    // HB8-004: a failed pid lookup is not enough. The span must sit inside a
+    // named resident range (kernel image, or this thread's kernel stack).
     if el0_entry_forbids_raw_copy() {
         return false;
     }
-    syscall_logic::user_buffer_valid(address, len) && linux_process::current_pid().is_err()
+    if linux_process::current_pid().is_ok() {
+        return false;
+    }
+    kernel_resident_range_contains(address, len, &kernel_resident_ranges())
+}
+
+/// Named `[base, end)` ranges a kernel thread may raw-copy.
+///
+/// The image is `[_start, __kernel_end)` from linker/kernel.ld (heap and the
+/// boot stack sit before `__kernel_end`). Scheduler thread stacks are heap
+/// allocations recorded on the TCB, listed separately so the allow is a
+/// stack bound and not "any non-zero pointer".
+fn kernel_resident_ranges() -> [(usize, usize); 2] {
+    let image = kernel_image_resident_range();
+    let stack = crate::kernel_lowlevel::thread::current_kernel_stack_range().unwrap_or((0, 0));
+    [image, stack]
+}
+
+fn kernel_image_resident_range() -> (usize, usize) {
+    unsafe extern "C" {
+        static _start: u8;
+        static __kernel_end: u8;
+    }
+    let start = core::ptr::addr_of!(_start) as usize;
+    let end = core::ptr::addr_of!(__kernel_end) as usize;
+    if end > start {
+        (start, end)
+    } else {
+        (0, 0)
+    }
 }
 
 fn in_process_kernel_copy_allowed(address: usize, len: usize) -> bool {
@@ -2953,6 +2986,14 @@ pub(crate) fn copy_from_current(address: usize, out: &mut [u8]) -> Result<(), Sy
     if in_process_kernel_copy_allowed(address, out.len()) {
         return el0_direct_copy_from(address, out);
     }
+    // HB8-004, aarch64 only: a kernel thread with no Linux pid used to
+    // raw-copy any non-zero pointer. A span outside the resident whitelist
+    // fails as EFAULT instead of ESRCH or an EL1 translation fault.
+    // Other architectures keep the previous with_current error.
+    #[cfg(target_arch = "aarch64")]
+    if kernel_thread_without_pid() {
+        return Err(SysError::EFAULT);
+    }
     with_current(|memory| memory.copy_from_user(address, out)).map_err(el0_translation_error)
 }
 
@@ -2974,7 +3015,16 @@ pub(crate) fn copy_to_current(address: usize, bytes: &[u8]) -> Result<(), SysErr
     if in_process_kernel_copy_allowed(address, bytes.len()) {
         return el0_direct_copy_to(address, bytes);
     }
+    // HB8-004, aarch64 only: same EFAULT mapping as copy_from_current.
+    #[cfg(target_arch = "aarch64")]
+    if kernel_thread_without_pid() {
+        return Err(SysError::EFAULT);
+    }
     with_current(|memory| memory.copy_to_user(address, bytes)).map_err(el0_translation_error)
+}
+
+fn kernel_thread_without_pid() -> bool {
+    !el0_entry_forbids_raw_copy() && linux_process::current_pid().is_err()
 }
 
 pub(crate) fn ensure_dispatch_memory(pid: usize) -> Result<(), SysError> {
