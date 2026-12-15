@@ -14383,6 +14383,7 @@ fn verified_cap_arena_op_revoke(
         *free_head == *old(free_head),
         ok,
         ok ==> cm_inv_revoked(nodes@, slots@, *free_head),
+        ok ==> !cm_corrupt_kept(nodes@, slots@, *free_head, subtree@),
         !ok ==> cm_corrupt_kept(nodes@, slots@, *free_head, subtree@),
         cm_outside_kept(old(nodes)@, nodes@, subtree@),
         !ok ==> cm_outside_kept(old(nodes)@, nodes@, subtree@),
@@ -14789,6 +14790,9 @@ fn verified_cap_arena_op_revoke(
     }
     proof {
         assert(cm_inv_revoked(nodes@, slots@, *free_head));
+        reveal(cm_reclaim_ok);
+        assert(forall|i: int| 0 <= i < nodes@.len() && (#[trigger] nodes@[i]).present ==> !cm_empty_revoked(nodes@[i]));
+        assert(!cm_corrupt_kept(nodes@, slots@, *free_head, subtree@));
         assert(nodes@ == n_rec);
         assert(*free_head == h0);
         assert(cm_reclaim_kept(marked_nodes, nodes@));
