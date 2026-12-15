@@ -12073,7 +12073,7 @@ fn verified_cap_alpha_project_exec(
 {
     let ghost nnodes = nodes@;
     let ghost nrows = rows@;
-    let ok = smros_cap_arena_project_call!(verus_exec_expr, nodes, rows, slots, i, failed, [
+    let ok = smros_cap_alpha_project_body!(verus_exec_expr, nodes, rows, slots, i, failed, [
         invariant
             i <= rows.len(),
             nodes@ == nnodes,
@@ -12120,7 +12120,7 @@ fn verified_cap_alpha_writeback_exec(
         ok ==> rows@.len() == slots@.len()
             && forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
 {
-    let ok = smros_cap_arena_writeback_call!(verus_exec_expr, rows, slots, p, wb_failed, [
+    let ok = smros_cap_alpha_writeback_body!(verus_exec_expr, rows, slots, p, wb_failed, [
         let ghost rows0 = rows@;
     ], [
         let ghost pad_base: int = rows@.len() as int;
@@ -12204,7 +12204,7 @@ fn verified_cap_rebuild_links_preserves_inv(
 {
     let ghost n0 = nodes@;
     let ghost slot_view = slots@;
-    smros_cap_arena_rebuild_call!(verus_exec_expr, nodes, i, [
+    smros_cap_rebuild_links_body!(verus_exec_expr, nodes, i, [
         invariant
             i <= nodes.len(),
             nodes@.len() == n0.len(),
@@ -13379,6 +13379,19 @@ fn verified_cap_model_reclaim(
         assert(cm_inv_revoked(nodes@, slots@, *free_head));
     }
     ok
+}
+
+fn verified_cap_model_cascade_step(
+    nodes: &mut Vec<CapModelNode>,
+    free_head: &mut u32,
+    mut up: u32,
+)
+    requires
+        up == 0xFFFF_FFFFu32,
+    ensures
+        up == 0xFFFF_FFFFu32,
+{
+    smros_cap_model_cascade_body!(verus_exec_expr, nodes, free_head, up);
 }
 
 } // verus!
