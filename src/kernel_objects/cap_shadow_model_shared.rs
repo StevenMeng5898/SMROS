@@ -408,42 +408,54 @@ macro_rules! smros_cap_model_transfer_body {
 // ---------------------------------------------------------------- fork
 // Appends one CAP_NONE slot per parent slot, owned by the child. The arena
 // is not an argument: fork does not derive. M4-3 shadow mode, not M4-4.
+// A child that already owns a row is rejected before any append. That keeps
+// (pid, handle) unique even when a child row would copy a parent handle.
 macro_rules! smros_cap_model_fork_body {
-    ($wrap:ident, $slots:expr, $parent_pid:expr, $child_pid:expr, $i:ident, [$($inv:tt)*], $j:ident, [$($inv2:tt)*], $count:ident, $need:ident, [$($proof:tt)*]) => {
+    ($wrap:ident, $slots:expr, $parent_pid:expr, $child_pid:expr, $i:ident, [$($inv:tt)*], [$($ipre:tt)*], [$($iproof:tt)*], $j:ident, [$($inv2:tt)*], [$($jpre:tt)*], $s:ident, [$($jmid:tt)*], $count:ident, $need:ident, $child_seen:ident, [$($between:tt)*], [$($proof:tt)*], [$($after:tt)*]) => {
         $wrap!({
             let $count = $slots.len();
             let mut $need: usize = 0;
+            let mut $child_seen: bool = false;
             let mut $i: usize = 0;
             while $i < $slots.len()
                 $($inv)*
             {
+                $($ipre)*
+                if $slots[$i].pid == $child_pid {
+                    $child_seen = true;
+                }
                 if $slots[$i].pid == $parent_pid {
                     $need = $need + 1;
                 }
                 $i = $i + 1;
+                $($iproof)*
             }
-            if $parent_pid == $child_pid || $slots.try_reserve($need).is_err() {
+            if $parent_pid == $child_pid || $child_seen || $slots.try_reserve($need).is_err() {
                 false
             } else {
+                $($between)*
                 let mut $j: usize = 0;
                 while $j < $count
                     $($inv2)*
                 {
-                    let s = $slots[$j];
-                    if s.pid == $parent_pid {
+                    $($jpre)*
+                    let $s = $slots[$j];
+                    $($jmid)*
+                    if $s.pid == $parent_pid {
                         $slots.push(CapShadowSlot {
                             pid: $child_pid,
-                            handle: s.handle,
+                            handle: $s.handle,
                             cap: 0,
-                            koid: s.koid,
-                            object: s.object,
-                            otype: s.otype,
-                            rights: s.rights,
+                            koid: $s.koid,
+                            object: $s.object,
+                            otype: $s.otype,
+                            rights: $s.rights,
                         });
                     }
                     $j = $j + 1;
                     $($proof)*
                 }
+                $($after)*
                 true
             }
         })

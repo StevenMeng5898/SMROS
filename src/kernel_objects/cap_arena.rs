@@ -645,7 +645,7 @@ impl CapArena {
             return Err(CapError::NoMemory);
         }
         let forked = smros_cap_model_fork_body!(
-            smros_plain_expr, slots, parent_pid, child_pid, i, [], j, [], count, need, []
+            smros_plain_expr, slots, parent_pid, child_pid, i, [], [], [], j, [], [], s, [], count, need, child_seen, [], [], []
         );
         if !forked {
             return Err(CapError::BadState);

@@ -5544,6 +5544,231 @@ pub open spec fn cm_parent_prefix(slots: Seq<CapShadowSlot>, pid: u32, hi: int) 
     }
 }
 
+pub open spec fn cm_child_of(s: CapShadowSlot, child_pid: u32) -> CapShadowSlot {
+    CapShadowSlot {
+        pid: child_pid,
+        handle: s.handle,
+        cap: 0,
+        koid: s.koid,
+        object: s.object,
+        otype: s.otype,
+        rights: s.rights,
+    }
+}
+
+pub open spec fn cm_strictly_increasing(src: Seq<int>) -> bool {
+    forall|a: int, b: int| 0 <= a < b < src.len() ==> #[trigger] src[a] < #[trigger] src[b]
+}
+
+proof fn lemma_fork_parent_prefix_step(slots: Seq<CapShadowSlot>, pid: u32, hi: int)
+    requires
+        0 < hi <= slots.len(),
+    ensures
+        cm_parent_prefix(slots, pid, hi)
+            == cm_parent_prefix(slots, pid, hi - 1)
+                + if slots[hi - 1].pid == pid { 1int } else { 0int },
+{
+    reveal_with_fuel(cm_parent_prefix, 2);
+}
+
+proof fn lemma_fork_src_push_increasing(src: Seq<int>, next: int)
+    requires
+        cm_strictly_increasing(src),
+        forall|k: int| 0 <= k < src.len() ==> #[trigger] src[k] < next,
+    ensures
+        cm_strictly_increasing(src.push(next)),
+{
+    let src2 = src.push(next);
+    assert forall|a: int, b: int| 0 <= a < b < src2.len() implies #[trigger] src2[a] < #[trigger] src2[b] by {
+        if b < src.len() {
+            assert(src2[a] == src[a]);
+            assert(src2[b] == src[b]);
+        } else {
+            assert(b == src.len());
+            assert(src2[b] == next);
+            assert(src2[a] == src[a]);
+        }
+    };
+}
+
+proof fn lemma_fork_shadow_keys(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>)
+    requires
+        cm_shadow(nodes, slots),
+    ensures
+        cm_keys_unique_below(slots, slots.len() as int),
+{
+    assert forall|a: int, b: int| 0 <= a < b < slots.len() implies
+        !((#[trigger] slots[a]).pid == (#[trigger] slots[b]).pid && slots[a].handle == slots[b].handle) by {
+        assert(slots[a].pid == slots[a].pid);
+        assert(slots[b].pid == slots[b].pid);
+    };
+}
+
+proof fn lemma_fork_kids_unique(
+    s0: Seq<CapShadowSlot>,
+    src: Seq<int>,
+    kids: Seq<CapShadowSlot>,
+    parent_pid: u32,
+    child_pid: u32,
+)
+    requires
+        cm_keys_unique_below(s0, s0.len() as int),
+        cm_strictly_increasing(src),
+        kids.len() == src.len(),
+        forall|k: int|
+            0 <= k < src.len() ==> 0 <= src[k] < s0.len() && s0[src[k]].pid == parent_pid
+                && #[trigger] kids[k] == cm_child_of(s0[src[k]], child_pid),
+    ensures
+        cm_keys_unique_below(kids, kids.len() as int),
+{
+    assert forall|a: int, b: int| 0 <= a < b < kids.len() implies
+        !((#[trigger] kids[a]).pid == (#[trigger] kids[b]).pid && kids[a].handle == kids[b].handle) by {
+        assert(0 <= a < b < src.len());
+        assert(src[a] < src[b]);
+        assert(kids[a] == cm_child_of(s0[src[a]], child_pid));
+        assert(kids[b] == cm_child_of(s0[src[b]], child_pid));
+        assert(s0[src[a]].pid == parent_pid);
+        assert(s0[src[b]].pid == parent_pid);
+        assert(s0[src[a]].pid == s0[src[b]].pid);
+        assert(0 <= src[a] < src[b] < s0.len());
+        assert(kids[a].handle == s0[src[a]].handle);
+        assert(kids[b].handle == s0[src[b]].handle);
+    };
+}
+
+proof fn lemma_fork_keys_unique_concat(s0: Seq<CapShadowSlot>, kids: Seq<CapShadowSlot>, child_pid: u32)
+    requires
+        cm_keys_unique_below(s0, s0.len() as int),
+        cm_keys_unique_below(kids, kids.len() as int),
+        forall|t: int| 0 <= t < s0.len() ==> (#[trigger] s0[t]).pid != child_pid,
+        forall|k: int| 0 <= k < kids.len() ==> (#[trigger] kids[k]).pid == child_pid,
+    ensures
+        cm_keys_unique_below(s0 + kids, (s0.len() + kids.len()) as int),
+{
+    let s1 = s0 + kids;
+    assert(s1.len() == s0.len() + kids.len());
+    assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+        !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+        if b < s0.len() {
+            assert(s1[a] == s0[a]);
+            assert(s1[b] == s0[b]);
+        } else if a >= s0.len() {
+            let ia = a - s0.len();
+            let ib = b - s0.len();
+            assert(0 <= ia < ib);
+            assert(ib < kids.len());
+            assert(s1[a] == kids[ia]);
+            assert(s1[b] == kids[ib]);
+        } else {
+            let ib = b - s0.len();
+            assert(0 <= ib < kids.len());
+            assert(s1[a] == s0[a]);
+            assert(s1[b] == kids[ib]);
+            assert(s0[a].pid != child_pid);
+            assert(kids[ib].pid == child_pid);
+        }
+    };
+}
+
+proof fn lemma_fork_keeps_i3(nodes: Seq<CapModelNode>, s0: Seq<CapShadowSlot>, kids: Seq<CapShadowSlot>)
+    requires
+        cm_i3(nodes, s0),
+        cm_shadow(nodes, s0),
+        nodes.len() <= 0xFFFF_FFFEint,
+        forall|k: int| 0 <= k < kids.len() ==> (#[trigger] kids[k]).cap == 0,
+    ensures
+        cm_i3(nodes, s0 + kids),
+{
+    let s1 = s0 + kids;
+    assert(s1.len() == s0.len() + kids.len());
+    assert forall|t: int| 0 <= t < s0.len() implies s1[t].cap == s0[t].cap by {
+        assert(s1[t] == s0[t]);
+    };
+    assert forall|t: int| s0.len() <= t < s1.len() implies (#[trigger] s1[t]).cap == 0 by {
+        assert(s1[t] == kids[t - s0.len()]);
+    };
+    assert forall|p: int| 0 <= p < nodes.len() && (#[trigger] nodes[p]).present implies
+        nodes[p].children as int == cm_child_count(nodes, p, nodes.len() as int) by {};
+    assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present implies
+        nodes[i].state == 1u8 || nodes[i].state == 2u8 || nodes[i].state == 3u8 by {};
+    assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present implies
+        nodes[i].slot_refs as int == cm_refs(s1, cm_id(i, nodes[i].gen), s1.len() as int) by {
+        let id = cm_id(i, nodes[i].gen);
+        lemma_cm_refs_same(s1, s0, id, s0.len() as int);
+        assert(0 <= i && i < 0xFFFF_FFFEint);
+        assert(id != 0) by {
+            assert(id as int == (i + 1) * 0x1_0000_0000int + nodes[i].gen as int);
+            assert((i + 1) * 0x1_0000_0000int >= 0x1_0000_0000int) by (nonlinear_arith)
+                requires i >= 0;
+        };
+        lemma_cm_refs_skip_zero(s1, id, s0.len() as int, s1.len() as int);
+        assert(nodes[i].slot_refs as int == cm_refs(s0, id, s0.len() as int));
+    };
+    assert forall|i: int| 0 <= i < nodes.len() && !(#[trigger] nodes[i]).present implies
+        cm_refs(s1, cm_id(i, nodes[i].gen), s1.len() as int) == 0 by {
+        let id = cm_id(i, nodes[i].gen);
+        lemma_cm_refs_same(s1, s0, id, s0.len() as int);
+        lemma_cm_refs_zero_absent(s0, nodes, i, s0.len() as int);
+        assert(id != 0) by {
+            assert(id as int == (i + 1) * 0x1_0000_0000int + nodes[i].gen as int);
+            assert((i + 1) * 0x1_0000_0000int >= 0x1_0000_0000int) by (nonlinear_arith)
+                requires i >= 0;
+        };
+        lemma_cm_refs_skip_zero(s1, id, s0.len() as int, s1.len() as int);
+        assert(cm_child_count(nodes, i, nodes.len() as int) == 0);
+        assert(nodes.len() <= 0xFFFF_FFFEusize);
+    };
+    assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies
+        s1[s].cap / 0x1_0000_0000u64 >= 1 && s1[s].cap / 0x1_0000_0000u64 <= nodes.len() by {
+        if s >= s0.len() {
+            assert(s1[s].cap == 0);
+        }
+        assert(s < s0.len());
+        assert(s1[s] == s0[s]);
+    };
+}
+
+proof fn lemma_fork_keeps_shadow(
+    nodes: Seq<CapModelNode>,
+    s0: Seq<CapShadowSlot>,
+    kids: Seq<CapShadowSlot>,
+    child_pid: u32,
+)
+    requires
+        cm_shadow(nodes, s0),
+        cm_keys_unique_below(s0 + kids, (s0.len() + kids.len()) as int),
+        forall|k: int| 0 <= k < kids.len() ==> (#[trigger] kids[k]).cap == 0,
+    ensures
+        cm_shadow(nodes, s0 + kids),
+{
+    let s1 = s0 + kids;
+    assert forall|t: int| s0.len() <= t < s1.len() implies (#[trigger] s1[t]).cap == 0 by {
+        assert(s1[t] == kids[t - s0.len()]);
+    };
+    assert forall|s: int| 0 <= s < s1.len() && (#[trigger] s1[s]).cap != 0 implies {
+        let k = (s1[s].cap / 0x1_0000_0000u64) - 1;
+        &&& s1[s].cap / 0x1_0000_0000u64 >= 1
+        &&& k < nodes.len()
+        &&& cm_live(nodes[k])
+        &&& nodes[k].gen as u64 == s1[s].cap % 0x1_0000_0000u64
+        &&& nodes[k].koid == s1[s].koid
+        &&& nodes[k].object == s1[s].object
+        &&& nodes[k].otype == s1[s].otype
+        &&& nodes[k].rights == s1[s].rights
+        &&& nodes[k].owner == s1[s].pid
+    } by {
+        if s >= s0.len() {
+            assert(s1[s].cap == 0);
+        }
+        assert(s < s0.len());
+        assert(s1[s] == s0[s]);
+    };
+    assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+        !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+        assert(cm_keys_unique_below(s1, s1.len() as int));
+    };
+}
+
 fn verified_cap_model_fork(
     nodes: &Vec<CapModelNode>,
     slots: &mut Vec<CapShadowSlot>,
@@ -5579,7 +5804,7 @@ fn verified_cap_model_fork(
                 forall|t: int| 0 <= t < slots@.len() ==> slots@[t] == s0[t],
                 need as int == i as int,
             decreases slots.len() - i,
-        ], j, [
+        ], [], [], j, [
             invariant
                 j <= count,
                 count == s0.len(),
@@ -5594,7 +5819,7 @@ fn verified_cap_model_fork(
                     && slots@[count as int + t].otype == s0[t].otype
                     && slots@[count as int + t].rights == s0[t].rights,
             decreases count - j,
-        ], count, need, []);
+        ], [], s, [], count, need, child_seen, [], [], []);
     if ok {
         proof {
             let s1 = slots@;
@@ -5700,6 +5925,228 @@ fn verified_cap_model_fork(
             }
         }
     }
+    ok
+}
+
+fn verified_cap_model_fork_global(
+    nodes: &Vec<CapModelNode>,
+    slots: &mut Vec<CapShadowSlot>,
+    free_head: u32,
+    parent_pid: u32,
+    child_pid: u32,
+) -> (ok: bool)
+    requires
+        cm_inv(nodes@, old(slots)@, free_head),
+        nodes@.len() <= 0xFFFF_FFFEint,
+    ensures
+        !ok ==> slots@ == old(slots)@,
+        ok ==> cm_inv(nodes@, slots@, free_head),
+        ok ==> forall|t: int| 0 <= t < old(slots)@.len() ==> (#[trigger] slots@[t]) == old(slots)@[t],
+{
+    let ghost s0 = slots@;
+    let ghost mut src: Seq<int> = Seq::empty();
+    let ghost mut kids: Seq<CapShadowSlot> = Seq::empty();
+    let ok = smros_cap_model_fork_body!(
+        verus_exec_expr, slots, parent_pid, child_pid, i, [
+            invariant
+                i <= slots.len(),
+                slots@ == s0,
+                need <= i,
+                need as int == cm_parent_prefix(s0, parent_pid, i as int),
+                !child_seen ==> forall|t: int| 0 <= t < i as int ==> (#[trigger] s0[t]).pid != child_pid,
+            decreases slots.len() - i,
+        ], [
+            let ghost i0: int = i as int;
+            let ghost need0: int = need as int;
+            let ghost seen0: bool = child_seen;
+            proof {
+                assert(i < slots.len());
+                assert(need <= i);
+                assert(need < usize::MAX);
+                assert(slots@[i0] == s0[i0]);
+                assert(need0 == cm_parent_prefix(s0, parent_pid, i0));
+            }
+        ], [
+            proof {
+                assert(i as int == i0 + 1);
+                lemma_fork_parent_prefix_step(s0, parent_pid, i as int);
+                assert(child_seen == (seen0 || s0[i0].pid == child_pid));
+                if s0[i0].pid == parent_pid {
+                    assert(need as int == need0 + 1);
+                } else {
+                    assert(need as int == need0);
+                }
+                assert(need as int == cm_parent_prefix(s0, parent_pid, i as int));
+                assert(need as int <= i as int);
+                if !child_seen {
+                    assert(!seen0);
+                    assert(s0[i0].pid != child_pid);
+                    assert forall|t: int| 0 <= t < i as int implies (#[trigger] s0[t]).pid != child_pid by {
+                        if t < i0 {
+                            assert(s0[t].pid != child_pid);
+                        } else {
+                            assert(t == i0);
+                        }
+                    };
+                }
+            }
+        ], j, [
+            invariant
+                j <= count,
+                count as int == s0.len(),
+                slots@ == s0 + kids,
+                kids.len() == src.len(),
+                cm_strictly_increasing(src),
+                forall|k: int|
+                    #![trigger src[k]]
+                    #![trigger kids[k]]
+                    0 <= k < src.len() ==> 0 <= src[k] < j as int && s0[src[k]].pid == parent_pid
+                        && kids[k] == cm_child_of(s0[src[k]], child_pid),
+                forall|t: int| 0 <= t < s0.len() ==> (#[trigger] s0[t]).pid != child_pid,
+                slots@.len() == s0.len() + kids.len(),
+                count <= slots.len(),
+                !child_seen,
+            decreases count - j,
+        ], [
+            let ghost slots_before = slots@;
+            let ghost kids_before = kids;
+            let ghost src_before = src;
+            let ghost j_before: int = j as int;
+            proof {
+                assert(j < count);
+                assert(count <= slots.len());
+                assert(j < slots.len());
+                assert(slots_before == s0 + kids_before);
+                assert(j_before < s0.len());
+                assert(slots_before[j_before] == s0[j_before]);
+                assert(src == src_before);
+                assert(kids == kids_before);
+                assert(j as int == j_before);
+                assert(cm_strictly_increasing(src_before));
+                assert forall|k: int| 0 <= k < src_before.len() implies
+                    0 <= #[trigger] src_before[k] < j_before
+                    && s0[src_before[k]].pid == parent_pid
+                    && kids_before[k] == cm_child_of(s0[src_before[k]], child_pid) by {
+                    assert(src[k] == src_before[k]);
+                    assert(kids[k] == kids_before[k]);
+                    assert(0 <= src[k] < j as int);
+                    assert(kids[k] == cm_child_of(s0[src[k]], child_pid));
+                };
+            }
+        ], s, [
+            proof {
+                assert(s == slots_before[j_before]);
+                assert(s == s0[j_before]);
+            }
+        ], count, need, child_seen, [
+            proof {
+                assert(!child_seen);
+                assert(i == slots.len());
+                assert(slots@ == s0);
+                assert(count as int == s0.len());
+                assert forall|t: int| 0 <= t < s0.len() implies (#[trigger] s0[t]).pid != child_pid by {};
+                assert(src == Seq::<int>::empty());
+                assert(kids == Seq::<CapShadowSlot>::empty());
+                assert(s0 + kids == s0);
+                assert(cm_strictly_increasing(src)) by {
+                    assert forall|a: int, b: int| 0 <= a < b < src.len() implies #[trigger] src[a] < #[trigger] src[b] by {};
+                };
+            }
+        ], [
+            proof {
+                assert(j as int == j_before + 1);
+                if s.pid == parent_pid {
+                    assert(s0[j_before].pid == parent_pid);
+                    assert(cm_child_of(s0[j_before], child_pid) == CapShadowSlot {
+                        pid: child_pid,
+                        handle: s.handle,
+                        cap: 0,
+                        koid: s.koid,
+                        object: s.object,
+                        otype: s.otype,
+                        rights: s.rights,
+                    });
+                    assert(slots@ == slots_before.push(cm_child_of(s0[j_before], child_pid)));
+                    assert((s0 + kids_before).push(cm_child_of(s0[j_before], child_pid))
+                        == s0 + kids_before.push(cm_child_of(s0[j_before], child_pid)));
+                    src = src_before.push(j_before);
+                    kids = kids_before.push(cm_child_of(s0[j_before], child_pid));
+                    assert(slots@ == s0 + kids);
+                    lemma_fork_src_push_increasing(src_before, j_before);
+                    assert(cm_strictly_increasing(src));
+                    assert forall|k: int| 0 <= k < src.len() implies
+                        0 <= src[k] < j as int && s0[src[k]].pid == parent_pid
+                        && #[trigger] kids[k] == cm_child_of(s0[src[k]], child_pid) by {
+                        if k < src_before.len() {
+                            assert(src[k] == src_before[k]);
+                            assert(kids[k] == kids_before[k]);
+                            assert(src_before[k] < j_before);
+                            assert(kids_before[k] == cm_child_of(s0[src_before[k]], child_pid));
+                            assert(j_before < j as int);
+                        } else {
+                            assert(k == src_before.len());
+                            assert(src[k] == j_before);
+                            assert(0 <= j_before < j as int);
+                            assert(s0[j_before].pid == parent_pid);
+                            assert(kids[k] == cm_child_of(s0[j_before], child_pid));
+                        }
+                    };
+                    assert(kids.len() == src.len());
+                    assert(slots@.len() == s0.len() + kids.len());
+                } else {
+                    assert(s0[j_before].pid != parent_pid);
+                    assert(slots@ == slots_before);
+                    assert(src == src_before);
+                    assert(kids == kids_before);
+                    assert(slots@ == s0 + kids);
+                    assert forall|k: int| 0 <= k < src.len() implies
+                        0 <= src[k] < j as int && s0[src[k]].pid == parent_pid
+                        && #[trigger] kids[k] == cm_child_of(s0[src[k]], child_pid) by {
+                        assert(src[k] == src_before[k]);
+                        assert(kids[k] == kids_before[k]);
+                        assert(src_before[k] < j_before);
+                        assert(kids_before[k] == cm_child_of(s0[src_before[k]], child_pid));
+                        assert(j_before < j as int);
+                    };
+                }
+            }
+        ], [
+            proof {
+                assert(j == count);
+                assert(slots@ == s0 + kids);
+                assert(kids.len() == src.len());
+                assert(cm_strictly_increasing(src));
+                assert forall|k: int| 0 <= k < src.len() implies
+                    0 <= #[trigger] src[k] < s0.len() && s0[src[k]].pid == parent_pid
+                    && kids[k] == cm_child_of(s0[src[k]], child_pid) by {
+                    assert(src[k] < j as int);
+                    assert(j == count);
+                    assert(count as int == s0.len());
+                    assert(kids[k] == cm_child_of(s0[src[k]], child_pid));
+                };
+                assert forall|k: int| 0 <= k < kids.len() implies (#[trigger] kids[k]).cap == 0 by {
+                    assert(kids[k] == cm_child_of(s0[src[k]], child_pid));
+                };
+                assert forall|k: int| 0 <= k < kids.len() implies (#[trigger] kids[k]).pid == child_pid by {
+                    assert(kids[k] == cm_child_of(s0[src[k]], child_pid));
+                };
+                assert forall|t: int| 0 <= t < s0.len() implies (#[trigger] s0[t]).pid != child_pid by {};
+                lemma_fork_shadow_keys(nodes@, s0);
+                lemma_fork_kids_unique(s0, src, kids, parent_pid, child_pid);
+                lemma_fork_keys_unique_concat(s0, kids, child_pid);
+                lemma_fork_keeps_i3(nodes@, s0, kids);
+                lemma_fork_keeps_shadow(nodes@, s0, kids, child_pid);
+                assert(cm_i1(nodes@));
+                assert(cm_i2(nodes@));
+                assert(cm_free_ok(nodes@, free_head));
+                assert(cm_inv(nodes@, s0 + kids, free_head));
+                assert(slots@ == s0 + kids);
+                assert forall|t: int| 0 <= t < s0.len() implies slots@[t] == s0[t] by {
+                    assert(slots@[t] == (s0 + kids)[t]);
+                };
+            }
+        ]
+    );
     ok
 }
 
@@ -8959,11 +9406,8 @@ fn verified_cap_arena_op_fork(
     requires
         old(nodes).len() <= 0xFFFF_FFFEint,
         cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
-        parent_pid != child_pid,
-        forall|s: int| 0 <= s < old(rows)@.len() ==> (#[trigger] old(rows)@[s]).pid == parent_pid,
     ensures
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
-        ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() * 2,
         !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost rows0 = rows@;
@@ -8981,12 +9425,10 @@ fn verified_cap_arena_op_fork(
     }
     proof {
         assert(slots@ == alpha_slots(nodes@, rows@));
-        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
-        assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid == parent_pid by {
-            assert(slots@[s].pid == rows@[s].pid);
-        };
+        assert(cm_inv(nodes@, slots@, *free_head));
+        assert(nodes@.len() <= 0xFFFF_FFFEint);
     }
-    let admitted = verified_cap_model_fork(nodes, &mut slots, *free_head, parent_pid, child_pid);
+    let admitted = verified_cap_model_fork_global(nodes, &mut slots, *free_head, parent_pid, child_pid);
     if !admitted {
         proof {
             assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
@@ -9219,7 +9661,6 @@ fn verified_cap_arena_op_fork(
     }
     proof {
         assert(alpha_slots(nodes@, rows@) == slots1);
-        assert(slots1.len() == rows0.len() * 2);
     }
     true
 }

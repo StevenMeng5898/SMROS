@@ -17539,6 +17539,24 @@ mod cap_arena {
     }
 
     #[test]
+    fn fork_pid_rejects_a_child_that_already_has_a_row() {
+        let mut arena = CapArena::new(4);
+        let parent = arena.mint_root(9, 3, 2, 0b111, 7).unwrap();
+        assert_ne!(parent, CAP_NONE);
+        let child = arena.mint_root(4, 5, 1, 0b111, 8).unwrap();
+        assert_ne!(child, CAP_NONE);
+        let before: Vec<_> = arena.handles.clone();
+        let nodes_before = arena.nodes.clone();
+        let free_before = arena.free_head;
+        assert_eq!(arena.fork_pid(7, 8), Err(CapError::BadState));
+        assert_eq!(arena.handles, before);
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.free_head, free_before);
+        assert!(arena.handles.iter().any(|row| row.pid == 7 && row.cap == parent));
+        assert!(arena.handles.iter().any(|row| row.pid == 8 && row.cap == child));
+    }
+
+    #[test]
     fn close_cascades_a_revoked_ancestor() {
         let mut arena = CapArena::new(4);
         let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
