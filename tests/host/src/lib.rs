@@ -2652,30 +2652,20 @@ mod linux_task_logic {
             ),
             Some((LinuxTaskState::Blocked, LinuxBlockReason::SignalWait))
         );
-        assert!(
-            linux_runtime_block_core(
-                false,
-                false,
-                LinuxTaskState::Blocked,
-                LinuxBlockReason::SignalWait,
-            )
-            .is_none()
-        );
+        assert!(linux_runtime_block_core(
+            false,
+            false,
+            LinuxTaskState::Blocked,
+            LinuxBlockReason::SignalWait,
+        )
+        .is_none());
         assert_eq!(
-            linux_runtime_wake_core(
-                true,
-                LinuxTaskState::Runnable,
-                LinuxBlockReason::None,
-            ),
+            linux_runtime_wake_core(true, LinuxTaskState::Runnable, LinuxBlockReason::None,),
             Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
         );
         assert!(
-            linux_runtime_wake_core(
-                false,
-                LinuxTaskState::Runnable,
-                LinuxBlockReason::None,
-            )
-            .is_none()
+            linux_runtime_wake_core(false, LinuxTaskState::Runnable, LinuxBlockReason::None,)
+                .is_none()
         );
     }
 
@@ -4255,11 +4245,12 @@ mod linux_task_logic {
             .commit_reservation(LinuxPendingSignalReservation::Standard(10))
             .unwrap();
         assert_eq!(process.standard_reserved, 0);
-        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
-        assert_eq!(
-            tasks.signal_state(first.tid, 8).unwrap().mask,
-            previous
-        );
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_none());
+        assert_eq!(tasks.signal_state(first.tid, 8).unwrap().mask, previous);
         assert_eq!(
             tasks.by_tid(first.tid).map(|task| task.state),
             Some(LinuxTaskState::Runnable)
@@ -4299,7 +4290,9 @@ mod linux_task_logic {
             .rollback_reservation(reservation, record)
             .expect("restore process pending");
         assert_eq!(
-            process.peek_matching(linux_signal_bit(10)).map(|pending| pending.signum),
+            process
+                .peek_matching(linux_signal_bit(10))
+                .map(|pending| pending.signum),
             Some(10)
         );
         assert_eq!(
@@ -4336,7 +4329,9 @@ mod linux_task_logic {
             Some(LinuxPendingSignalReservation::Standard(14))
         );
         assert_eq!(
-            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            tasks
+                .by_tid(first.tid)
+                .map(|task| (task.state, task.block_reason)),
             Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
         );
         assert!(tasks.abort_signal_wait(first.tid, 99).is_none());
@@ -4358,7 +4353,11 @@ mod linux_task_logic {
             tasks.by_tid(first.tid).map(|task| task.state),
             Some(LinuxTaskState::Runnable)
         );
-        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_none());
     }
 
     #[test]
@@ -4377,7 +4376,9 @@ mod linux_task_logic {
             .is_some());
         assert!(tasks.wake(first.tid, 8));
         assert_eq!(
-            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            tasks
+                .by_tid(first.tid)
+                .map(|task| (task.state, task.block_reason)),
             Some((LinuxTaskState::Runnable, LinuxBlockReason::None))
         );
         assert_eq!(
@@ -4386,7 +4387,9 @@ mod linux_task_logic {
         );
         assert!(tasks.reblock_signal_wait(first.tid, 8, LinuxBlockReason::SignalWait));
         assert_eq!(
-            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            tasks
+                .by_tid(first.tid)
+                .map(|task| (task.state, task.block_reason)),
             Some((LinuxTaskState::Blocked, LinuxBlockReason::SignalWait))
         );
         assert!(tasks.wake(first.tid, 8));
@@ -4497,17 +4500,12 @@ mod linux_task_logic {
         decided.signal_source = Some(LinuxPendingSignalSource::Process);
         decided.signal_reservation = Some(LinuxPendingSignalReservation::Standard(14));
         match poll_root_timeout_signal_wait(None, true, || Some(decided)) {
-            SignalWaitPoll::ReturnEintr {
-                decided: Some(got),
-            } => {
+            SignalWaitPoll::ReturnEintr { decided: Some(got) } => {
                 let (record, source, reservation) =
                     aborted_signal_wait_reservation(got).expect("reservation");
                 assert_eq!(record.signum, 14);
                 assert_eq!(source, LinuxPendingSignalSource::Process);
-                assert_eq!(
-                    reservation,
-                    LinuxPendingSignalReservation::Standard(14)
-                );
+                assert_eq!(reservation, LinuxPendingSignalReservation::Standard(14));
             }
             other => panic!("expected eintr with reservation, got {other:?}"),
         }
@@ -4540,9 +4538,7 @@ mod linux_task_logic {
         );
         assert_eq!(pending.standard_reserved, linux_signal_bit(10));
         assert!(pending.peek_matching(linux_signal_bit(10)).is_none());
-        let aborted = tasks
-            .abort_signal_wait(first.tid, 8)
-            .expect("decided wait");
+        let aborted = tasks.abort_signal_wait(first.tid, 8).expect("decided wait");
         let (record, source, reservation) =
             aborted_signal_wait_reservation(aborted).expect("reservation");
         assert_eq!(source, LinuxPendingSignalSource::Process);
@@ -4551,10 +4547,16 @@ mod linux_task_logic {
             .expect("rollback");
         assert_eq!(pending.standard_reserved, 0);
         assert_eq!(
-            pending.peek_matching(linux_signal_bit(10)).map(|pending| pending.signum),
+            pending
+                .peek_matching(linux_signal_bit(10))
+                .map(|pending| pending.signum),
             Some(10)
         );
-        assert!(tasks.signal_state(first.tid, 8).unwrap().signal_wait.is_none());
+        assert!(tasks
+            .signal_state(first.tid, 8)
+            .unwrap()
+            .signal_wait
+            .is_none());
     }
 
     #[test]
@@ -4563,7 +4565,9 @@ mod linux_task_logic {
         assert!(tasks.block(first.tid, 8, LinuxBlockReason::Sleep));
         assert!(!tasks.commit_wake(first.tid, 8, LinuxBlockReason::Futex));
         assert_eq!(
-            tasks.by_tid(first.tid).map(|task| (task.state, task.block_reason)),
+            tasks
+                .by_tid(first.tid)
+                .map(|task| (task.state, task.block_reason)),
             Some((LinuxTaskState::Blocked, LinuxBlockReason::Sleep))
         );
         assert!(tasks.commit_wake(first.tid, 8, LinuxBlockReason::Sleep));
@@ -4633,7 +4637,12 @@ mod linux_task_logic {
         record: LinuxPendingSignal,
     ) -> LinuxProcessSignalRoute {
         tasks
-            .route_process_signal(LINUX_ROOT_TID, record, pending, scoped_process_signal_target)
+            .route_process_signal(
+                LINUX_ROOT_TID,
+                record,
+                pending,
+                scoped_process_signal_target,
+            )
             .expect("route")
     }
 
@@ -9703,8 +9712,12 @@ mod scheduler_logic {
 
     #[test]
     fn block_step_consumes_token_and_never_sleeps_on_it() {
-        let (state, token, code) =
-            smros_sched_block_step!(HostThreadState::Running, true, HostThreadState::Blocked, true);
+        let (state, token, code) = smros_sched_block_step!(
+            HostThreadState::Running,
+            true,
+            HostThreadState::Blocked,
+            true
+        );
         assert_eq!(code, 2);
         assert!(!token);
         assert_eq!(state, HostThreadState::Running);
@@ -9740,8 +9753,12 @@ mod scheduler_logic {
             true,
             true
         );
-        let (state, next_token, code) =
-            smros_sched_block_step!(HostThreadState::Running, token, HostThreadState::Blocked, true);
+        let (state, next_token, code) = smros_sched_block_step!(
+            HostThreadState::Running,
+            token,
+            HostThreadState::Blocked,
+            true
+        );
         assert_eq!(code, 2);
         assert!(!next_token);
         assert_eq!(state, HostThreadState::Running);
@@ -13227,14 +13244,14 @@ fn hermes_resume_state_round_trips_and_continues_after_reboot() {
 #[test]
 fn hermes_opening_suites_gate_test_all_and_round_trip() {
     use hermes_shell_logic::{
-        expected_host_job_count, extra_phases_pass, extra_stage_allows_unavailable, host_job_due,
+        expected_host_job_count, extra_phases_pass, extra_stage_allows_unavailable,
         extra_stage_is_campaign, extra_stage_name, format_resume_state, fresh_extra_stages,
-        parse_campaign_options, parse_resume_state, posix_phase_pass, sectest_phase_pass,
-        test_all_overall_pass, HermesCampaignMode, HERMES_PLACE_CPU0, HERMES_PLACE_RR,
-        HERMES_SUITE_SMOKE, HERMES_SUITE_SOP,
-        HermesExtraStage, HermesPosixPhase, HermesResumeKind, HermesResumeState,
-        HermesSectestPhase, HermesSuiteDisposition, HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT,
-        HERMES_POSIXTEST_ALL_EXPECTED, HERMES_RESUME_TEXT_CAPACITY, HERMES_SECTEST_ALL_CASES,
+        host_job_due, parse_campaign_options, parse_resume_state, posix_phase_pass,
+        sectest_phase_pass, test_all_overall_pass, HermesCampaignMode, HermesExtraStage,
+        HermesPosixPhase, HermesResumeKind, HermesResumeState, HermesSectestPhase,
+        HermesSuiteDisposition, HermesSuitePhases, HERMES_EXTRA_STAGE_COUNT, HERMES_PLACE_CPU0,
+        HERMES_PLACE_RR, HERMES_POSIXTEST_ALL_EXPECTED, HERMES_RESUME_TEXT_CAPACITY,
+        HERMES_SECTEST_ALL_CASES, HERMES_SUITE_SMOKE, HERMES_SUITE_SOP,
     };
 
     assert_eq!(HERMES_POSIXTEST_ALL_EXPECTED, 1600);
@@ -13278,9 +13295,8 @@ fn hermes_opening_suites_gate_test_all_and_round_trip() {
         Some(true)
     );
     assert_eq!(
-        parse_campaign_options(&["smoke"]).map(|options| {
-            options.skip_extra & (1u32 << HermesExtraStage::Verus.index()) != 0
-        }),
+        parse_campaign_options(&["smoke"])
+            .map(|options| { options.skip_extra & (1u32 << HermesExtraStage::Verus.index()) != 0 }),
         Some(true)
     );
     assert_eq!(
@@ -13850,7 +13866,11 @@ fn hermes_campaign_covers_product_api_levels() {
         "smp",
         &["-cores", "0", "-round", "256"]
     ));
-    assert!(catalog_has(HermesCampaignMode::Ops, "sigstress", &["all", "32"]));
+    assert!(catalog_has(
+        HermesCampaignMode::Ops,
+        "sigstress",
+        &["all", "32"]
+    ));
     assert!(catalog_has(
         HermesCampaignMode::Ops,
         "sectest",
@@ -15238,9 +15258,7 @@ mod handle_namespace {
             .unwrap();
         let before = source.clone();
         let dest_before = dest.clone();
-        let error = source
-            .transfer_to(&mut dest, &[handle])
-            .unwrap_err();
+        let error = source.transfer_to(&mut dest, &[handle]).unwrap_err();
         assert_eq!(error, HandleNamespaceError::Full);
         assert_eq!(source, before);
         assert_eq!(dest, dest_before);
@@ -15257,9 +15275,7 @@ mod handle_namespace {
             })
             .unwrap();
         let before = table.clone();
-        let error = table
-            .transfer_within(&[handle])
-            .unwrap_err();
+        let error = table.transfer_within(&[handle]).unwrap_err();
         assert_eq!(error, HandleNamespaceError::Full);
         assert_eq!(table, before);
     }
@@ -15432,10 +15448,18 @@ mod handle_namespace {
     fn transfer_rejects_a_repeated_handle_and_changes_nothing() {
         let mut source = HandleNamespace::new(4);
         let mut dest = HandleNamespace::new(4);
-        let handle = source.insert_encoded(Object { object: 3, obj_type: 1, rights: 1 }).unwrap();
+        let handle = source
+            .insert_encoded(Object {
+                object: 3,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
         let before = source.clone();
         let dest_before = dest.clone();
-        let error = source.transfer_to(&mut dest, &[handle, handle]).unwrap_err();
+        let error = source
+            .transfer_to(&mut dest, &[handle, handle])
+            .unwrap_err();
         assert_eq!(error, HandleNamespaceError::Missing);
         assert_eq!(source, before);
         assert_eq!(dest, dest_before);
@@ -15444,7 +15468,13 @@ mod handle_namespace {
     #[test]
     fn same_table_transfer_rejects_a_repeated_handle() {
         let mut table = HandleNamespace::new(4);
-        let handle = table.insert_encoded(Object { object: 3, obj_type: 1, rights: 1 }).unwrap();
+        let handle = table
+            .insert_encoded(Object {
+                object: 3,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
         let before = table.clone();
         let error = table.transfer_within(&[handle, handle]).unwrap_err();
         assert_eq!(error, HandleNamespaceError::Missing);
@@ -15454,10 +15484,22 @@ mod handle_namespace {
     #[test]
     fn insert_failure_leaves_the_table_identical() {
         let mut table = HandleNamespace::new(1);
-        table.insert_encoded(Object { object: 1, obj_type: 1, rights: 1 }).unwrap();
+        table
+            .insert_encoded(Object {
+                object: 1,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
         let before = table.clone();
         assert_eq!(
-            table.insert_encoded(Object { object: 2, obj_type: 1, rights: 1 }).unwrap_err(),
+            table
+                .insert_encoded(Object {
+                    object: 2,
+                    obj_type: 1,
+                    rights: 1
+                })
+                .unwrap_err(),
             HandleNamespaceError::Full
         );
         assert_eq!(table, before);
@@ -15466,10 +15508,19 @@ mod handle_namespace {
     #[test]
     fn close_of_a_stale_generation_changes_nothing() {
         let mut table = HandleNamespace::new(2);
-        let handle = table.insert_encoded(Object { object: 1, obj_type: 1, rights: 1 }).unwrap();
+        let handle = table
+            .insert_encoded(Object {
+                object: 1,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
         table.close(handle).unwrap();
         let before = table.clone();
-        assert_eq!(table.close(handle).unwrap_err(), HandleNamespaceError::Missing);
+        assert_eq!(
+            table.close(handle).unwrap_err(),
+            HandleNamespaceError::Missing
+        );
         assert_eq!(table, before);
     }
 
@@ -15477,8 +15528,20 @@ mod handle_namespace {
     fn transfer_moves_each_value_exactly_once() {
         let mut source = HandleNamespace::new(4);
         let mut dest = HandleNamespace::new(4);
-        let first = source.insert_encoded(Object { object: 11, obj_type: 1, rights: 1 }).unwrap();
-        let second = source.insert_encoded(Object { object: 22, obj_type: 1, rights: 1 }).unwrap();
+        let first = source
+            .insert_encoded(Object {
+                object: 11,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let second = source
+            .insert_encoded(Object {
+                object: 22,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
         let created = source.transfer_to(&mut dest, &[first, second]).unwrap();
         assert_eq!(created.len(), 2);
         assert!(source.lookup(first).is_none());
@@ -15498,7 +15561,6 @@ mod handle_namespace {
         assert_eq!(PROCESS_HANDLE_SLOTS, 1024);
         assert_eq!(PROCESS_HANDLE_GENERATION_MAX, 0x000f_ffff);
     }
-
 }
 
 mod cap_koid {
@@ -15820,12 +15882,18 @@ mod lock_order_logic {
     fn lock_order_allows_only_kobj_then_task_then_process_then_sched() {
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_TASK));
         assert!(lock_order_allows(LOCK_RANK_TASK, LOCK_RANK_PROCESS));
-        assert!(lock_order_allows(LOCK_RANK_TASK | LOCK_RANK_PROCESS, LOCK_RANK_SCHED));
+        assert!(lock_order_allows(
+            LOCK_RANK_TASK | LOCK_RANK_PROCESS,
+            LOCK_RANK_SCHED
+        ));
         // N-6 hotfix F1: kobj is outermost. el0_resolve_handle under a kobj
         // guard takes task_rt then process_rt; a waiter wake takes sched.
         assert!(lock_order_allows(LOCK_RANK_NONE, LOCK_RANK_KOBJ));
         assert!(lock_order_allows(LOCK_RANK_KOBJ, LOCK_RANK_TASK));
-        assert!(lock_order_allows(LOCK_RANK_KOBJ | LOCK_RANK_TASK, LOCK_RANK_PROCESS));
+        assert!(lock_order_allows(
+            LOCK_RANK_KOBJ | LOCK_RANK_TASK,
+            LOCK_RANK_PROCESS
+        ));
         assert!(lock_order_allows(
             LOCK_RANK_KOBJ | LOCK_RANK_TASK | LOCK_RANK_PROCESS,
             LOCK_RANK_SCHED
@@ -15938,7 +16006,13 @@ mod signal_wake_protocol {
         require_blocked: bool,
     }
 
-    fn lost(wait_on: bool, pending: bool, complete: bool, token: bool, sched_blocked: bool) -> bool {
+    fn lost(
+        wait_on: bool,
+        pending: bool,
+        complete: bool,
+        token: bool,
+        sched_blocked: bool,
+    ) -> bool {
         (sched_blocked && pending && !complete && !token)
             || (sched_blocked && complete && wait_on && !token)
     }
@@ -16139,9 +16213,9 @@ mod posix_timeout_report {
 #[cfg(test)]
 mod signal_wake_real_protocol {
     use super::linux_task_logic::{
-        linux_signal_bit, scoped_process_signal_target, LinuxBlockReason, LinuxPrepareSignalWait,
-        LinuxProcessSignalRoute, LinuxSignalWait, LinuxSignalWaitOutcome, LinuxTaskState,
-        LinuxTaskTable, LINUX_ROOT_TID, LinuxPendingSignal, LinuxPendingSignals,
+        linux_signal_bit, scoped_process_signal_target, LinuxBlockReason, LinuxPendingSignal,
+        LinuxPendingSignals, LinuxPrepareSignalWait, LinuxProcessSignalRoute, LinuxSignalWait,
+        LinuxSignalWaitOutcome, LinuxTaskState, LinuxTaskTable, LINUX_ROOT_TID,
         LINUX_SIGNAL_INFO_BYTES,
     };
     include!(concat!(
@@ -16373,7 +16447,9 @@ mod signal_wake_real_protocol {
                 }
             }
             1 => {
-                sim.commit_ok = sim.tasks.commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
+                sim.commit_ok = sim
+                    .tasks
+                    .commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
                 sim.sender_pc = 2;
             }
             2 => {
@@ -16398,7 +16474,9 @@ mod signal_wake_real_protocol {
         }
         sim.root_fired = true;
         if linux_blocked(sim) {
-            let _ = sim.tasks.commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
+            let _ = sim
+                .tasks
+                .commit_wake(sim.tid, 8, LinuxBlockReason::SignalWait);
             sched_wake(sim, true, suspended);
         } else if sim.tcb == Tcb::Blocked {
             sched_wake(sim, false, suspended);
@@ -16429,7 +16507,9 @@ mod signal_wake_real_protocol {
     }
 
     fn terminal(sim: &Sim, root: bool) -> bool {
-        sim.waiter_pc == 3 && sim.sender_pc == 3 && (!root || sim.root_fired || !enabled(sim, 2, root))
+        sim.waiter_pc == 3
+            && sim.sender_pc == 3
+            && (!root || sim.root_fired || !enabled(sim, 2, root))
     }
 
     fn stuck(sim: &Sim, root: bool) -> bool {
@@ -16456,8 +16536,7 @@ mod signal_wake_real_protocol {
         if tcb_asleep && delivered && !suspended {
             return Some(Fail::LostWake);
         }
-        let finished = terminal(sim, root)
-            || (stuck(sim, root) && (delivered || sim.got_eintr));
+        let finished = terminal(sim, root) || (stuck(sim, root) && (delivered || sim.got_eintr));
         if !finished {
             return None;
         }
@@ -16480,7 +16559,12 @@ mod signal_wake_real_protocol {
         None
     }
 
-    fn explore(proto: Protocol, suspended: bool, root: bool, want: Option<Fail>) -> Option<Vec<u8>> {
+    fn explore(
+        proto: Protocol,
+        suspended: bool,
+        root: bool,
+        want: Option<Fail>,
+    ) -> Option<Vec<u8>> {
         let mut stack = vec![Vec::new()];
         while let Some(sched) = stack.pop() {
             let mut sim = boot();
@@ -16488,7 +16572,10 @@ mod signal_wake_real_protocol {
                 sim = apply(sim, who, proto, suspended, root);
             }
             let fail = check(&sim, root, suspended);
-            if want.map(|w| fail == Some(w)).unwrap_or_else(|| fail.is_some()) {
+            if want
+                .map(|w| fail == Some(w))
+                .unwrap_or_else(|| fail.is_some())
+            {
                 return Some(sched);
             }
             if terminal(&sim, root) || sched.len() >= 10 {
@@ -16609,9 +16696,13 @@ mod cap_arena {
             panic!("seed={seed} step={step} audit={audit:?} naive={naive}");
         }
         let stats = audit.unwrap();
-        if stats.nodes != arena.nodes.len() || stats.live + stats.revoked + stats.zombie != arena.used
+        if stats.nodes != arena.nodes.len()
+            || stats.live + stats.revoked + stats.zombie != arena.used
         {
-            panic!("seed={seed} step={step} stats={stats:?} used={}", arena.used);
+            panic!(
+                "seed={seed} step={step} stats={stats:?} used={}",
+                arena.used
+            );
         }
     }
 
@@ -16696,7 +16787,8 @@ mod cap_arena {
         let mut guard = 0usize;
         while cur != CAP_LINK_NONE {
             guard += 1;
-            if guard > arena.nodes.len() || cur as usize >= arena.nodes.len() || seen[cur as usize] {
+            if guard > arena.nodes.len() || cur as usize >= arena.nodes.len() || seen[cur as usize]
+            {
                 return false;
             }
             seen[cur as usize] = true;
@@ -16810,7 +16902,11 @@ mod cap_arena {
         }
     }
 
-    fn random_op(arena: &mut CapArena, live: &mut Vec<CapId>, rng: &mut u64) -> Result<(), CapError> {
+    fn random_op(
+        arena: &mut CapArena,
+        live: &mut Vec<CapId>,
+        rng: &mut u64,
+    ) -> Result<(), CapError> {
         let kind = xorshift64(rng) % 5;
         if kind == 0 || live.is_empty() {
             let id = arena.mint_root(
@@ -16921,10 +17017,7 @@ mod cap_arena {
         let mut arena = CapArena::new(4);
         let parent = arena.mint_root(1, 1, 1, 0b0111, 1).unwrap();
         let before = arena.clone();
-        assert_eq!(
-            arena.derive(parent, 0b1000, 2),
-            Err(CapError::AccessDenied)
-        );
+        assert_eq!(arena.derive(parent, 0b1000, 2), Err(CapError::AccessDenied));
         assert_eq!(arena, before);
         let child = arena.derive(parent, 0b0101, 2).unwrap();
         assert_eq!(arena.get(child).unwrap().rights, 0b0101);
@@ -17094,10 +17187,7 @@ mod cap_arena {
         assert!(arena.nodes[index].retired);
         assert_eq!(arena.nodes[index].state, CapState::Free);
         let before = arena.clone();
-        assert_eq!(
-            arena.mint_root(2, 1, 1, 1, 1),
-            Err(CapError::NoMemory)
-        );
+        assert_eq!(arena.mint_root(2, 1, 1, 1, 1), Err(CapError::NoMemory));
         assert_eq!(arena, before);
         let stats = arena.audit().unwrap();
         assert_eq!(stats.retired, 1);
@@ -17111,10 +17201,7 @@ mod cap_arena {
         arena.mint_root(1, 1, 1, 1, 1).unwrap();
         arena.mint_root(2, 1, 1, 1, 1).unwrap();
         let before = arena.clone();
-        assert_eq!(
-            arena.mint_root(3, 1, 1, 1, 1),
-            Err(CapError::NoMemory)
-        );
+        assert_eq!(arena.mint_root(3, 1, 1, 1, 1), Err(CapError::NoMemory));
         assert_eq!(arena, before);
         consistent(&arena, 0, 0);
     }

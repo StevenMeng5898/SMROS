@@ -31,12 +31,8 @@ fn schedule_on_cpu_sets_on_cpu_under_the_sched_lock() {
     let remote = body
         .find("cpu_id != executing_cpu")
         .expect("refuse remote switch");
-    let lock = body
-        .find("SCHED_LOCK.lock_global()")
-        .expect("sched lock");
-    let mark = body
-        .find(".on_cpu")
-        .expect("on_cpu mark");
+    let lock = body.find("SCHED_LOCK.lock_global()").expect("sched lock");
+    let mark = body.find(".on_cpu").expect("on_cpu mark");
     let switch_call = body
         .find("thread::switch_context(current_tcb_ptr, next_tcb_ptr, prev_on_cpu)")
         .expect("switch_context");
@@ -53,9 +49,7 @@ fn context_switch_clears_on_cpu_after_saving_and_before_loading_next() {
     let switch =
         std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/context_switch.S"))
             .expect("read context_switch.S");
-    let save = switch
-        .find("stp     q30, q31")
-        .expect("last SIMD save");
+    let save = switch.find("stp     q30, q31").expect("last SIMD save");
     let clear = switch
         .find("stlr    wzr, [x2]")
         .expect("release-clear on_cpu");
@@ -108,8 +102,8 @@ fn posix_timers_stay_on_cpu0() {
         .expect("cpu0 guard");
     assert!(cpu0 < deliver);
 
-    let syscall = std::fs::read_to_string(repository.join("src/syscall/syscall.rs"))
-        .expect("syscall");
+    let syscall =
+        std::fs::read_to_string(repository.join("src/syscall/syscall.rs")).expect("syscall");
     let irq = braced_body(
         &syscall[syscall
             .find("pub fn deliver_linux_posix_timer_signals_from_irq(")
@@ -156,8 +150,8 @@ fn scheduler_writers_take_sched_lock() {
 #[test]
 fn linux_dispatch_state_is_per_cpu() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let task = std::fs::read_to_string(repository.join("src/syscall/linux_task.rs"))
-        .expect("linux_task");
+    let task =
+        std::fs::read_to_string(repository.join("src/syscall/linux_task.rs")).expect("linux_task");
     assert!(!task.contains("static KERNEL_DISPATCH_THREAD: AtomicUsize"));
     assert!(task.contains("static KERNEL_DISPATCH_THREAD: [AtomicUsize;"));
 }
@@ -168,12 +162,11 @@ fn proven_gate_requires_smp2_and_evidence() {
     let script = std::fs::read_to_string(repository.join("scripts/run-signal-wake-model.sh"))
         .expect("signal-wake model");
     assert!(script.contains("SMP2_FIXED"));
-    let evidence = std::fs::read_to_string(
-        repository.join("verification/evidence/cross-core-signal-wake.md"),
-    )
-    .expect("evidence");
-    let smp = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/smp.rs"))
-        .expect("smp");
+    let evidence =
+        std::fs::read_to_string(repository.join("verification/evidence/cross-core-signal-wake.md"))
+            .expect("evidence");
+    let smp =
+        std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/smp.rs")).expect("smp");
     if smp.contains("pub const CROSS_CORE_SIGNAL_WAKE_PROVEN: bool = true") {
         assert!(evidence.contains("result=PASS"));
         assert!(script.contains("SMP2_FIXED"));
@@ -183,8 +176,7 @@ fn proven_gate_requires_smp2_and_evidence() {
 #[test]
 fn smoke_and_summarizer_require_sigstress() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh"))
-        .expect("smoke");
+    let smoke = std::fs::read_to_string(repository.join("scripts/smoke-qemu.sh")).expect("smoke");
     assert!(smoke.contains("sigstress case=wake_xcpu"));
     assert!(smoke.contains("smp cores="));
     assert!(smoke.contains("sched sample workers="));
@@ -195,9 +187,8 @@ fn smoke_and_summarizer_require_sigstress() {
             && !smoke.contains("printf '%s\\n' \"$SMROS_ST_COMMANDS\""),
         "SKT must wait for a live run to finish before the next run command"
     );
-    let summary =
-        std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
-            .expect("summarizer");
+    let summary = std::fs::read_to_string(repository.join("scripts/summarize-hermes-campaign.py"))
+        .expect("summarizer");
     assert!(summary.contains("def _smp_problems("));
     assert!(summary.contains("missing-smp"));
     let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
@@ -230,9 +221,7 @@ fn smoke_and_summarizer_require_sigstress() {
     assert!(!sample.contains("Some(current_cpu)"));
     assert!(scheduler.contains("fn kick_other_cpus()"));
     assert!(scheduler.contains("kick_ready_thread("));
-    let smp_test = braced_body(
-        &shell[shell.find("fn run_smp_test(").expect("run_smp_test")..],
-    );
+    let smp_test = braced_body(&shell[shell.find("fn run_smp_test(").expect("run_smp_test")..]);
     assert!(smp_test.contains("terminate_threads_named(\"smp\")"));
     assert!(smp_test.contains("finish_current_without_stack_free()"));
     assert!(smp_test.contains("terminate_thread(*id)"));
@@ -244,9 +233,9 @@ fn smoke_and_summarizer_require_sigstress() {
         repository.join("src/user_level/services/hermes_shell_logic_shared.rs"),
     )
     .expect("hermes catalog");
-    assert!(hermes.contains(
-        "campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"256\", 4)"
-    ));
+    assert!(
+        hermes.contains("campaign_case_const4(\"smp\", \"-cores\", \"0\", \"-round\", \"256\", 4)")
+    );
     assert!(hermes.contains("campaign_case_const(\"sigstress\", \"all\", \"32\", 2)"));
     assert!(!hermes.contains("campaign_case_const(\"sched\", \"sample\", \"8\", 2)"));
     assert!(hermes.contains("pub const HERMES_CAMPAIGN_CASES: usize = 39"));
@@ -334,10 +323,8 @@ fn smp_stress_is_wired_through_it_guest_and_skt() {
 #[test]
 fn signal_i2_proof_is_not_a_tautology() {
     let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let proof = std::fs::read_to_string(
-        repository.join("verification/kernel_objects/src/lib.rs"),
-    )
-    .expect("kernel object proofs");
+    let proof = std::fs::read_to_string(repository.join("verification/kernel_objects/src/lib.rs"))
+        .expect("kernel object proofs");
     let start = proof
         .find("fn verified_signal_i2_holds(")
         .expect("verified_signal_i2_holds");

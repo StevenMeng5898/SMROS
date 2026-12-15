@@ -276,9 +276,9 @@ impl SocketTable {
 
     fn index(&self, handle: HandleValue) -> Option<usize> {
         let resolved = crate::syscall::el0_resolve_handle(handle.0)?;
-        self.endpoints.iter().position(|endpoint| {
-            endpoint.active && endpoint.handle.0 == resolved
-        })
+        self.endpoints
+            .iter()
+            .position(|endpoint| endpoint.active && endpoint.handle.0 == resolved)
     }
 
     fn free_index(&self) -> Option<usize> {

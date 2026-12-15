@@ -8,18 +8,10 @@ include!(concat!(
 #[test]
 fn pick_skips_thread_whose_context_is_still_being_saved() {
     assert!(smros_sched_pick_allowed_body!(true, false, true, false));
-    assert!(!smros_sched_pick_allowed_body!(
-        true, true, true, false
-    ));
-    assert!(!smros_sched_pick_allowed_body!(
-        false, false, true, false
-    ));
-    assert!(!smros_sched_pick_allowed_body!(
-        true, false, false, false
-    ));
-    assert!(!smros_sched_pick_allowed_body!(
-        true, false, true, true
-    ));
+    assert!(!smros_sched_pick_allowed_body!(true, true, true, false));
+    assert!(!smros_sched_pick_allowed_body!(false, false, true, false));
+    assert!(!smros_sched_pick_allowed_body!(true, false, false, false));
+    assert!(!smros_sched_pick_allowed_body!(true, false, true, true));
 }
 
 #[derive(Clone, Copy)]
@@ -243,12 +235,7 @@ fn four_cpu_random_walk_never_runs_one_thread_twice() {
     let pick = |threads: &[T; NTHR], cpu: u8| -> Option<u8> {
         for tid in 1..NTHR as u8 {
             let t = &threads[tid as usize];
-            if smros_sched_pick_allowed_body!(
-                t.ready,
-                t.on_cpu,
-                true,
-                t.running == Some(cpu)
-            ) {
+            if smros_sched_pick_allowed_body!(t.ready, t.on_cpu, true, t.running == Some(cpu)) {
                 return Some(tid);
             }
         }
