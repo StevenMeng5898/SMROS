@@ -14273,6 +14273,18 @@ proof fn lemma_present_count_same(a: Seq<CapModelNode>, b: Seq<CapModelNode>)
     }
 }
 
+/// `!ok` from reclaim still meets `cm_reclaim_ok`, and some present node is empty and revoked.
+pub open spec fn cm_corrupt_kept(
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    subtree: Seq<u32>,
+) -> bool {
+    &&& cm_reclaim_ok(nodes, slots, head, subtree)
+    &&& exists|i: int|
+        0 <= i < nodes.len() && (#[trigger] nodes[i]).present && cm_empty_revoked(nodes[i])
+}
+
 /// Outside `subtree`, only `first_child`, `next_sibling`, and `prev_sibling` may differ.
 pub open spec fn cm_outside_kept(
     oldn: Seq<CapModelNode>,
@@ -14291,6 +14303,13 @@ fn verified_cap_arena_recompute_used(nodes: &Vec<CapModelNode>, used_out: &mut u
     ensures
         *used_out as int == cm_present_count(nodes@),
         *used_out <= nodes.len(),
+        nodes@.len() == 0 ==> cm_present_count(nodes@) == 0,
+        nodes@.len() > 0 ==> cm_present_count(nodes@) == cm_present_count(nodes@.drop_last())
+            + if nodes@.last().present {
+            1int
+        } else {
+            0int
+        },
 {
     let ghost n0 = nodes@;
     proof {
@@ -14331,6 +14350,16 @@ fn verified_cap_arena_recompute_used(nodes: &Vec<CapModelNode>, used_out: &mut u
         assert(nodes@.subrange(0, nodes@.len() as int) =~= nodes@);
         assert(used as int == cm_present_count(nodes@));
         assert(used <= nodes.len());
+        if nodes@.len() == 0 {
+            assert(cm_present_count(nodes@) == 0);
+        } else {
+            assert(nodes@.drop_last().push(nodes@.last()) =~= nodes@);
+            assert(cm_present_count(nodes@) == cm_present_count(nodes@.drop_last()) + if nodes@.last().present {
+                1int
+            } else {
+                0int
+            });
+        }
     }
 }
 
@@ -14354,7 +14383,7 @@ fn verified_cap_arena_op_revoke(
         *free_head == *old(free_head),
         ok,
         ok ==> cm_inv_revoked(nodes@, slots@, *free_head),
-        !ok ==> cm_reclaim_ok(nodes@, slots@, *free_head, subtree@),
+        !ok ==> cm_corrupt_kept(nodes@, slots@, *free_head, subtree@),
         cm_outside_kept(old(nodes)@, nodes@, subtree@),
         !ok ==> cm_outside_kept(old(nodes)@, nodes@, subtree@),
         ok ==> forall|k: int|
@@ -14743,6 +14772,9 @@ fn verified_cap_arena_op_revoke(
     if !reclaimed {
         proof {
             assert(cm_reclaim_ok(nodes@, slots@, *free_head, subtree@));
+            assert(exists|i: int|
+                0 <= i < nodes@.len() && (#[trigger] nodes@[i]).present && cm_empty_revoked(nodes@[i]));
+            assert(cm_corrupt_kept(nodes@, slots@, *free_head, subtree@));
             assert forall|j: int|
                 0 <= j < nodes@.len() && !cm_subtree_has(subtree@, j) implies #[trigger] cm_except_links(
                 n0[j],

@@ -11,6 +11,15 @@ include!("cap_shadow_model_types.rs");
 include!("cap_shadow_model_shared.rs");
 include!("cap_arena_ops_shared.rs");
 
+/// `matched == false` is `BadState`. `cap_require_handle_image` calls this.
+pub fn cap_image_miss(matched: bool) -> Result<(), CapError> {
+    if !matched {
+        Err(CapError::BadState)
+    } else {
+        Ok(())
+    }
+}
+
 impl PartialEq<CapState> for u8 {
     fn eq(&self, other: &CapState) -> bool {
         *self == (*other as u8)

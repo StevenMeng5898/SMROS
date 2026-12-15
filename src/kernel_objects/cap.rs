@@ -81,11 +81,7 @@ pub fn cap_tables_match_handles(tables: &[ProcessCapRef]) -> bool {
 
 /// Same comparison as [`cap_tables_match_handles`]. A miss is `BadState`.
 pub fn cap_require_handle_image(tables: &[ProcessCapRef]) -> Result<(), CapError> {
-    if cap_tables_match_handles(tables) {
-        Ok(())
-    } else {
-        Err(CapError::BadState)
-    }
+    cap_image_miss(cap_tables_match_handles(tables))
 }
 
 pub fn note_cap_release_fault() {

@@ -17867,7 +17867,9 @@ mod cap_arena {
     fn missed_handle_update_fails_the_image_check() {
         let mut arena = CapArena::new(4);
         let cap = arena.mint_at(4, 11, 1, 1, 1, 1).unwrap();
-        assert!(arena.handle_image_matches(&[(4u32, 11u32, cap)]));
+        let matched = arena.handle_image_matches(&[(4u32, 11u32, cap)]);
+        assert!(matched);
+        assert!(cap_image_miss(matched).is_ok());
         arena.handles.push(CapHandleRow {
             pid: 4,
             handle: 12,
@@ -17877,7 +17879,9 @@ mod cap_arena {
             otype: 1,
             rights: 1,
         });
-        assert!(!arena.handle_image_matches(&[(4u32, 11u32, cap)]));
+        let missed = arena.handle_image_matches(&[(4u32, 11u32, cap)]);
+        assert!(!missed);
+        assert_eq!(cap_image_miss(missed), Err(CapError::BadState));
     }
 
     fn fork_child_caps_come_from_the_macro_and_are_none() {
