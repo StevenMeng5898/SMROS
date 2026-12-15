@@ -22,8 +22,8 @@ M1 implements HB8-RC-004 only. `SECTEST_ALL_CASE_COUNT` stays 106.
 
 Host `hb8_kernel_resident_contracts` against the always-true stub:
 `test result: FAILED. 3 passed; 8 failed`.
-Guest negative control (QEMU, commit A) is recorded in the M1 receipt
-when the gate lock is free.
+On the unfixed kernel the guest case raw-copies `0x10` and is expected
+to halt, or to print FAIL, instead of PASS.
 
 ### After the fix
 
