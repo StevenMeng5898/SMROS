@@ -148,7 +148,7 @@ struct PinnedSlot {
     producer: &'static str,
 }
 
-/// 钉死表：新增合法的 CapAuditReport.slots 访问必须改此表并经设计与任务bot 审查。
+/// 钉死表：新增合法的 CapAuditReport.slots 访问必须改此表并须经代码评审。
 const PINNED_SLOTS: &[PinnedSlot] = &[
     PinnedSlot {
         receiver: "audited",
@@ -167,7 +167,7 @@ const PINNED_SLOTS: &[PinnedSlot] = &[
     },
 ];
 
-const PIN_TABLE_NOTE: &str = "新增合法的 CapAuditReport.slots 访问必须改此表并经设计与任务bot 审查";
+const PIN_TABLE_NOTE: &str = "新增合法的 CapAuditReport.slots 访问必须改此表并须经代码评审";
 
 fn line_no(source: &str, at: usize) -> usize {
     let at = at.min(source.len());
