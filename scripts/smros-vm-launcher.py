@@ -482,6 +482,7 @@ def fixed_test_jobs() -> set[str]:
         "cbmc-futex",
         "signal-wake-model",
         "futex-stress",
+        "sop-coverage",
     }
 
 
@@ -526,6 +527,14 @@ def host_job_command(job: str) -> list[str]:
             str(ROOT / "tests" / "security" / "aarch64" / "run_el0_cases.py"),
             "--timeout",
             "180",
+        ]
+    if job == "sop-coverage":
+        # Fixed argv. The run directory and formal log come from
+        # target/hermes-tests/sop-coverage-context.json, never from the request.
+        return [
+            sys.executable,
+            str(ROOT / "scripts" / "sop-coverage.py"),
+            "--from-launcher-context",
         ]
     if job in {"skt", "st"}:
         disk = ROOT / "target" / "hermes-tests" / f"{job}-fxfs.img"
@@ -893,6 +902,12 @@ def test_job_status(values: dict[str, str]) -> str:
 
 
 def job_timeout_seconds(job: str) -> float:
+    if job == "sop-coverage":
+        # llvm-cov for UT and IT can outlast the generic long-job cap.
+        timeout = float(os.environ.get("SMROS_SOP_COVERAGE_TIMEOUT", "21600"))
+        if timeout <= 0 or timeout > 21600:
+            return 21600.0
+        return timeout
     if job in {"ut", "it", "posix-tool-test", "launcher-test"}:
         timeout = float(os.environ.get("SMROS_HERMES_TEST_TIMEOUT", DEFAULT_TEST_TIMEOUT_SECONDS))
         if timeout <= 0 or timeout > 1800:
@@ -989,6 +1004,10 @@ def write_test_log(job: str, output: str, failed: bool = False) -> None:
 
 
 def bounded_test_summary(output: str) -> str:
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("SOP-COVERAGE ut="):
+            return _ascii_summary(stripped)
     for line in output.splitlines():
         stripped = line.strip()
         if stripped.startswith("VERUS-SUMMARY "):

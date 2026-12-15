@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -60,6 +61,17 @@ class HermesHostTestProtocolTests(unittest.TestCase):
             "run_el0_cases.py",
             " ".join(LAUNCHER.parse_test_job({"job": "el0"})),
         )
+        coverage = LAUNCHER.parse_test_job({"job": "sop-coverage"})
+        self.assertEqual(
+            coverage,
+            (
+                sys.executable,
+                str(LAUNCHER.ROOT / "scripts" / "sop-coverage.py"),
+                "--from-launcher-context",
+            ),
+        )
+        with self.assertRaises(ValueError):
+            LAUNCHER.parse_test_job({"job": "sop-coverage", "run_dir": "/tmp"})
 
         for values in (
             {"job": "verify"},

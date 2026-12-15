@@ -80,7 +80,7 @@ GUEST_LDFLAGS ?= -pie -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now
 GUEST_ZX_CFLAGS ?= -std=c11 -O2 -Wall -Wextra -ffreestanding -fno-stack-protector -fno-builtin -fPIE -nostdlib -nodefaultlibs -pie -Wl,-e,_start -Wl,-dynamic-linker,/lib/ld-linux-aarch64.so.1 -Wl,-z,now -Wl,--build-id=none
 GUEST_CASE_SRCS := tests/guest/f1_seccomp.c tests/guest/f2_landlock.c tests/guest/f3_pkey.c tests/guest/f4_iouring.c tests/guest/f5_ptrace.c tests/guest/g1_stopcont.c tests/guest/g1b_stop.c
 
-.PHONY: setup smoke-script-test perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-final-summary verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
+.PHONY: setup smoke-script-test perf-gate perf-gate-collect perf-gate-baseline perf-gate-bench perf-gate-self-test all apps build build-test aarch64-warning-check host-fmt-check script-check sop-coverage-test launcher-test linker-layout-test ut it posix-tool-test posix-fetch posix-audit posix-build posix-stage posix-baseline posix-run posix-report coverage-ut coverage-it coverage-host coverage-st coverage sop-coverage skt st test verify run clean clean-fxfs debug gdb qemu-icmp vm-launcher vm-launcher-restart help verus verus-mutation verus-coverage verus-final-summary verus-setup verus-syscall verus-kernel-objects verus-kernel-lowlevel verus-user-level verus-services campaign-summary-self-test guest-cases signal-wake-model signal-wake-broken-check
 
 all: build
 
@@ -130,6 +130,11 @@ script-check:
 # Fixed-protocol host launcher tests
 launcher-test:
 	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-smros-vm-launcher.py
+
+# SOP four-way coverage fixtures. No llvm-cov and no QEMU.
+sop-coverage-test:
+	@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-sop-coverage.py
+	@python3 scripts/sop-coverage.py --self-test
 
 # Fake-QEMU tests for scripts/smoke-qemu.sh with the `make st` contract
 smoke-script-test:
@@ -225,6 +230,23 @@ coverage-st:
 # SKT remains a QEMU milestone smoke because guest line coverage is not wired.
 coverage: coverage-host coverage-st
 
+# UT/IT/ST/formal coverage for one SOP. SOP_RUN_DIR is a hermes run directory.
+# Without it, the tool takes the locked QEMU fallback (make skt + make st)
+# and only after the rehearsal outbox is done. FORMAL_LOG must be a make verus
+# log from this HEAD; a different commit is formal=missing.
+sop-coverage:
+	@set -eu; \
+	args=""; \
+	if [ -n "$(SOP_RUN_DIR)" ]; then \
+		args="$$args --run-dir $(SOP_RUN_DIR)"; \
+	else \
+		args="$$args --qemu-fallback"; \
+	fi; \
+	if [ -n "$(FORMAL_LOG)" ]; then \
+		args="$$args --formal-log $(FORMAL_LOG)"; \
+	fi; \
+	python3 scripts/sop-coverage.py $$args
+
 # QEMU smoke test (SKT): boot until the shell prompt and the smoke milestones.
 # Hermes host stages set SMROS_HERMES_ISOLATED=1 so a second QEMU uses its own
 # disk and does not rebuild over the kernel the live guest already mapped.
@@ -250,7 +272,7 @@ endif
 		./scripts/smoke-qemu.sh
 
 # Fast local confidence suite; intentionally does not boot QEMU
-test: host-fmt-check script-check launcher-test smoke-script-test linker-layout-test ut it posix-tool-test build-test
+test: host-fmt-check script-check sop-coverage-test launcher-test smoke-script-test linker-layout-test ut it posix-tool-test build-test
 
 $(FXFS_DISK):
 	@mkdir -p "$(dir $(FXFS_DISK))"
@@ -594,6 +616,7 @@ help:
 	@echo "  coverage-host - Generate cargo-llvm-cov HTML for host unit tests"
 	@echo "  coverage-st - Generate QEMU smoke HTML/log report"
 	@echo "  coverage  - Generate host HTML coverage and run QEMU smoke"
+	@echo "  sop-coverage - UT/IT/ST/formal SOP coverage (SOP_RUN_DIR= FORMAL_LOG=)"
 	@echo "  skt       - Build and boot QEMU smoke test until required milestones and the smros:/> prompt appear"
 	@echo "  st        - System test: testsc, fuzzsc, hermes random, denied kill"
 	@echo "  test      - Run fast local tests (format + scripts + ut + it + offline POSIX tools + build-test)"

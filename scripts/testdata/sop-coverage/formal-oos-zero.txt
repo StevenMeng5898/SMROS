@@ -1,0 +1,2 @@
+git_head=abc
+VERUS-SUMMARY verified=1 errors=0 files=2 cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:1 mutation=1/1 signed_off=0 status=PASS

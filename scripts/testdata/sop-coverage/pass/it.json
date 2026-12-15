@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "files": [
+        {
+          "filename": "/repo/src/user_level/bar.rs",
+          "summary": {
+            "lines": {"covered": 80, "count": 100},
+            "regions": {"covered": 4, "count": 8},
+            "functions": {"covered": 2, "count": 4}
+          }
+        }
+      ]
+    }
+  ]
+}

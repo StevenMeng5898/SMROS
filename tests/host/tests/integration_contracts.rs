@@ -1042,7 +1042,11 @@ fn scheduler_irq_work_is_owned_by_cpu0() {
     let cpu0 = timer
         .find("let elapsed = claim_timer_tick(now)")
         .expect("CPU0 scheduler owner guard");
-    let cpu0_body = braced_body(&timer[timer[..cpu0].rfind("if current_cpu_id() == 0").expect("cpu0")..]);
+    let cpu0_body = braced_body(
+        &timer[timer[..cpu0]
+            .rfind("if current_cpu_id() == 0")
+            .expect("cpu0")..],
+    );
     assert!(cpu0_body.contains("on_timer_tick()"));
     assert!(cpu0_body.contains("record_trace_sample("));
     assert!(!timer[..cpu0].contains("scheduler().on_timer_tick()"));
@@ -1051,7 +1055,10 @@ fn scheduler_irq_work_is_owned_by_cpu0() {
     let local = timer
         .find("on_local_timeslice()")
         .expect("secondary timeslice");
-    assert!(local > cpu0, "secondary timers only charge this CPU's slice");
+    assert!(
+        local > cpu0,
+        "secondary timers only charge this CPU's slice"
+    );
 
     let preemption = braced_body(
         &main[main
@@ -1426,10 +1433,8 @@ fn aarch64_bootstrap_mmu_maps_ram_mmio_and_secondary_cpus() {
     assert!(park.contains("wfi"));
     assert!(!park.contains("wait_for_interrupt()"));
     assert!(!park.contains("arm_periodic_from_now"));
-    let drivers = std::fs::read_to_string(
-        repository.join("src/kernel_lowlevel/ARM64/drivers.rs"),
-    )
-    .expect("read AArch64 drivers");
+    let drivers = std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/drivers.rs"))
+        .expect("read AArch64 drivers");
     assert!(drivers.contains("DeviceKindMatch::Cpu"));
     assert!(drivers.contains("pub fn present_cpu_count()"));
 }
@@ -2524,16 +2529,16 @@ fn test_layer_commands_and_docs_are_wired() {
     ));
 
     assert!(makefile.contains("ut:\n\t@./scripts/run-host-unit-tests.sh --lib"));
-    assert!(
-        makefile.contains("it:\n\t@./scripts/run-host-unit-tests.sh --test '*'")
-    );
+    assert!(makefile.contains("it:\n\t@./scripts/run-host-unit-tests.sh --test '*'"));
     assert!(makefile
         .contains("linker-layout-test:\n\t@python3 scripts/test-check-aarch64-link-layout.py"));
     assert!(makefile.contains("python3 scripts/check-aarch64-link-layout.py '$(BUILD_DIR)/smros'"));
     assert!(makefile.contains(
-        "test: host-fmt-check script-check launcher-test smoke-script-test linker-layout-test ut it posix-tool-test build-test"
+        "test: host-fmt-check script-check sop-coverage-test launcher-test smoke-script-test linker-layout-test ut it posix-tool-test build-test"
     ));
-    assert!(makefile.contains("smoke-script-test:\n\t@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-smoke-qemu.py"));
+    assert!(makefile.contains(
+        "smoke-script-test:\n\t@PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-smoke-qemu.py"
+    ));
     assert!(smoke.contains("fail_on_fatal_output"));
     assert!(smoke.contains("fatal synchronous exception"));
     assert!(smoke.contains("TESTSC_SUCCESS_MARKER=\"[MEM] after:\""));
@@ -4226,19 +4231,15 @@ fn scheduler_reclaims_thread_stacks_only_after_a_confirmed_context_switch() {
     assert!(shared.contains("DeallocateAndReuse"));
     assert!(shared.contains("has_stack_pointer != has_stack_size"));
 
-    let schedule = braced_body(
-        &scheduler[scheduler
-            .find("pub fn schedule()")
-            .expect("schedule entry")..],
-    );
+    let schedule =
+        braced_body(&scheduler[scheduler.find("pub fn schedule()").expect("schedule entry")..]);
     assert!(schedule.contains("schedule_on_cpu(current_logical_cpu())"));
     let start = scheduler
         .find("pub fn schedule_on_cpu(cpu_id: usize)")
         .expect("context switch function");
     let body = braced_body(&scheduler[start..]);
-    assert!(body.contains(
-        "let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;"
-    ));
+    assert!(body
+        .contains("let executing_cpu = crate::kernel_lowlevel::smp::current_cpu_id() as usize;"));
     assert!(body.contains("reap_deferred_thread_for_cpu(executing_cpu)"));
     let masked = body
         .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
@@ -5561,10 +5562,9 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
         .expect("read timer interrupt boundary");
     let scheduler = std::fs::read_to_string(repository.join("src/kernel_objects/scheduler.rs"))
         .expect("read scheduler");
-    let scheduler_logic = std::fs::read_to_string(
-        repository.join("src/kernel_objects/scheduler_logic_shared.rs"),
-    )
-    .expect("read scheduler logic");
+    let scheduler_logic =
+        std::fs::read_to_string(repository.join("src/kernel_objects/scheduler_logic_shared.rs"))
+            .expect("read scheduler logic");
 
     for owned_state in [
         "pub(crate) struct LinuxSignalWait",
@@ -5814,7 +5814,10 @@ fn linux_signal_waits_block_and_restart_from_the_original_svc() {
             task.contains(&needle) || scheduler.contains(&needle) || syscall.contains(&needle),
             "README tag {tag} must appear as `{needle}` in src/"
         );
-        assert!(readme.contains(&format!("| {tag} |")), "README missing {tag}");
+        assert!(
+            readme.contains(&format!("| {tag} |")),
+            "README missing {tag}"
+        );
     }
 }
 
@@ -6791,11 +6794,8 @@ fn aarch64_context_switch_preserves_irq_mask_until_the_resumed_owner_restores_it
         .expect("generic EL0 transfer installs user stack");
     assert!(user_mask < user_stack);
 
-    let schedule = braced_body(
-        &scheduler[scheduler
-            .find("pub fn schedule()")
-            .expect("schedule entry")..],
-    );
+    let schedule =
+        braced_body(&scheduler[scheduler.find("pub fn schedule()").expect("schedule entry")..]);
     assert!(schedule.contains("schedule_on_cpu(current_logical_cpu())"));
     let logical = braced_body(
         &scheduler[scheduler
@@ -6853,9 +6853,7 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let mask = yield_body
         .find("crate::kernel_lowlevel::cpu::mask_interrupts()")
         .expect("yield IRQ mask");
-    let helper = yield_body
-        .find("yield_should_wfi(")
-        .expect("yield helper");
+    let helper = yield_body.find("yield_should_wfi(").expect("yield helper");
     assert!(mask < helper);
     let helper_body = braced_body(
         &scheduler[scheduler
@@ -6875,10 +6873,9 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         .expect("read AArch64 exception entry");
     assert!(boot.contains("bl      irq_interrupt_handler"));
     assert!(!boot.contains("bl      timer_interrupt_handler"));
-    let interrupt = std::fs::read_to_string(
-        repository.join("src/kernel_lowlevel/ARM64/interrupt.rs"),
-    )
-    .expect("read ARM64 interrupt");
+    let interrupt =
+        std::fs::read_to_string(repository.join("src/kernel_lowlevel/ARM64/interrupt.rs"))
+            .expect("read ARM64 interrupt");
     assert!(
         interrupt.contains("ICC_SGI1R_EL1") || interrupt.contains("s3_0_c12_c11_5"),
         "GICv3 SGI send must write ICC_SGI1R_EL1"
@@ -6886,10 +6883,8 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(interrupt.contains("dsb ishst"));
     assert!(interrupt.contains("GICD_SGIR"));
     assert!(scheduler.contains("send_resched_ipi("));
-    let campaign = std::fs::read_to_string(
-        repository.join("scripts/run-hermes-campaign.sh"),
-    )
-    .expect("read hermes campaign");
+    let campaign = std::fs::read_to_string(repository.join("scripts/run-hermes-campaign.sh"))
+        .expect("read hermes campaign");
     assert!(campaign.contains("SMP_LIST=\"${SMROS_HERMES_SMP_LIST:-${QEMU_SMP:-4}}\""));
     assert!(campaign.contains("-smp \"$SMP\""));
     let first_cpu = braced_body(
@@ -6901,10 +6896,8 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     assert!(first_cpu.contains("s.set_current_on(cpu_id, ThreadId::IDLE)"));
     assert!(!first_cpu.contains("s.set_current(next_id)"));
     assert!(first_cpu.contains("schedule_on_cpu(cpu_id)"));
-    let riscv_smp = std::fs::read_to_string(
-        repository.join("src/kernel_lowlevel/RISCV64/smp.rs"),
-    )
-    .expect("read RISC-V smp");
+    let riscv_smp = std::fs::read_to_string(repository.join("src/kernel_lowlevel/RISCV64/smp.rs"))
+        .expect("read RISC-V smp");
     let riscv_entry = braced_body(
         &riscv_smp[riscv_smp
             .find("pub extern \"C\" fn secondary_cpu_entry()")
@@ -6928,9 +6921,7 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
     let lock_mask = lock_body
         .find("mask_interrupts()")
         .expect("SchedLock must mask IRQs");
-    let cas = lock_body
-        .find("compare_exchange")
-        .expect("SchedLock CAS");
+    let cas = lock_body.find("compare_exchange").expect("SchedLock CAS");
     assert!(
         lock_mask < cas,
         "SchedLock must mask IRQs before taking the spinlock"
@@ -6996,8 +6987,8 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         kobj.contains("irq: AtomicUsize") && !kobj.contains("irq: IrqState"),
         "m1: saved DAIF lives on the lock so nested KobjGuard drop order cannot leave IRQs masked"
     );
-    let syscall = std::fs::read_to_string(repository.join("src/syscall/syscall.rs"))
-        .expect("syscall");
+    let syscall =
+        std::fs::read_to_string(repository.join("src/syscall/syscall.rs")).expect("syscall");
     let resolve = braced_body(
         &syscall[syscall
             .find("pub(crate) fn el0_resolve_handle(")
@@ -7008,13 +6999,11 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         "EL0 handle lookup under kobj must not take task_rt via current_pid"
     );
     assert!(!resolve.contains("current_pid()"));
-    let uaccess = std::fs::read_to_string(repository.join("src/syscall/uaccess.rs"))
-        .expect("uaccess");
+    let uaccess =
+        std::fs::read_to_string(repository.join("src/syscall/uaccess.rs")).expect("uaccess");
     assert!(uaccess.contains("static ENTRY_PID"));
     assert!(uaccess.contains("fn el0_cached_pid("));
-    let install = braced_body(
-        &uaccess[uaccess.find("fn install(").expect("el0 install")..],
-    );
+    let install = braced_body(&uaccess[uaccess.find("fn install(").expect("el0 install")..]);
     assert!(
         !install.contains("current_pid("),
         "A2: EL0 entry must not resolve the pid"
@@ -7056,26 +7045,24 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
             .expect("linux_process::current")..],
     );
     assert!(
-        !process_current.contains("el0_cached_pid()")
-            && !process.contains("kobj_lock::held()"),
+        !process_current.contains("el0_cached_pid()") && !process.contains("kobj_lock::held()"),
         "F-2: el0_cached_pid is only for el0_resolve_handle"
     );
-    let compat = std::fs::read_to_string(repository.join("src/kernel_objects/compat.rs"))
-        .expect("compat");
-    let close_handle = braced_body(
-        &compat[compat.find("pub fn close_handle(").expect("close_handle")..],
-    );
+    let compat =
+        std::fs::read_to_string(repository.join("src/kernel_objects/compat.rs")).expect("compat");
+    let close_handle =
+        braced_body(&compat[compat.find("pub fn close_handle(").expect("close_handle")..]);
     assert!(close_handle.contains("close_and_take_waiters("));
     assert!(close_handle.contains("wake_compat_waiter("));
     assert!(
         !close_handle.contains("table().close("),
         "compat close must drop kobj before SCHED wake"
     );
-    let channel = std::fs::read_to_string(repository.join("src/kernel_objects/channel.rs"))
-        .expect("channel");
+    let channel =
+        std::fs::read_to_string(repository.join("src/kernel_objects/channel.rs")).expect("channel");
     assert!(channel.contains("kobj_lock::lock_table"));
-    let futex = std::fs::read_to_string(repository.join("src/kernel_objects/futex.rs"))
-        .expect("futex");
+    let futex =
+        std::fs::read_to_string(repository.join("src/kernel_objects/futex.rs")).expect("futex");
     assert!(futex.contains("kobj_lock::lock_table"));
     let channel_read = braced_body(
         &channel[channel
@@ -7117,8 +7104,12 @@ fn scheduler_handoffs_mask_interrupts_before_observing_global_state() {
         wfi.contains("dsb sy"),
         "ARM64 WFI must DSB so CNTP/DAIF updates are globally visible to TCG"
     );
-    let unmask = wfi.find("unmask_timer_interrupts()").expect("unmask before arm");
-    let arm = wfi.find("arm_periodic_from_now()").expect("arm after unmask");
+    let unmask = wfi
+        .find("unmask_timer_interrupts()")
+        .expect("unmask before arm");
+    let arm = wfi
+        .find("arm_periodic_from_now()")
+        .expect("arm after unmask");
     assert!(
         unmask < arm,
         "CNTP must be armed after IRQs are unmasked or TCG drops the edge"
@@ -7777,7 +7768,10 @@ fn hermes_test_all_runs_posix_and_sectest_before_random_iterations() {
         "fn drop_object_aliases(",
     ] {
         let body = braced_body(&syscall[syscall.find(name).expect(name)..]);
-        assert!(body.contains("close_slot("), "{name} must close through close_slot");
+        assert!(
+            body.contains("close_slot("),
+            "{name} must close through close_slot"
+        );
     }
     let object = syscall
         .find("struct ProcessHandleObject {")
@@ -8069,9 +8063,8 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
     assert!(!physical_fn.contains("if resource != 0"));
     assert!(!physical_fn.contains("if resource == 0"));
     assert!(physical_fn.contains("handle_known_type(resource)"));
-    let bti_pin = braced_body(
-        &syscall[syscall.find("pub fn sys_bti_pin(").expect("sys_bti_pin")..],
-    );
+    let bti_pin =
+        braced_body(&syscall[syscall.find("pub fn sys_bti_pin(").expect("sys_bti_pin")..]);
     assert!(
         bti_pin.contains("el0_syscall_active()")
             && bti_pin.contains("ObjectType::Bti")
@@ -8110,15 +8103,12 @@ fn fuzzsc_epoll_success_args_and_physical_vmo_stay_denied() {
         "GIC windows are kernel-owned and must not be grantable MMIO"
     );
     assert!(allowed.contains("range_within(start, size, uart, uart_len)"));
-    assert!(braced_body(
-        &vmo[vmo.find("pub fn new_physical(").expect("new_physical")..]
-    )
-    .contains("try_zeroed_bytes"));
-    let create = braced_body(
-        &syscall[syscall
-            .find("pub fn sys_vmo_create(")
-            .expect("vmo create")..],
+    assert!(
+        braced_body(&vmo[vmo.find("pub fn new_physical(").expect("new_physical")..])
+            .contains("try_zeroed_bytes")
     );
+    let create =
+        braced_body(&syscall[syscall.find("pub fn sys_vmo_create(").expect("vmo create")..]);
     assert!(create.contains("vmo_create_size(size)"));
     assert!(create.contains("vmo_account_create(size)"));
     assert!(syscall.contains("try_account_process(pid, size)"));
@@ -13354,12 +13344,17 @@ fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
     let scheduler = read("src/kernel_objects/scheduler.rs");
     for (sig, point) in [
         ("pub fn block_thread(&mut self, id: ThreadId)", "\"block\""),
-        ("fn wake_step(&mut self, id: ThreadId, post_token: bool)", "\"wake\""),
+        (
+            "fn wake_step(&mut self, id: ThreadId, post_token: bool)",
+            "\"wake\"",
+        ),
         ("pub fn schedule() {", "\"schedule\""),
     ] {
         let body = braced_body(&scheduler[scheduler.find(sig).expect(sig)..]);
         assert!(
-            body.contains("assert_not_held(") && body.contains("LOCK_RANK_KOBJ") && body.contains(point),
+            body.contains("assert_not_held(")
+                && body.contains("LOCK_RANK_KOBJ")
+                && body.contains(point),
             "N-6 F2: {sig} must reject a held kobj guard"
         );
     }
@@ -13375,7 +13370,8 @@ fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
     );
     assert!(pipe_read.contains("block_thread") || pipe_read.contains("schedule"));
     assert!(
-        !pipe_read.contains("match compat::table()") && !pipe_read.contains("if let Some(_) = compat::table()"),
+        !pipe_read.contains("match compat::table()")
+            && !pipe_read.contains("if let Some(_) = compat::table()"),
         "N-6 F2: pipe read must bind the table result before park/block/schedule"
     );
     let run_elf = read("src/user_level/services/run_elf.rs");
@@ -13404,16 +13400,19 @@ fn n6_kobj_guard_never_spans_wake_block_or_schedule() {
     );
     let pipe = read("tests/guest/n6_pipe_smoke.c");
     assert!(
-        pipe.contains("wait_ready") && pipe.contains("pthread_create") && !pipe.contains("nanosleep"),
+        pipe.contains("wait_ready")
+            && pipe.contains("pthread_create")
+            && !pipe.contains("nanosleep"),
         "m10: pipe smoke handshakes instead of sleeping 50ms"
     );
     let compat = read("src/kernel_objects/compat.rs");
-    let close = braced_body(
-        &compat[compat.find("pub fn close_handle(").expect("close_handle")..],
-    );
+    let close = braced_body(&compat[compat.find("pub fn close_handle(").expect("close_handle")..]);
     let take = close.find("close_and_take_waiters(").expect("take waiters");
     let wake = close.find("wake_compat_waiter(").expect("wake after");
-    assert!(take < wake, "N-6 F2: compat close wakes after the guard drops");
+    assert!(
+        take < wake,
+        "N-6 F2: compat close wakes after the guard drops"
+    );
     assert!(
         !compat.contains("pub fn close(&mut self"),
         "N-6 F2: no table method may wake waiters from &mut self"

@@ -728,6 +728,8 @@ def _finish(
         post_path = run / "post-guest.log"
         if guest_pass and deferred and failure is None:
             _post_guest(run, post_path, started)
+            if parsed.get("suite") == "sop":
+                _sop_coverage(run, post_path)
         elif not guest_pass or (failure and failure["kind"] in {"result-fail", "panic", "fatal-exc"}):
             with post_path.open("w", encoding="utf-8") as handle:
                 for stage in ("el0", "skt", "st"):
@@ -814,6 +816,38 @@ def _grade_mode(opts: dict, case: dict, parsed: dict | None) -> str | None:
     if opts["args"]:
         return "advisory"
     return "strict" if parsed.get("strict") else "advisory"
+
+
+def _sop_coverage(run: Path, log: Path) -> None:
+    """Ask this checkout's launcher to run the closed sop-coverage job.
+
+    The guest has already exited. el0/skt/st ran on the host; coverage reuses
+    this run directory and does not accept a command string from the guest.
+    """
+    formal = ""
+    for candidate in (
+        ROOT / "target" / "hermes-tests" / "verus.log",
+        ROOT / "verification" / "logs" / "verus-final-summary.txt",
+    ):
+        if candidate.is_file():
+            formal = str(candidate)
+            break
+    cmd = [
+        sys.executable,
+        str(ROOT / "scripts" / "sop-coverage.py"),
+        "--request-launcher",
+        "--run-dir",
+        str(run),
+    ]
+    if formal:
+        cmd.extend(["--formal-log", formal])
+    proc = __import__("subprocess").run(cmd, cwd=ROOT, capture_output=True, text=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(proc.stdout or "")
+        if proc.stderr:
+            handle.write(proc.stderr)
+            if not proc.stderr.endswith("\n"):
+                handle.write("\n")
 
 
 def _post_guest(run: Path, log: Path, started: float) -> None:

@@ -533,6 +533,55 @@ def _nested_qemu_problems(text):
     return problems
 
 
+SOP_COVERAGE_RE = re.compile(
+    r"^SOP-COVERAGE ut=(\S+) it=(\S+) st=(\S+) formal=(\S+) status=(PASS|FAIL)\b",
+    re.M,
+)
+
+
+def _sop_coverage_line(text, post_guest_text):
+    blob = text if not post_guest_text else text + "\n" + post_guest_text
+    found = None
+    for line in blob.splitlines():
+        if line.startswith("SOP-COVERAGE ut="):
+            found = line.strip()
+    return found
+
+
+def _coverage_problems(text, post_guest_text, suite, summaries):
+    """suite=sop cannot be accepted as PASS without a passing SOP-COVERAGE line.
+
+    smoke does not look at this line. A campaign that already says overall=FAIL
+    keeps its existing reasons; the coverage gate applies when the guest claims PASS.
+    """
+    if suite != "sop":
+        return []
+    if not any("overall=PASS" in line for line in summaries):
+        return []
+    line = _sop_coverage_line(text, post_guest_text)
+    match = SOP_COVERAGE_RE.search(line or "")
+    if match is None or match.group(5) != "PASS":
+        return ["coverage-missing"]
+    if any(match.group(index) == "missing" for index in range(1, 5)):
+        return ["coverage-missing"]
+    return []
+
+
+def _hermes_coverage_line(text, post_guest_text, suite):
+    """Machine line for the SOP summary. Smoke output stays unchanged."""
+    if suite != "sop":
+        return None
+    line = _sop_coverage_line(text, post_guest_text)
+    match = SOP_COVERAGE_RE.search(line or "")
+    if match is None:
+        return "Hermes test-all coverage ut=missing it=missing st=missing formal=missing status=FAIL"
+    return (
+        "Hermes test-all coverage "
+        f"ut={match.group(1)} it={match.group(2)} st={match.group(3)} "
+        f"formal={match.group(4)} status={match.group(5)}"
+    )
+
+
 def _post_guest_problems(text, post_guest_text):
     """deferred el0/skt/st in the guest must match Post-guest stage lines."""
     deferred = []
@@ -639,6 +688,8 @@ def _problems(kept, text, diff_paths=None, profile_check=None, post_guest_text=N
     problems.extend(_posix_event_problems(text, diff_paths))
     problems.extend(_post_guest_problems(text, post_guest_text))
     problems.extend(_nested_qemu_problems(text))
+    suite_name, _suite_err = resolve_suite(text, declared)
+    problems.extend(_coverage_problems(text, post_guest_text, suite_name, summaries))
     if profile_check is not None:
         problems.extend(
             _suite_problems(text, profile_check["iterations"], profile_check.get("suite"))
@@ -676,6 +727,8 @@ def summarize(serial_text, serial_bytes, diff_paths=None, profile_check=None, po
         if line.startswith(COUNT_PREFIXES):
             kept.append(line)
     problems = _problems(kept, text, diff_paths, profile_check, post_guest_text)
+    declared = profile_check.get("suite") if profile_check else None
+    coverage_line = _hermes_coverage_line(text, post_guest_text, resolve_suite(text, declared)[0])
     if "missing-posixtest-final" in problems:
         kept.append("posixtest final missing")
     if "missing-sectest-92" in problems:
@@ -692,7 +745,10 @@ def summarize(serial_text, serial_bytes, diff_paths=None, profile_check=None, po
         f"git_dirty={_meta(text, 'git_dirty')}",
         "serial_sha256=" + hashlib.sha256(serial_bytes).hexdigest(),
     ]
-    return "\n".join(header + kept) + "\n", problems
+    body = header + kept
+    if coverage_line:
+        body.append(coverage_line)
+    return "\n".join(body) + "\n", problems
 
 
 def load_serial_bytes(raw, gzipped):
@@ -1144,6 +1200,37 @@ def main():
         if "policy-coverage" in covered_problems:
             print(f"cpu0-only rotate was rejected: {covered_problems}", file=sys.stderr)
             return 1
+        sop_bare = _passing_serial() + "Hermes test-all suite=sop iterations=10000\n"
+        if "coverage-missing" not in _problems(
+            [line for line in sop_bare.splitlines() if line.startswith("Hermes test-all summary ")],
+            sop_bare,
+            None,
+            None,
+            None,
+        ):
+            print("suite=sop PASS without SOP-COVERAGE was accepted", file=sys.stderr)
+            return 1
+        sop_covered = sop_bare + (
+            "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS "
+            "log=coverage.log report=coverage.md\n"
+        )
+        if _coverage_problems(
+            sop_covered,
+            None,
+            "sop",
+            ["Hermes test-all summary overall=PASS"],
+        ):
+            print("suite=sop PASS with SOP-COVERAGE was rejected", file=sys.stderr)
+            return 1
+        smoke_bare = _passing_serial() + "Hermes test-all suite=smoke iterations=10\n"
+        if _coverage_problems(
+            smoke_bare,
+            None,
+            "smoke",
+            ["Hermes test-all summary overall=PASS"],
+        ):
+            print("suite=smoke was judged on coverage", file=sys.stderr)
+            return 1
 
         detail_re = re.compile(
             r'^posix-event-commit detail: event=[0-9a-f]{7} head=[0-9a-f]{7} '
@@ -1269,6 +1356,10 @@ def main():
     )
     out.write_text(rendered)
     print(out)
+    for line in rendered.splitlines():
+        if line.startswith("Hermes test-all coverage "):
+            print(line)
+            break
     if problems:
         print("campaign summary rejected: " + ",".join(problems), file=sys.stderr)
         if "posix-event-commit" in problems:

@@ -342,7 +342,7 @@ Run the constrained host-launcher protocol tests separately with:
 make launcher-test
 ```
 
-The protocol accepts a closed set of named jobs: per-iteration `ut` and `it`, plus once-per-campaign `el0`, `skt`, `st`, `posix-tool-test`, `posix-fetch`, `posix-audit`, `posix-build`, `posix-stage`, `launcher-test`, `verus`, `cbmc-futex`, `signal-wake-model`, and `futex-stress`. `make posix-run`, `make posix-report`, and `make posix-baseline` stay host commands outside this set. It still rejects arbitrary command text. `SMROS_TEST_RUN` returns a token immediately and `SMROS_TEST_STATUS` is polled until the host job finishes, so a long `make ut` cannot stall the guest TCP stack. Guest `tcp_connect` always honors its deadline even when leftover virtio RX frames keep arriving, and it RSTs leftover IPv4 TCP frames (including unmatched SYN-ACKs) so ARM64 slirp delayed packets cannot hang a later host-job handshake. ARM64 `arm_at_nanoseconds` rewrites CNTP_CVAL when the cached compare is already behind CNTPCT, because GICv3/TCG will not raise a new edge from a stale past deadline. Lone-thread `yield_now()` programs a 1ms CNTP wakeup, restores IRQs with ISB, then DSB/ISB/WFI so ARM64 TCG can retire virtio completions and advance CNTPCT. Memory Syscall Test component launchers keep a live TTBR0 instead of installing 0, leftover exception VMARs are closed, leftover virtio RX is drained before host `ut`/`it`, leftover launchers ERET into a user-mapped SVC trampoline at `0x10000000` instead of kernel `.text` (ARM64 UXN/`ESR=8200000e`), and ARM64 `wait_for_event()` WFI so leftover EL0 threads cannot freeze CNTPCT after `testsc`. Failed `it` summaries ignore Make `Leaving directory` lines, including as the last fallback line, and read combined stdout/stderr. `hermes test-all` runs its
+The protocol accepts a closed set of named jobs: per-iteration `ut` and `it`, plus once-per-campaign `el0`, `skt`, `st`, `posix-tool-test`, `posix-fetch`, `posix-audit`, `posix-build`, `posix-stage`, `launcher-test`, `verus`, `cbmc-futex`, `signal-wake-model`, `futex-stress`, and `sop-coverage`. `sop-coverage` takes no path and no command text; it reads `target/hermes-tests/sop-coverage-context.json` written by the host runner. `make posix-run`, `make posix-report`, and `make posix-baseline` stay host commands outside this set. It still rejects arbitrary command text. `SMROS_TEST_RUN` returns a token immediately and `SMROS_TEST_STATUS` is polled until the host job finishes, so a long `make ut` cannot stall the guest TCP stack. Guest `tcp_connect` always honors its deadline even when leftover virtio RX frames keep arriving, and it RSTs leftover IPv4 TCP frames (including unmatched SYN-ACKs) so ARM64 slirp delayed packets cannot hang a later host-job handshake. ARM64 `arm_at_nanoseconds` rewrites CNTP_CVAL when the cached compare is already behind CNTPCT, because GICv3/TCG will not raise a new edge from a stale past deadline. Lone-thread `yield_now()` programs a 1ms CNTP wakeup, restores IRQs with ISB, then DSB/ISB/WFI so ARM64 TCG can retire virtio completions and advance CNTPCT. Memory Syscall Test component launchers keep a live TTBR0 instead of installing 0, leftover exception VMARs are closed, leftover virtio RX is drained before host `ut`/`it`, leftover launchers ERET into a user-mapped SVC trampoline at `0x10000000` instead of kernel `.text` (ARM64 UXN/`ESR=8200000e`), and ARM64 `wait_for_event()` WFI so leftover EL0 threads cannot freeze CNTPCT after `testsc`. Failed `it` summaries ignore Make `Leaving directory` lines, including as the last fallback line, and read combined stdout/stderr. `hermes test-all` runs its
 native check once, then mandatory `testsc` while the shell thread still owns a Linux brk, then `posixtest all` and `sectest all` (including `sectest undef`, one case id, and a check that every sectest id ran) once while `/dev/shm`
 is mode `040755`, then the seven guest ELFs under `tests/guest/` (`f1_seccomp`, `f2_landlock`, `f3_pkey`, `f4_iouring`, `f5_ptrace`, `g1_stopcont`, `g1b_stop`) with exit code 0 required. It then runs one random operation and the `ut`/`it` host jobs in
 every iteration. The full POSIX suite is not repeated inside the iteration loop
@@ -373,6 +373,36 @@ make skt ARCH=aarch64-unknown-none QEMU_CPU_AARCH64=cortex-a57
 `make skt` requires `qemu-img` plus the QEMU system binary for the selected
 architecture: `qemu-system-aarch64` for ARM64 or `qemu-system-riscv64` for
 RISC-V64, or `qemu-system-x86_64` for x86_64.
+
+## SOP coverage (UT, IT, ST, formal)
+
+`make sop-coverage` prints four class lines and one final machine line:
+
+```text
+SOP-COVERAGE-UT ut=<line%>% ut_lines=<covered>/<total> ...
+SOP-COVERAGE-IT it=<line%>% ...
+SOP-COVERAGE-ST st=<case%>% st_cases=<passed>/<registered> st_syscalls=<hit>/<registered> note=not-guest-kernel-line-coverage ...
+SOP-COVERAGE-FORMAL formal=<%>% formal_cov=proved:..,pending:..,tcb:..,assumed:..,oos:..,uncovered:.. ...
+SOP-COVERAGE ut=<%>% it=<%>% st=<%>% formal=<%>% status=PASS|FAIL log=<coverage.log> report=<coverage.md>
+```
+
+Any missing class is the literal `missing`, `status=FAIL`, and the make target exits non-zero. `formal=FAIL` is used when `VERUS-SUMMARY` is not `status=PASS`. UT keeps the existing 87% host-lib line floor. IT, ST, and formal have no floor yet.
+
+| Class | Figure | Source |
+| --- | --- | --- |
+| UT | llvm-cov lines of `src/` from `cargo llvm-cov --lib`, ignoring `tests/host/src/lib.rs`. Regions and functions are printed beside the line rate. | `SOP_RUN_DIR` is not used. |
+| IT | Same line rate from `cargo llvm-cov --tests`. | Same ignore rule. |
+| ST | Case coverage: posixtest pass/selected + sectest pass/registered + guest pass/registered + post-guest el0/skt/st. This is not guest kernel line coverage. `st_syscalls` is registered Linux dispatch numbers hit by serial `err_list=` tokens; `PosixCoverageTracker` does not print syscall ids, so a run with no error list reports `0/<registered>`. | `SOP_RUN_DIR=<hermes run dir>` (`serial.log` + `post-guest.log`). Without it, `make sop-coverage` uses a locked `make skt` + `make st` fallback and refuses that fallback until `/home/gr/.smros-sop-rehearsal/outbox/DONE` exists. |
+| Formal | `proved / (proved+pending+tcb+assumed+uncovered)`. `oos` is not in the denominator. File-level 已证明 ratio and CBMC (`formal_cbmc`) are printed beside the main number and do not enter it. | `FORMAL_LOG=<make verus log>`. The log's `git_head` must match `HEAD`, or the class is `missing` (rerun `make verus`). |
+
+Artifacts: `target/coverage/sop/<UTC>-<short sha>/{coverage.log,coverage.json,coverage.md}`. Paste `coverage.md` into the SOP report and attach `coverage.log`. The report template is `docs/SOP_REPORT_TEMPLATE.md`. Gate cases GC-SOPCOV-1/2/3 are in `docs/GATE_CASES_SOPCOV.md` and `scripts/test-sop-coverage.py`.
+
+`suite=sop` (guest `hermes test-all sop`, after post-guest el0/skt/st) runs the closed launcher job `sop-coverage` and the summarizer prints `Hermes test-all coverage ut=… it=… st=… formal=… status=…`. A missing or failing line means the SOP summary cannot be PASS (`coverage-missing`). `suite=smoke` does not consult the line. `scripts/hermes-sop.sh --suite sop` calls `make sop-coverage` instead of booting another QEMU for the old milestone dump.
+
+```bash
+make sop-coverage-test
+make sop-coverage SOP_RUN_DIR=target/hermes-sop/smp8 FORMAL_LOG=verification/logs/verus-final-summary.txt
+```
 
 ## Verification Harnesses
 

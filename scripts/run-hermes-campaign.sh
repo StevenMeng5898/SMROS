@@ -155,6 +155,34 @@ post_guest_stages() {
     return "$rc"
 }
 
+sop_coverage_after_post_guest() {
+    local suite="${SMROS_HERMES_SUITE:-}"
+    local dir="$ROOT/target/hermes-sop/${PROFILE:-none}"
+    local log="$dir/post-guest.log"
+    if [ -z "$suite" ] && [ -n "${LOG:-}" ] && [ -f "$LOG" ]; then
+        suite="$(sed -n 's/^Hermes test-all suite=\(smoke\|sop\).*/\1/p' "$LOG" | head -n 1)"
+    fi
+    if [ "$suite" != sop ]; then
+        return 0
+    fi
+    mkdir -p "$dir"
+    local formal=""
+    if [ -f "$ROOT/target/hermes-tests/verus.log" ]; then
+        formal="$ROOT/target/hermes-tests/verus.log"
+    elif [ -f "$ROOT/verification/logs/verus-final-summary.txt" ]; then
+        formal="$ROOT/verification/logs/verus-final-summary.txt"
+    fi
+    note "sop-coverage"
+    local cmd=(python3 "$ROOT/scripts/sop-coverage.py" --request-launcher --run-dir "$dir")
+    if [ -n "$formal" ]; then
+        cmd+=(--formal-log "$formal")
+    fi
+    if "${cmd[@]}" >>"$log" 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
 mark_post_guest_not_run() {
     local dir="$ROOT/target/hermes-sop/${PROFILE:-none}"
     local log="$dir/post-guest.log"
@@ -219,6 +247,7 @@ conclude_campaign() {
         if grep -Fq "deferred-to-host" "$LOG"; then
             post_guest_stages || rc=1
         fi
+        sop_coverage_after_post_guest || rc=1
     else
         mark_post_guest_not_run
         rc=1

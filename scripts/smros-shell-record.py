@@ -425,6 +425,16 @@ def _grade_session(session: Path, smp: int, ended_by: str, *, run_cmd: bool = Fa
     parsed = common.parse_hermes_in_log(text) or {}
     mode = "strict" if parsed.get("strict") else "advisory"
     post_guest = _post_guest_for_record(session, text, ended_by, run_cmd=run_cmd)
+    if (
+        not run_cmd
+        and parsed.get("suite") == "sop"
+        and ended_by != "fatal"
+        and common.RESULT_RE.search(text)
+        and common.RESULT_RE.search(text).group(1) == "PASS"
+    ):
+        post_path = Path(post_guest) if post_guest else session / "post-guest.log"
+        _append_sop_coverage(session, post_path)
+        post_guest = str(post_path)
     graded = common.grade_serial(
         text,
         smp=smp,
@@ -473,6 +483,33 @@ def _post_guest_for_record(session: Path, text: str, ended_by: str, *, run_cmd: 
         _write_post_guest_not_run(path)
         return str(path)
     return None
+
+
+def _append_sop_coverage(session: Path, log: Path) -> None:
+    """Closed sop-coverage job after post-guest. suite=smoke never calls this."""
+    formal = ""
+    for candidate in (
+        ROOT / "target" / "hermes-tests" / "verus.log",
+        ROOT / "verification" / "logs" / "verus-final-summary.txt",
+    ):
+        if candidate.is_file():
+            formal = str(candidate)
+            break
+    cmd = [
+        sys.executable,
+        str(ROOT / "scripts" / "sop-coverage.py"),
+        "--request-launcher",
+        "--run-dir",
+        str(session),
+    ]
+    if formal:
+        cmd.extend(["--formal-log", formal])
+    proc = __import__("subprocess").run(cmd, cwd=ROOT, capture_output=True, text=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(proc.stdout or "")
+        if proc.stderr:
+            handle.write(proc.stderr)
 
 
 def _write_post_guest_not_run(path: Path) -> None:

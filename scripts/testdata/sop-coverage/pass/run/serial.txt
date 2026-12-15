@@ -1,0 +1,7 @@
+Hermes test-all suite=sop iterations=10000 hostjobs_every=50
+[2026-12-14T15:27:16+09:00] Hermes phase posixtest phase=done selected=1600 pass=1600 fail=0 unresolved=0 timeout=0 launch_errors=0
+Hermes phase sectest phase=done pass=106 fail=0 xfail=0 xpass=0 ids=106/106 undef_pass=1 undef_fail=0 one_pass=1 one_fail=0
+Hermes phase guest phase=done pass=16 fail=0 unavailable=0
+Linux: calls=3 ok=2 err=1 enosys=0 err_list=172x1
+Hermes test-all summary posixtest=1600/1600 fail=0 sectest=106/0/0/0 overall=PASS
+Hermes test-all result: PASS

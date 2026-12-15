@@ -707,6 +707,7 @@ def advisory_sop_log(module) -> str:
         f"Hermes phase sectest phase=done pass={module.SECTEST_ALL_CASES} fail=0 xfail=0 xpass=0 ids={module.SECTEST_ALL_CASES}/{module.SECTEST_ALL_CASES} undef_pass=1 undef_fail=0 one_pass=1 one_fail=0",
         "Hermes host-ping rounds=300 ok=300 fail=0",
         *rounds,
+        "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS log=coverage.log report=coverage.md",
         f"Hermes test-all summary posixtest=1600/1600 fail=0 sectest={module.SECTEST_ALL_CASES}/0/0/0 random=300/300 host-ut=6/0 host-it=6/0 overall=PASS",
         "Hermes test-all result: PASS",
     ]

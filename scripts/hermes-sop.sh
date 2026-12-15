@@ -107,10 +107,19 @@ for n in $cores; do
 done
 if [ "$suite" = sop ]; then
     echo "hermes-sop coverage"
-    mkdir -p "$root/target/coverage/st"
-    make -C "$root" st SMROS_HERMES_ISOLATED=1 \
-        FXFS_DISK="$root/target/coverage/st/fxfs.img" \
-        SMROS_ST_LOG="$root/target/coverage/st/serial.log" || rc=1
-    python3 "$root/scripts/hermes-sop-coverage.py" || rc=1
+    # The last profile is the exclusive 8-core run. Do not boot another QEMU
+    # just to print coverage; ST comes from that run directory.
+    run="$root/target/hermes-sop/smp8"
+    formal=""
+    if [ -f "$root/target/hermes-tests/verus.log" ]; then
+        formal="$root/target/hermes-tests/verus.log"
+    elif [ -f "$root/verification/logs/verus-final-summary.txt" ]; then
+        formal="$root/verification/logs/verus-final-summary.txt"
+    fi
+    if [ -n "$formal" ]; then
+        make -C "$root" sop-coverage SOP_RUN_DIR="$run" FORMAL_LOG="$formal" || rc=1
+    else
+        make -C "$root" sop-coverage SOP_RUN_DIR="$run" || rc=1
+    fi
 fi
 exit "$rc"

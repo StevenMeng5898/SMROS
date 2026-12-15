@@ -1,0 +1,16 @@
+{
+  "data": [
+    {
+      "files": [
+        {
+          "filename": "/repo/src/kernel/foo.rs",
+          "summary": {
+            "lines": {"covered": 50, "count": 100},
+            "regions": {"covered": 1, "count": 2},
+            "functions": {"covered": 1, "count": 2}
+          }
+        }
+      ]
+    }
+  ]
+}

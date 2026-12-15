@@ -98,6 +98,12 @@ def synthetic_log(
         lines.append("Hermes phase verus phase=skip pass=0 fail=0 unavailable=0")
     if extra:
         lines.append(extra)
+    if suite == "sop":
+        lines.append(
+            "SOP-COVERAGE ut=90.0% it=90.0% st=100.0% formal=66.7% status=PASS "
+            "log=target/coverage/sop/fixture/coverage.log "
+            "report=target/coverage/sop/fixture/coverage.md"
+        )
     lines += [
         f"Hermes test-all summary native=pass posixtest=1600/1600 fail=0 unresolved=0 timeout=0 "
         f"launch_errors=0 sectest={cases}/0/0/0 random={iterations}/{iterations} op_timeouts=0 "

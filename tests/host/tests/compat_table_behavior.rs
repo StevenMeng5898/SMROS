@@ -156,9 +156,7 @@ use kernel_objects::channel::CHANNEL_SIGNAL_PEER_CLOSED;
 #[test]
 fn close_marks_the_peer_closed_and_drops_the_object() {
     let mut table = CompatObjectTable::new();
-    let (left, right) = table
-        .create_pair(ObjectType::EventPair)
-        .expect("pair");
+    let (left, right) = table.create_pair(ObjectType::EventPair).expect("pair");
     assert!(table.close_and_take_waiters(left).0);
     assert_eq!(
         table.signals(right).unwrap() & CHANNEL_SIGNAL_PEER_CLOSED,
@@ -170,9 +168,7 @@ fn close_marks_the_peer_closed_and_drops_the_object() {
 #[test]
 fn encoded_user_handle_close_only_closes_the_original_object() {
     let mut table = CompatObjectTable::new();
-    let (left, right) = table
-        .create_pair(ObjectType::EventPair)
-        .expect("pair");
+    let (left, right) = table.create_pair(ObjectType::EventPair).expect("pair");
     syscall::set_remap(0x1000, left.0);
     assert!(table.close_and_take_waiters(HandleValue(0x1000)).0);
     assert_eq!(
