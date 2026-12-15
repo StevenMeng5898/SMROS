@@ -172,15 +172,18 @@ impl CompatObjectTable {
     }
 
     pub fn contains(&self, handle: HandleValue) -> bool {
-        self.objects
-            .iter()
-            .any(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+        self.objects.iter().any(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        })
     }
 
     pub fn object_type(&self, handle: HandleValue) -> Option<ObjectType> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.obj_type)
     }
 
@@ -191,7 +194,10 @@ impl CompatObjectTable {
     pub fn rights(&self, handle: HandleValue) -> Option<u32> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.rights)
     }
 
@@ -204,16 +210,17 @@ impl CompatObjectTable {
     pub fn options(&self, handle: HandleValue) -> Option<u32> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.options)
     }
 
     pub fn set_state_value(&mut self, handle: HandleValue, value: u64) -> bool {
-        if let Some(object) = self
-            .objects
-            .iter_mut()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
-        {
+        if let Some(object) = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) {
             object.state_value = value;
             true
         } else {
@@ -224,7 +231,10 @@ impl CompatObjectTable {
     pub fn state_value(&self, handle: HandleValue) -> Option<u64> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.state_value)
     }
 
@@ -276,14 +286,20 @@ impl CompatObjectTable {
     pub fn signals(&self, handle: HandleValue) -> Option<u32> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.signals)
     }
 
     pub fn queued_bytes(&self, handle: HandleValue) -> Option<usize> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.queue.len())
     }
 
@@ -295,7 +311,10 @@ impl CompatObjectTable {
     ) -> Option<u32> {
         self.objects
             .iter_mut()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| {
                 object.signals = object_logic::signal_update(object.signals, clear_mask, set_mask);
                 object.signals
@@ -325,7 +344,10 @@ impl CompatObjectTable {
         let (peer, allowed_mask) = self
             .objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| {
                 let allowed_mask = match object.obj_type {
                     ObjectType::EventPair => crate::syscall::syscall_logic::eventpair_signal_mask(),
@@ -346,16 +368,17 @@ impl CompatObjectTable {
     pub fn property(&self, handle: HandleValue) -> Option<u64> {
         self.objects
             .iter()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .map(|object| object.property_value)
     }
 
     pub fn set_property(&mut self, handle: HandleValue, value: u64) -> bool {
-        if let Some(object) = self
-            .objects
-            .iter_mut()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
-        {
+        if let Some(object) = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) {
             object.property_value = value;
             true
         } else {
@@ -371,7 +394,10 @@ impl CompatObjectTable {
             let object = self
                 .objects
                 .iter()
-                .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+                .find(|object| {
+                    crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                        && !object.closed
+                })
                 .ok_or(ZxError::ErrNotFound)?;
             object.peer.unwrap_or(handle)
         };
@@ -456,7 +482,10 @@ impl CompatObjectTable {
         let object = self
             .objects
             .iter_mut()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
+            .find(|object| {
+                crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0)
+                    && !object.closed
+            })
             .ok_or(ZxError::ErrNotFound)?;
 
         if object.queue.is_empty() {
@@ -482,11 +511,9 @@ impl CompatObjectTable {
     }
 
     pub fn restore_read_bytes(&mut self, handle: HandleValue, bytes: &[u8]) -> bool {
-        let Some(object) = self
-            .objects
-            .iter_mut()
-            .find(|object| crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed)
-        else {
+        let Some(object) = self.objects.iter_mut().find(|object| {
+            crate::syscall::el0_resolve_handle(handle.0) == Some(object.handle.0) && !object.closed
+        }) else {
             return false;
         };
         if object.queue.len().saturating_add(bytes.len()) > MAX_COMPAT_QUEUE_BYTES {
