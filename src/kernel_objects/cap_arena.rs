@@ -531,21 +531,17 @@ impl CapArena {
     pub fn revoke(&mut self, id: CapId, keep_root: bool) -> Result<u32, CapError> {
         let index = self.require_held(id)?;
         let subtree = self.collect_subtree(index as u32)?;
-        let mut revoked = 0u32;
-        let mut cursor = 0usize;
-        while cursor < subtree.len() {
-            let idx = subtree[cursor];
-            cursor += 1;
-            if keep_root && idx == index as u32 {
-                continue;
-            }
-            let state = self.nodes[idx as usize].state;
-            if state == CAP_STATE_LIVE || state == CAP_STATE_ZOMBIE {
-                self.nodes[idx as usize].state = CAP_STATE_REVOKED;
-                revoked += 1;
-            }
+        let revoked = smros_cap_model_revoke_mark_body!(
+            smros_plain_expr, self.nodes, subtree, index as u32, keep_root, mark_i, marked, [], [], []
+        );
+        let fuel = self.fuel();
+        let reclaimed = smros_cap_model_reclaim_body!(
+            smros_plain_expr, self.nodes, &mut self.free_head, subtree, fuel, reclaim_steps, []
+        );
+        if !reclaimed {
+            return Err(CapError::Corrupt);
         }
-        self.reclaim_revoked(&subtree)?;
+        self.recompute_used();
         self.rebuild_links();
         Ok(revoked)
     }
@@ -1309,6 +1305,8 @@ impl CapArena {
         Ok(())
     }
 
+    // Revoke no longer calls these. They keep the sibling-unlink form of free.
+    #[allow(dead_code)]
     fn free_node(&mut self, index: u32) -> Result<(), CapError> {
         self.free_precheck(index)?;
         let node = self.nodes[index as usize];
@@ -1341,6 +1339,7 @@ impl CapArena {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn cascade(&mut self, mut parent: u32) -> Result<(), CapError> {
         let mut steps = 0usize;
         let fuel = self.fuel();
@@ -1392,6 +1391,7 @@ impl CapArena {
         Ok(out)
     }
 
+    #[allow(dead_code)]
     fn reclaim_revoked(&mut self, subtree: &[u32]) -> Result<(), CapError> {
         let mut steps = 0usize;
         let fuel = self.fuel();

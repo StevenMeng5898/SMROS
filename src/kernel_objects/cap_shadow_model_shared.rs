@@ -237,6 +237,122 @@ macro_rules! smros_cap_model_derive_body {
 }
 
 // ---------------------------------------------------------------- close
+// Mark live and zombie nodes in `subtree` revoked. `keep_root` skips `root`.
+macro_rules! smros_cap_model_revoke_mark_body {
+    ($wrap:ident, $nodes:expr, $subtree:expr, $root:expr, $keep_root:expr, $i:ident, $count:ident, [$($inv:tt)*], [$($pre:tt)*], [$($step:tt)*]) => {
+        $wrap!({
+        let mut $i: usize = 0;
+        let mut $count: u32 = 0;
+        while $i < $subtree.len()
+            $($inv)*
+        {
+            $($pre)*
+            let idx = $subtree[$i];
+            if !($keep_root && idx == $root) && (idx as usize) < $nodes.len() {
+                let state = $nodes[idx as usize].state;
+                if state == 1u8 || state == 3u8 {
+                    let mut updated = $nodes[idx as usize];
+                    updated.state = 2u8;
+                    smros_cap_model_write!($wrap, $nodes, idx as usize, updated);
+                    if $count != u32::MAX {
+                        $count = $count + 1;
+                    }
+                }
+            }
+            $i = $i + 1;
+            $($step)*
+        }
+        $count
+        })
+    };
+}
+
+// Free revoked nodes in `subtree` that have no refs and no children, then
+// cascade with the same ancestor step close uses. Returns false on fuel exhaustion.
+macro_rules! smros_cap_model_reclaim_body {
+    ($wrap:ident, $nodes:expr, $free_head:expr, $subtree:expr, $fuel:expr, $steps:ident, [$($inv:tt)*]) => {
+        $wrap!({
+        let mut $steps: usize = 0;
+        let mut corrupt = false;
+        let mut progress = true;
+        while progress && $steps < $fuel && !corrupt
+            $($inv)*
+        {
+            $steps = $steps + 1;
+            let mut victim: Option<u32> = None;
+            let mut cursor: usize = 0;
+            while cursor < $subtree.len() && victim.is_none() && !corrupt {
+                let idx = $subtree[cursor];
+                cursor = cursor + 1;
+                if (idx as usize) >= $nodes.len() {
+                    corrupt = true;
+                } else {
+                    let node = $nodes[idx as usize];
+                    if node.state == 2u8 && node.slot_refs == 0 && node.children == 0 {
+                        victim = Some(idx);
+                    }
+                }
+            }
+            match victim {
+                None => {
+                    progress = false;
+                }
+                Some(idx) => {
+                    let parent = $nodes[idx as usize].parent;
+                    if parent != 0xFFFF_FFFFu32 && (parent as usize) < $nodes.len() {
+                        let mut parent_node = $nodes[parent as usize];
+                        if parent_node.children > 0 {
+                            parent_node.children = parent_node.children - 1;
+                            smros_cap_model_write!($wrap, $nodes, parent as usize, parent_node);
+                        }
+                    }
+                    let _pushed = smros_cap_model_clear_freed!($wrap, $nodes, idx as usize, $free_head);
+                    let mut up = parent;
+                    let mut walk: usize = 0;
+                    while walk < $nodes.len() && up != 0xFFFF_FFFFu32 {
+                        walk = walk + 1;
+                        smros_cap_model_cascade_body!($wrap, $nodes, $free_head, up);
+                    }
+                }
+            }
+        }
+        !corrupt && !progress
+        })
+    };
+}
+
+// One ancestor step: free a revoked or zombie node that has no refs and no
+// children, then move to its parent. Close and reclaim call this same step.
+macro_rules! smros_cap_model_cascade_body {
+    ($wrap:ident, $nodes:expr, $free_head:expr, $up:ident) => {
+        if ($up as usize) >= $nodes.len() {
+            $up = 0xFFFF_FFFFu32;
+        } else {
+            let ancestor = $nodes[$up as usize];
+            if ancestor.present
+                && (ancestor.state == 3u8 || ancestor.state == 2u8)
+                && ancestor.slot_refs == 0
+                && ancestor.children == 0
+            {
+                let next = ancestor.parent;
+                if next != 0xFFFF_FFFFu32 && (next as usize) < $nodes.len() {
+                    let mut next_parent = $nodes[next as usize];
+                    if next_parent.children > 0 {
+                        next_parent.children = next_parent.children - 1;
+                        smros_cap_model_write!($wrap, $nodes, next as usize, next_parent);
+                    }
+                }
+                let _pushed_ancestor = smros_cap_model_clear_freed!(
+                    $wrap, $nodes, $up as usize, $free_head
+                );
+                $up = next;
+            } else {
+                $up = 0xFFFF_FFFFu32;
+            }
+        }
+    };
+}
+
 // Removes slots[slot]. CAP_NONE only drops the slot. A cap with more
 // references decrements slot_refs. The last reference with children becomes
 // a zombie when the node was live; a revoked node stays revoked. The last
@@ -314,33 +430,7 @@ macro_rules! smros_cap_model_close_body {
                                 {
                                     $($proof)*
                                     $i = $i + 1;
-                                    if ($up as usize) >= $nodes.len() {
-                                        $up = 0xFFFF_FFFFu32;
-                                    } else {
-                                    let ancestor = $nodes[$up as usize];
-                                    if ancestor.present
-                                        && (ancestor.state == 3u8 || ancestor.state == 2u8)
-                                        && ancestor.slot_refs == 0
-                                        && ancestor.children == 0
-                                    {
-                                        let next = ancestor.parent;
-                                        if next != 0xFFFF_FFFFu32 && (next as usize) < $nodes.len() {
-                                            let mut next_parent = $nodes[next as usize];
-                                            if next_parent.children > 0 {
-                                                next_parent.children = next_parent.children - 1;
-                                                smros_cap_model_write!(
-                                                    $wrap, $nodes, next as usize, next_parent
-                                                );
-                                            }
-                                        }
-                                        let _pushed_ancestor = smros_cap_model_clear_freed!(
-                                            $wrap, $nodes, $up as usize, $free_head
-                                        );
-                                        $up = next;
-                                    } else {
-                                        $up = 0xFFFF_FFFFu32;
-                                    }
-                                    }
+                                    smros_cap_model_cascade_body!($wrap, $nodes, $free_head, $up);
                                     $($step)*
                                 }
                                 $($exit)*
