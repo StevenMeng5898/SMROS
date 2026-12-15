@@ -34,30 +34,33 @@ macro_rules! smros_cap_arena_rebuild_call {
 // Project every handle row, then run one model step. The caller supplies
 // the model expansion so proof splices stay at the call site.
 macro_rules! smros_cap_arena_project_then {
-    ($wrap:ident, $nodes:expr, $rows:expr, $slots:expr, $i:ident, $failed:ident, [$($pinv:tt)*], [$($ppre:tt)*], [$($pstep:tt)*], [$($pafter:tt)*], $model:expr) => {
+    ($wrap:ident, $nodes:expr, $rows:expr, $slots:expr, $i:ident, $failed:ident, [$($pinv:tt)*], [$($ppre:tt)*], [$($pstep:tt)*], [$($pafter:tt)*], [$($model:tt)*]) => {
         $wrap!({
             let projected = smros_cap_arena_project_call!(
                 $wrap, $nodes, $rows, $slots, $i, $failed, [$($pinv)*], [$($ppre)*], [$($pstep)*], [$($pafter)*]
             );
-            if projected { $model } else { false }
+            if projected { $($model)* } else { false }
         })
     };
 }
 
 macro_rules! smros_cap_arena_writeback_then_rebuild {
-    ($wrap:ident, $nodes:expr, $rows:expr, $slots:expr, $p:ident, $wfailed:ident, [$($wbegin:tt)*], [$($wpad_pre:tt)*], [$($wpad:tt)*], [$($wpad_step:tt)*], $wi:ident, [$($winv:tt)*], [$($wcopy:tt)*], [$($wstep:tt)*], [$($wafter:tt)*], $ri:ident, [$($rclear_inv:tt)*], [$($rclear_pre:tt)*], [$($rclear_step:tt)*], $rj:ident, $rparent:ident, $rold:ident, [$($rlink_inv:tt)*], [$($rlink_pre:tt)*], [$($rlink_ok:tt)*], [$($rlink_old:tt)*], [$($rlink_step:tt)*]) => {
+    ($wrap:ident, $nodes:expr, $rows:expr, $slots:expr, $p:ident, $wfailed:ident, [$($wbegin:tt)*], [$($wpad_pre:tt)*], [$($wpad:tt)*], [$($wpad_step:tt)*], $wi:ident, [$($winv:tt)*], [$($wcopy:tt)*], [$($wstep:tt)*], [$($wafter:tt)*], $ri:ident, [$($rclear_inv:tt)*], [$($rclear_pre:tt)*], [$($rclear_step:tt)*], $rj:ident, $rparent:ident, $rold:ident, [$($rlink_inv:tt)*], [$($rlink_pre:tt)*], [$($rlink_ok:tt)*], [$($rlink_old:tt)*], [$($rlink_step:tt)*], [$($before_rebuild:tt)*], [$($done:tt)*], [$($fail:tt)*]) => {
         $wrap!({
             let wrote = smros_cap_arena_writeback_call!(
                 $wrap, $rows, $slots, $p, $wfailed, [$($wbegin)*], [$($wpad_pre)*], [$($wpad)*], [$($wpad_step)*], $wi,
                 [$($winv)*], [$($wcopy)*], [$($wstep)*], [$($wafter)*]
             );
             if wrote {
+                $($before_rebuild)*
                 smros_cap_arena_rebuild_call!(
                     $wrap, $nodes, $ri, [$($rclear_inv)*], [$($rclear_pre)*], [$($rclear_step)*], $rj, $rparent, $rold,
                     [$($rlink_inv)*], [$($rlink_pre)*], [$($rlink_ok)*], [$($rlink_old)*], [$($rlink_step)*]
                 );
+                $($done)*
                 true
             } else {
+                $($fail)*
                 false
             }
         })

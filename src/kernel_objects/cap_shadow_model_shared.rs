@@ -558,16 +558,17 @@ macro_rules! smros_cap_alpha_writeback_body {
         $wrap!({
             $($begin)*
             let mut $failed = false;
-            if $slots.len() < $rows.len() {
-                $rows.truncate($slots.len());
-            }
             let extra = if $slots.len() > $rows.len() {
                 $slots.len() - $rows.len()
             } else {
                 0
             };
+            // Reserve before truncate. A failed reserve must leave rows intact.
             if extra > 0 && $rows.try_reserve(extra).is_err() {
                 $failed = true;
+            }
+            if !$failed && $slots.len() < $rows.len() {
+                $rows.truncate($slots.len());
             }
             if !$failed {
                 $($pad_pre)*

@@ -3784,9 +3784,6 @@ pub struct CapHandleRow {
 }
 
 include!("../../../src/kernel_objects/cap_shadow_model_shared.rs");
-// Anchor: the shared arena-op macros are the kernel sequence. They are not
-// expanded in this harness yet; the op functions call the proved pieces.
-#[cfg(any())]
 include!("../../../src/kernel_objects/cap_arena_ops_shared.rs");
 include!("../../../src/kernel_objects/cap_shadow_policy_logic_shared.rs");
 
@@ -8044,26 +8041,60 @@ fn verified_cap_arena_op_mint(
     let ghost rows0 = rows@;
     let ghost nodes0 = nodes@;
     let ghost head0: u32 = *free_head;
+    let ghost nnodes = nodes@;
+    let ghost nrows = rows@;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
-    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
-    if !projected {
-        proof {
-            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
-        }
-        return false;
-    }
-    proof {
-        assert(slots@ == alpha_slots(nodes@, rows@));
-        assert(cm_inv(nodes@, slots@, *free_head));
-        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
-        assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid != pid
-            || slots@[s].handle != handle by {
-            assert(slots@[s].pid == rows@[s].pid);
-            assert(slots@[s].handle == rows@[s].handle);
-        };
-    }
-    let admitted = verified_cap_model_mint(
-        nodes, &mut slots, free_head, limit, pid, handle, koid, object, otype, rights,
+    let admitted = smros_cap_arena_project_then!(
+        verus_exec_expr, nodes, rows, slots, i, failed, [
+            invariant
+                i <= rows.len(),
+                nodes@ == nnodes,
+                rows@ == nrows,
+                !failed ==> slots@ == alpha_prefix(nodes@, rows@, i as int),
+            decreases (rows.len() - i) * 2 + (if failed { 0int } else { 1int }),
+        ], [
+            let ghost slots_before = slots@;
+            let ghost i_before: int = i as int;
+            proof {
+                assert(!failed);
+                assert(slots_before == alpha_prefix(nodes@, rows@, i_before));
+            }
+        ], [
+            proof {
+                assert(i as int == i_before + 1);
+                assert(0 <= i_before < rows@.len());
+                assert(slots@.drop_last() == slots_before);
+                assert(slots@ == slots_before.push(slots@.last()));
+                assert(slots@.last() == alpha_slot(nodes@, rows@[i_before]));
+                assert(alpha_prefix(nodes@, rows@, i as int)
+                    == alpha_prefix(nodes@, rows@, i_before).push(alpha_slot(nodes@, rows@[i_before])));
+                assert(slots@ == alpha_prefix(nodes@, rows@, i as int));
+            }
+        ], [
+            proof {
+                assert(i as int >= rows@.len() || failed);
+                if !failed {
+                    assert(i as int <= rows@.len());
+                    assert(i as int == rows@.len());
+                    assert(slots@ == alpha_prefix(nodes@, rows@, rows@.len() as int));
+                    assert(slots@ == alpha_slots(nodes@, rows@));
+                }
+            }
+        ], [{
+            proof {
+                assert(slots@ == alpha_slots(nodes@, rows@));
+                assert(cm_inv(nodes@, slots@, *free_head));
+                lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+                assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid != pid
+                    || slots@[s].handle != handle by {
+                    assert(slots@[s].pid == rows@[s].pid);
+                    assert(slots@[s].handle == rows@[s].handle);
+                };
+            }
+            verified_cap_model_mint(
+                nodes, &mut slots, free_head, limit, pid, handle, koid, object, otype, rights,
+            )
+        }]
     );
     if !admitted {
         proof {
@@ -8078,7 +8109,217 @@ fn verified_cap_arena_op_mint(
         assert(nodes0.len() < 0xFFFF_FFFEusize);
         assert(nodes1.len() <= 0xFFFF_FFFEint);
     }
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     if !wrote {
         return false;
     }
@@ -8138,7 +8379,217 @@ fn verified_cap_arena_op_derive(
         assert(nodes1.len() == nodes0.len() || nodes1.len() == nodes0.len() + 1);
         assert(nodes1.len() <= 0xFFFF_FFFEint);
     }
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     if !wrote {
         return false;
     }
@@ -8188,7 +8639,217 @@ fn verified_cap_arena_op_transfer(
     }
     let ghost nodes1 = nodes@;
     let ghost slots1 = slots@;
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     if !wrote {
         return false;
     }
@@ -8234,7 +8895,217 @@ fn verified_cap_arena_op_fork(
     }
     let ghost nodes1 = nodes@;
     let ghost slots1 = slots@;
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     if !wrote {
         return false;
     }
@@ -8277,7 +9148,217 @@ fn verified_cap_arena_op_close(
         assert(nodes1.len() == nodes0.len());
         assert(nodes0.len() <= 0xFFFF_FFFEint);
     }
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     wrote
 }
 
@@ -8318,7 +9399,217 @@ fn verified_cap_arena_op_release(
         assert(nodes1.len() == nodes0.len());
         assert(nodes0.len() <= 0xFFFF_FFFEint);
     }
-    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    let wrote = smros_cap_arena_writeback_then_rebuild!(
+        verus_exec_expr, nodes, rows, slots, p, wb_failed, [
+            let ghost rows0_wb = rows@;
+        ], [
+            let ghost pad_base: int = rows@.len() as int;
+            proof {
+                if rows0_wb.len() > slots@.len() {
+                    assert(rows@.len() == slots@.len());
+                } else {
+                    assert(rows@.subrange(0, rows@.len() as int) == rows0_wb.subrange(0, rows@.len() as int));
+                    assert(rows@.len() == rows0_wb.len());
+                    assert(rows@.len() <= slots@.len());
+                }
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+            }
+        ], [
+            invariant
+                rows@.len() <= slots@.len(),
+                pad_base >= 0,
+                p as int == (rows@.len() as int) - pad_base,
+                pad_base <= rows@.len() as int,
+            decreases slots.len() - rows.len(),
+        ], [
+            proof {
+                assert(rows@.len() <= slots@.len());
+                assert(pad_base >= 0);
+                assert((p as int) == (rows@.len() as int) - 1 - pad_base);
+                assert((rows@.len() as int) - 1 - pad_base < slots@.len());
+                assert((p as int) < slots@.len());
+                assert(slots@.len() <= usize::MAX as int);
+                assert((p as int) < usize::MAX as int);
+                assert(p < usize::MAX);
+            }
+        ], wi, [
+            invariant
+                wi <= slots.len(),
+                rows@.len() == slots@.len(),
+                forall|t: int| 0 <= t < wi as int ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
+            decreases slots.len() - wi,
+        ], [
+            let ghost rows_before = rows@;
+            let ghost i_before: int = wi as int;
+            proof {
+                assert forall|t: int| 0 <= t < i_before implies rows_before[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], [
+            proof {
+                assert(wi as int == i_before + 1);
+                assert(rows@ == rows_before.update(i_before, row_of_slot(slots@[i_before])));
+                assert forall|t: int| 0 <= t < wi as int implies rows@[t] == row_of_slot(slots@[t]) by {
+                    if t < i_before {
+                        assert(rows@[t] == rows_before[t]);
+                    } else {
+                        assert(t == i_before);
+                        assert(rows@[t] == row_of_slot(slots@[t]));
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(wi as int >= slots@.len());
+                assert(wi as int <= slots@.len());
+                assert(rows@.len() == slots@.len());
+                assert forall|t: int| 0 <= t < rows@.len() implies #[trigger] rows@[t] == row_of_slot(slots@[t]) by {};
+            }
+        ], ri, [
+            invariant
+                ri <= nodes.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < ri as int ==> same_inv_fields(#[trigger] nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32,
+                forall|t: int| ri as int <= t < nodes@.len() ==> nodes@[t] == n0[t],
+                nodes@.len() <= 0xFFFF_FFFEint,
+            decreases nodes.len() - ri,
+        ], [
+            let ghost before = nodes@;
+            let ghost ri_before: int = ri as int;
+            proof {
+                assert forall|t: int| 0 <= t < ri_before implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| ri_before <= t < before.len() implies before[t] == n0[t] by {};
+            }
+        ], [
+            proof {
+                assert(ri as int == ri_before + 1);
+                assert(before[ri_before] == n0[ri_before]);
+                assert(same_inv_fields(nodes@[ri_before], before[ri_before]));
+                assert(nodes@[ri_before].first_child == 0xFFFF_FFFFu32);
+                assert forall|t: int| 0 <= t < nodes@.len() && t != ri_before implies nodes@[t] == before[t] by {};
+                assert forall|t: int| 0 <= t < ri as int implies same_inv_fields(nodes@[t], n0[t])
+                    && nodes@[t].first_child == 0xFFFF_FFFFu32 by {
+                    if t == ri_before {
+                        assert(same_inv_fields(nodes@[t], n0[t]));
+                        assert(nodes@[t].first_child == 0xFFFF_FFFFu32);
+                    } else {
+                        assert(nodes@[t] == before[t]);
+                        assert(same_inv_fields(before[t], n0[t]));
+                        assert(before[t].first_child == 0xFFFF_FFFFu32);
+                    }
+                };
+                assert forall|t: int| ri as int <= t < nodes@.len() implies nodes@[t] == n0[t] by {
+                    assert(t != ri_before);
+                    assert(nodes@[t] == before[t]);
+                    assert(before[t] == n0[t]);
+                };
+            }
+        ], rj, parent, old_first, [
+            invariant
+                rj <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEint,
+                forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]),
+                forall|t: int| 0 <= t < nodes@.len() ==> nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len(),
+            decreases nodes.len() - rj,
+        ], [
+            let ghost before = nodes@;
+            let ghost j_before: int = rj as int;
+            let ghost j_u: u32 = rj as u32;
+            proof {
+                assert forall|t: int| 0 <= t < before.len() implies same_inv_fields(before[t], n0[t]) by {};
+                assert forall|t: int| 0 <= t < before.len() implies before[t].first_child == 0xFFFF_FFFFu32
+                    || (before[t].first_child as int) < before.len() by {};
+                assert(j_before < nodes@.len());
+                assert((j_u as int) == j_before);
+            }
+        ], [
+            proof {
+                assert((parent as usize) < nodes.len());
+                assert(parent as int == parent as usize as int);
+                assert(nodes@.len() > parent as int);
+                assert(rj < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                let pi = parent as int;
+                assert(pi >= 0);
+                assert(pi < before.len());
+                assert(old_first != 0xFFFF_FFFFu32);
+                assert(before[pi].first_child == old_first || nodes@[pi].first_child == old_first);
+                assert(nodes@.len() > (old_first as int));
+                assert((old_first as usize) < nodes.len());
+                assert((rj as u32) < 0xFFFF_FFFEu32);
+            }
+        ], [
+            proof {
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], before[t]) by {
+                    assert(nodes@[t].present == before[t].present);
+                    assert(nodes@[t].gen == before[t].gen);
+                    assert(nodes@[t].retired == before[t].retired);
+                    assert(nodes@[t].state == before[t].state);
+                    assert(nodes@[t].koid == before[t].koid);
+                    assert(nodes@[t].object == before[t].object);
+                    assert(nodes@[t].otype == before[t].otype);
+                    assert(nodes@[t].rights == before[t].rights);
+                    assert(nodes@[t].owner == before[t].owner);
+                    assert(nodes@[t].parent == before[t].parent);
+                    assert(nodes@[t].children == before[t].children);
+                    assert(nodes@[t].slot_refs == before[t].slot_refs);
+                    assert(nodes@[t].depth == before[t].depth);
+                    assert(nodes@[t].next_free == before[t].next_free);
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies same_inv_fields(nodes@[t], n0[t]) by {
+                    assert(same_inv_fields(nodes@[t], before[t]));
+                    assert(same_inv_fields(before[t], n0[t]));
+                };
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {
+                    if nodes@[t].first_child == before[t].first_child {
+                        assert(before[t].first_child == 0xFFFF_FFFFu32
+                            || (before[t].first_child as int) < before.len());
+                    } else {
+                        assert(t == parent as int);
+                        assert(nodes@[t].first_child == j_u);
+                        assert((j_u as int) < nodes@.len());
+                    }
+                };
+            }
+        ], [
+            let ghost n0 = nodes@;
+            let ghost slot_view = slots@;
+            let ghost rows_wb = rows@;
+            proof {
+                assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+                assert(rows@.len() == slots@.len());
+                assert(rows@ =~= rows_of_slots(slots@));
+                lemma_alpha_after_writeback(nodes@, slots@);
+                assert(alpha_slots(nodes@, rows@) == slots@);
+                assert(nodes@ == nodes1);
+                assert(slots@ == slots1);
+                assert(cm_inv(nodes@, slots@, *free_head));
+                assert(n0.len() <= 0xFFFF_FFFEint);
+            }
+        ], [
+            proof {
+                assert(slots@ == slot_view);
+                assert forall|t: int| 0 <= t < nodes@.len() implies nodes@[t].first_child == 0xFFFF_FFFFu32
+                    || (nodes@[t].first_child as int) < nodes@.len() by {};
+                lemma_same_inv_fields_preserve_cm_inv(n0, nodes@, slots@, *free_head);
+                assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], n0[t]));
+                lemma_same_inv_fields_preserve_alpha(n0, nodes@, rows_wb);
+                assert(rows@ == rows_wb);
+                assert(alpha_slots(nodes@, rows@) == slots1);
+            }
+        ], [
+            proof {
+                assert(nodes@ == nodes1);
+            }
+        ]
+    );
     if !wrote {
         return false;
     }
@@ -8478,7 +9769,7 @@ fn verified_cap_alpha_project_exec(
 {
     let ghost nnodes = nodes@;
     let ghost nrows = rows@;
-    let ok = smros_cap_alpha_project_body!(verus_exec_expr, nodes, rows, slots, i, failed, [
+    let ok = smros_cap_arena_project_call!(verus_exec_expr, nodes, rows, slots, i, failed, [
         invariant
             i <= rows.len(),
             nodes@ == nnodes,
@@ -8525,7 +9816,7 @@ fn verified_cap_alpha_writeback_exec(
         ok ==> rows@.len() == slots@.len()
             && forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]),
 {
-    let ok = smros_cap_alpha_writeback_body!(verus_exec_expr, rows, slots, p, wb_failed, [
+    let ok = smros_cap_arena_writeback_call!(verus_exec_expr, rows, slots, p, wb_failed, [
         let ghost rows0 = rows@;
     ], [
         let ghost pad_base: int = rows@.len() as int;
@@ -8609,7 +9900,7 @@ fn verified_cap_rebuild_links_preserves_inv(
 {
     let ghost n0 = nodes@;
     let ghost slot_view = slots@;
-    smros_cap_rebuild_links_body!(verus_exec_expr, nodes, i, [
+    smros_cap_arena_rebuild_call!(verus_exec_expr, nodes, i, [
         invariant
             i <= nodes.len(),
             nodes@.len() == n0.len(),

@@ -9,6 +9,7 @@ macro_rules! smros_plain_expr {
 
 include!("cap_shadow_model_types.rs");
 include!("cap_shadow_model_shared.rs");
+include!("cap_arena_ops_shared.rs");
 
 impl PartialEq<CapState> for u8 {
     fn eq(&self, other: &CapState) -> bool {
@@ -320,34 +321,86 @@ impl CapArena {
         if self.pair_taken(pid, handle) {
             return Err(CapError::BadState);
         }
+        if take_project_fault() {
+            return Err(CapError::NoMemory);
+        }
         let mut slots = Vec::new();
-        if !self.project_slots(&mut slots) {
-            return Err(CapError::NoMemory);
-        }
-        if self.handles.try_reserve(1).is_err() || slots.try_reserve(1).is_err() {
-            return Err(CapError::NoMemory);
-        }
-        let admitted = smros_cap_model_mint_body!(
+        let mut projected = false;
+        let mut reserved = false;
+        let admitted = smros_cap_arena_project_then!(
             smros_plain_expr,
             self.nodes,
+            self.handles,
             slots,
-            &mut self.free_head,
-            self.limit,
-            pid,
-            handle,
-            koid,
-            object,
-            otype,
-            rights
+            i,
+            project_failed,
+            [],
+            [],
+            [],
+            [],
+            [{
+                projected = true;
+                if self.handles.try_reserve(1).is_ok() && slots.try_reserve(1).is_ok() {
+                    reserved = true;
+                    smros_cap_model_mint_body!(
+                        smros_plain_expr,
+                        self.nodes,
+                        slots,
+                        &mut self.free_head,
+                        self.limit,
+                        pid,
+                        handle,
+                        koid,
+                        object,
+                        otype,
+                        rights
+                    )
+                } else {
+                    false
+                }
+            }]
         );
+        if !projected || !reserved {
+            return Err(CapError::NoMemory);
+        }
         if !admitted {
             return Err(self.alloc_failure());
         }
-        if !self.write_slots(&slots) {
+        if !smros_cap_arena_writeback_then_rebuild!(
+            smros_plain_expr,
+            self.nodes,
+            self.handles,
+            slots,
+            p,
+            wb_failed,
+            [],
+            [],
+            [],
+            [],
+            wi,
+            [],
+            [],
+            [],
+            [],
+            ri,
+            [],
+            [],
+            [],
+            rj,
+            parent,
+            old_first,
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            []
+        ) {
             return Err(CapError::NoMemory);
         }
         self.recompute_used();
-        self.rebuild_links();
         let cap = slots[slots.len() - 1].cap;
         let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
             return Err(CapError::Corrupt);
@@ -375,7 +428,18 @@ impl CapArena {
             return Err(CapError::BadState);
         }
         let mut slots = Vec::new();
-        if !self.project_slots(&mut slots) {
+        if take_project_fault() || !smros_cap_arena_project_call!(
+            smros_plain_expr,
+            self.nodes,
+            self.handles,
+            slots,
+            i,
+            project_failed,
+            [],
+            [],
+            [],
+            []
+        ) {
             return Err(CapError::NoMemory);
         }
         let Some(parent_slot) = self.slot_index(&slots, parent) else {
@@ -398,11 +462,15 @@ impl CapArena {
         if !admitted {
             return Err(self.derive_failure(parent, rights));
         }
-        if !self.write_slots(&slots) {
+        if !smros_cap_arena_writeback_call!(
+            smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
+        ) {
             return Err(CapError::NoMemory);
         }
         self.recompute_used();
-        self.rebuild_links();
+        smros_cap_arena_rebuild_call!(
+            smros_plain_expr, self.nodes, ri, [], [], [], rj, parent, old_first, [], [], [], [], []
+        );
         Ok(slots[slots.len() - 1].cap)
     }
 
@@ -514,7 +582,18 @@ impl CapArena {
 
     pub fn fork_pid(&mut self, parent_pid: u32, child_pid: u32) -> Result<(), CapError> {
         let mut slots = Vec::new();
-        if !self.project_slots(&mut slots) {
+        if take_project_fault() || !smros_cap_arena_project_call!(
+            smros_plain_expr,
+            self.nodes,
+            self.handles,
+            slots,
+            i,
+            project_failed,
+            [],
+            [],
+            [],
+            []
+        ) {
             return Err(CapError::NoMemory);
         }
         let extra = slots.len();
@@ -534,9 +613,14 @@ impl CapArena {
             }
             cursor += 1;
         }
-        if !self.write_slots(&slots) {
+        if !smros_cap_arena_writeback_call!(
+            smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
+        ) {
             return Err(CapError::NoMemory);
         }
+        smros_cap_arena_rebuild_call!(
+            smros_plain_expr, self.nodes, ri, [], [], [], rj, parent, old_first, [], [], [], [], []
+        );
         Ok(())
     }
 
@@ -584,7 +668,18 @@ impl CapArena {
 
     pub fn release_pid(&mut self, pid: u32) -> Result<usize, CapError> {
         let mut slots = Vec::new();
-        if !self.project_slots(&mut slots) {
+        if take_project_fault() || !smros_cap_arena_project_call!(
+            smros_plain_expr,
+            self.nodes,
+            self.handles,
+            slots,
+            i,
+            project_failed,
+            [],
+            [],
+            [],
+            []
+        ) {
             return Err(CapError::NoMemory);
         }
         let mut expected = 0usize;
@@ -634,7 +729,9 @@ impl CapArena {
             [],
             []
         );
-        if !self.write_slots(&slots) {
+        if !smros_cap_arena_writeback_call!(
+            smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
+        ) {
             self.note_residuals_from_slots(&slots, pid);
             return Err(CapError::NoMemory);
         }
@@ -643,7 +740,9 @@ impl CapArena {
             return Err(CapError::BadState);
         }
         self.recompute_used();
-        self.rebuild_links();
+        smros_cap_arena_rebuild_call!(
+            smros_plain_expr, self.nodes, ri, [], [], [], rj, parent, old_first, [], [], [], [], []
+        );
         Ok(closed)
     }
 
@@ -713,7 +812,18 @@ impl CapArena {
             return Ok(());
         }
         let mut slots = Vec::new();
-        if !self.project_slots(&mut slots) {
+        if take_project_fault() || !smros_cap_arena_project_call!(
+            smros_plain_expr,
+            self.nodes,
+            self.handles,
+            slots,
+            i,
+            project_failed,
+            [],
+            [],
+            [],
+            []
+        ) {
             self.note_residuals(&unique);
             return Err(CapError::NoMemory);
         }
@@ -733,7 +843,9 @@ impl CapArena {
             }
             closed += 1;
         }
-        if !self.write_slots(&slots) {
+        if !smros_cap_arena_writeback_call!(
+            smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
+        ) {
             self.note_residuals(&unique);
             return Err(CapError::NoMemory);
         }
@@ -742,7 +854,9 @@ impl CapArena {
             return Err(CapError::BadState);
         }
         self.recompute_used();
-        self.rebuild_links();
+        smros_cap_arena_rebuild_call!(
+            smros_plain_expr, self.nodes, ri, [], [], [], rj, parent, old_first, [], [], [], [], []
+        );
         Ok(())
     }
 
@@ -750,11 +864,15 @@ impl CapArena {
         if take_project_fault() {
             return false;
         }
-        smros_cap_alpha_project_body!(smros_plain_expr, self.nodes, self.handles, slots, i, project_failed, [], [], [], [])
+        smros_cap_arena_project_call!(
+            smros_plain_expr, self.nodes, self.handles, slots, i, project_failed, [], [], [], []
+        )
     }
 
     fn write_slots(&mut self, slots: &Vec<CapShadowSlot>) -> bool {
-        smros_cap_alpha_writeback_body!(smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], i, [], [], [], [])
+        smros_cap_arena_writeback_call!(
+            smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], i, [], [], [], []
+        )
     }
 
     fn slot_index(&self, slots: &[CapShadowSlot], cap: CapId) -> Option<usize> {
@@ -899,7 +1017,9 @@ impl CapArena {
     }
 
     fn rebuild_links(&mut self) {
-        smros_cap_rebuild_links_body!(smros_plain_expr, self.nodes, i, [], [], [], j, parent, old_first, [], [], [], [], []);
+        smros_cap_arena_rebuild_call!(
+            smros_plain_expr, self.nodes, i, [], [], [], j, parent, old_first, [], [], [], [], []
+        );
     }
 
     pub fn live_parent_facts(&self, id: CapId) -> Option<(CapView, u16, u32)> {
