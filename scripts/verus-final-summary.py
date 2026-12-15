@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""One-line VERUS-SUMMARY after `make verus`.
+"""VERUS-SUMMARY after `make verus`.
 
 Reads the coverage audit's harness totals, docs/VERUS_COVERAGE.md, and the
 mutation-gate summary. Exit 1 unless every harness succeeded, the log matches
 HEAD, every file has exactly one label, uncovered is 0, and every mutated
 function was killed.
+
+Stdout ends with the VERUS-SUMMARY line. The two lines immediately before it
+are git_head and git_dirty copied from make-verus-summary.txt, so a truncated
+launcher log still binds the formal result to this commit. The FINAL file
+stays the single VERUS-SUMMARY line.
 """
 
 from __future__ import annotations
@@ -161,10 +166,26 @@ def evaluate(summary: str, coverage: str, mutation: str, head: str) -> tuple[lis
     return problems, line
 
 
+def binding_preamble(summary: str) -> list[str]:
+    """git_head and git_dirty lines from the verus summary log, in file order."""
+    lines = []
+    for raw in summary.splitlines():
+        text = raw.strip()
+        if re.fullmatch(r"git_head=[0-9a-fA-F]+", text) or re.fullmatch(r"git_dirty=(?:true|false)", text):
+            lines.append(text)
+    return lines
+
+
+def format_stdout(summary: str, line: str) -> str:
+    """Binding lines, then VERUS-SUMMARY as the last line."""
+    return "\n".join([*binding_preamble(summary), line]) + "\n"
+
+
 def good_inputs(head: str = "abc") -> tuple[str, str, str]:
     summary = (
         "===== make verus summary =====\n"
         f"git_head={head}\n"
+        "git_dirty=false\n"
         "verus-syscall: verified=1 errors=0 success=True\n"
         "verus-kernel-objects: verified=1 errors=0 success=True\n"
         "verus-kernel-lowlevel: verified=1 errors=0 success=True\n"
@@ -183,6 +204,19 @@ def self_test() -> int:
     summary, coverage, mutation = good_inputs(head)
     problems, line = evaluate(summary, coverage, mutation, head)
     cases.append(("clean", problems == [] and "status=PASS" in line, problems))
+    emitted = format_stdout(summary, line).splitlines()
+    cases.append(
+        (
+            "stdout order",
+            len(emitted) >= 3
+            and emitted[0] == f"git_head={head}"
+            and emitted[1] == "git_dirty=false"
+            and emitted[-1].startswith("VERUS-SUMMARY ")
+            and emitted[-1].endswith("status=PASS")
+            and line == emitted[-1],
+            emitted,
+        )
+    )
 
     bad = summary.replace("verus-syscall: verified=1 errors=0 success=True", "verus-syscall: verified=1 errors=1 success=False")
     problems, line = evaluate(bad, coverage, mutation, head)
@@ -215,7 +249,7 @@ def self_test() -> int:
     cases.append(("vacuous", any("vacuous" in item for item in problems), problems))
 
     failed = [name for name, ok, _detail in cases if not ok]
-    if failed or len(cases) != 10:
+    if failed or len(cases) != 11:
         print(f"verus-final-summary self-test failed: {failed}", file=sys.stderr)
         for name, ok, detail in cases:
             if not ok:
@@ -242,7 +276,7 @@ def main() -> int:
         head,
     )
     FINAL.write_text(line + "\n", encoding="utf-8")
-    print(line)
+    sys.stdout.write(format_stdout(SUMMARY.read_text(encoding="utf-8", errors="replace"), line))
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)

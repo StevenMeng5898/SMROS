@@ -6,13 +6,17 @@ No llvm-cov and no QEMU. Fixtures live in scripts/testdata/sop-coverage/.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -92,8 +96,30 @@ def run_tool(extra: list[str], tool: Path | None = None, cwd: Path | None = None
     )
 
 
-def pass_args(out: Path, formal: Path | None = None, run: Path | None = None, ut: Path | None = None, it: Path | None = None) -> list[str]:
-    """Stage fixtures bound to the live HEAD. `out` is the coverage directory."""
+class ToolResult:
+    def __init__(self, returncode: int, stdout: str, stderr: str) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+def load_tool(path: Path = TOOL, name: str | None = None):
+    module_name = name or f"sop_coverage_{time.time_ns()}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_bound(
+    out: Path,
+    formal: Path | None = None,
+    run: Path | None = None,
+    ut: Path | None = None,
+    it: Path | None = None,
+    omit: tuple[str, ...] = (),
+) -> ToolResult:
+    """Call execute() with parsed paths. The CLI no longer accepts coverage JSON."""
     head = repo_head()
     staged = out / "staged"
     staged.mkdir(parents=True, exist_ok=True)
@@ -103,20 +129,22 @@ def pass_args(out: Path, formal: Path | None = None, run: Path | None = None, ut
     run_path = staged / run_src.name
     stage_formal(formal_src, formal_path, head)
     stage_run(run_src, run_path, head)
-    ut = ut or (FIXTURE / "pass" / "ut.json")
-    it = it or (FIXTURE / "pass" / "it.json")
-    return [
-        "--ut-json",
-        str(ut),
-        "--it-json",
-        str(it),
-        "--formal-log",
-        str(formal_path),
-        "--run-dir",
-        str(run_path),
-        "--out-dir",
-        str(out / "out"),
-    ]
+    args = {
+        "run_dir": str(run_path),
+        "formal_log": str(formal_path),
+        "ut_json": str(ut or (FIXTURE / "pass" / "ut.json")),
+        "it_json": str(it or (FIXTURE / "pass" / "it.json")),
+        "out_dir": str(out / "out"),
+        "no_llvm": True,
+    }
+    for key in omit:
+        args.pop(key, None)
+    tool = load_tool()
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = tool.execute(args)
+    return ToolResult(code, stdout.getvalue(), stderr.getvalue())
 
 
 def final_line(stdout: str) -> str:
@@ -129,7 +157,7 @@ def final_line(stdout: str) -> str:
 class SopCoverageToolTests(unittest.TestCase):
     def test_gc_sopcov_1_all_four_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(pass_args(Path(tmp)))
+            done = run_bound(Path(tmp))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             line = final_line(done.stdout)
             match = SUMMARY_RE.fullmatch(line)
@@ -166,52 +194,32 @@ class SopCoverageToolTests(unittest.TestCase):
             self.assertEqual(match.group(8), repo_head())
 
     def test_each_missing_class_fails(self):
-        head = repo_head()
         with tempfile.TemporaryDirectory() as base:
             base_path = Path(base)
-            formal = base_path / "formal.txt"
-            run = base_path / "run"
-            stage_formal(FIXTURE / "pass" / "formal.txt", formal, head)
-            stage_run(FIXTURE / "pass" / "run", run, head)
-            cases = {
-                "ut": ["--it-json", str(FIXTURE / "pass" / "it.json"), "--formal-log", str(formal), "--run-dir", str(run)],
-                "it": ["--ut-json", str(FIXTURE / "pass" / "ut.json"), "--formal-log", str(formal), "--run-dir", str(run)],
-                "st": [
-                    "--ut-json",
-                    str(FIXTURE / "pass" / "ut.json"),
-                    "--it-json",
-                    str(FIXTURE / "pass" / "it.json"),
-                    "--formal-log",
-                    str(formal),
-                ],
-                "formal": [
-                    "--ut-json",
-                    str(FIXTURE / "pass" / "ut.json"),
-                    "--it-json",
-                    str(FIXTURE / "pass" / "it.json"),
-                    "--run-dir",
-                    str(run),
-                ],
-            }
-            for name, partial in cases.items():
-                with tempfile.TemporaryDirectory() as tmp:
-                    done = run_tool([*partial, "--out-dir", tmp])
-            self.assertNotEqual(done.returncode, 0, name + "\n" + done.stdout + done.stderr)
-            line = final_line(done.stdout)
-            self.assertIn("status=FAIL", line, name)
-            self.assertIn(f"{name}=missing", line, name)
+            empty = base_path / "empty-run"
+            empty.mkdir()
+            cases = (
+                ("ut", {"omit": ("ut_json",)}),
+                ("it", {"omit": ("it_json",)}),
+                ("st", {"run": empty}),
+                ("formal", {"omit": ("formal_log",)}),
+            )
+            for name, kwargs in cases:
+                done = run_bound(base_path / name, **kwargs)
+                self.assertNotEqual(done.returncode, 0, name + "\n" + done.stdout + done.stderr)
+                line = final_line(done.stdout)
+                self.assertIn("status=FAIL", line, name)
+                self.assertIn(f"{name}=missing", line, name)
 
     def test_post_guest_absent_makes_st_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(
-                pass_args(Path(tmp), run=FIXTURE / "run-no-post")
-            )
+            done = run_bound(Path(tmp), run=FIXTURE / "run-no-post")
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("st=missing", final_line(done.stdout))
 
     def test_verus_fail_is_formal_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(pass_args(Path(tmp), formal=FIXTURE / "formal-fail.txt"))
+            done = run_bound(Path(tmp), formal=FIXTURE / "formal-fail.txt")
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         line = final_line(done.stdout)
         self.assertIn("formal=FAIL", line)
@@ -221,8 +229,8 @@ class SopCoverageToolTests(unittest.TestCase):
 
     def test_oos_is_outside_the_denominator(self):
         with tempfile.TemporaryDirectory() as high_dir, tempfile.TemporaryDirectory() as zero_dir:
-            high = run_tool(pass_args(Path(high_dir), formal=FIXTURE / "formal-oos-high.txt"))
-            zero = run_tool(pass_args(Path(zero_dir), formal=FIXTURE / "formal-oos-zero.txt"))
+            high = run_bound(Path(high_dir), formal=FIXTURE / "formal-oos-high.txt")
+            zero = run_bound(Path(zero_dir), formal=FIXTURE / "formal-oos-zero.txt")
         self.assertNotIn("formal=missing", final_line(high.stdout))
         self.assertNotIn("formal=missing", final_line(zero.stdout))
         self.assertIn("formal=50.0%", final_line(high.stdout))
@@ -232,14 +240,14 @@ class SopCoverageToolTests(unittest.TestCase):
 
     def test_formal_log_commit_mismatch_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(pass_args(Path(tmp), formal=FIXTURE / "formal-stale.txt"))
+            done = run_bound(Path(tmp), formal=FIXTURE / "formal-stale.txt")
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("formal=missing", final_line(done.stdout))
         self.assertIn("rerun make verus", done.stderr)
 
     def test_ut_below_floor_fails_without_hiding_the_number(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(pass_args(Path(tmp), ut=FIXTURE / "low-ut.json"))
+            done = run_bound(Path(tmp), ut=FIXTURE / "low-ut.json")
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         line = final_line(done.stdout)
         self.assertIn("ut=50.0%", line)
@@ -248,7 +256,7 @@ class SopCoverageToolTests(unittest.TestCase):
 
     def test_st_parses_real_run_directory_lines(self):
         with tempfile.TemporaryDirectory() as tmp:
-            done = run_tool(pass_args(Path(tmp)))
+            done = run_bound(Path(tmp))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             self.assertIn("posixtest=1600/1600", done.stdout)
             self.assertIn("sectest=106/106", done.stdout)
@@ -307,13 +315,58 @@ class SopCoverageToolTests(unittest.TestCase):
                 post.replace("Post-guest stage st PASS", "Post-guest stage st FAIL"),
                 encoding="utf-8",
             )
-            done = run_tool(pass_args(base, run=derived))
+            done = run_bound(base, run=derived)
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("st_status=FAIL", done.stdout)
         self.assertNotIn("st=missing", final_line(done.stdout))
         self.assertIn("status=FAIL", final_line(done.stdout))
 
-    def test_gc_sopcov_4_tracker_measures_syscalls(self):
+    def test_gc_sopcov_4_functional_counts_keep_the_number(self):
+        tool = load_tool()
+        sectest_n, posix_n, sop_iterations = tool.read_registered_counts()
+        head = repo_head()
+        base = bind_fixture(FIXTURE / "pass" / "run" / "serial.txt", head)
+        post = bind_fixture(FIXTURE / "pass" / "run" / "post-guest.txt", head)
+        short = base.replace("selected=1600 pass=1600", "selected=1600 pass=1599")
+        parsed = tool.parse_st(short, post, set(), head, sectest_n, posix_n, sop_iterations)
+        self.assertEqual(parsed.get("reason"), "sop-functional", parsed)
+        self.assertEqual(parsed.get("st_status"), "FAIL")
+        self.assertIn("%", parsed.get("percent") or "")
+        self.assertEqual(
+            tool.parse_st(
+                base.replace("selected=1600 pass=1600", "selected=1599 pass=1599"),
+                post,
+                set(),
+                head,
+                sectest_n,
+                posix_n,
+                sop_iterations,
+            ).get("reason"),
+            "posix-count",
+        )
+        sect = base.replace("pass=106 fail=0", "pass=106 fail=1")
+        parsed = tool.parse_st(sect, post, set(), head, sectest_n, posix_n, sop_iterations)
+        self.assertEqual(parsed.get("reason"), "sop-functional", parsed)
+        self.assertEqual(parsed.get("st_status"), "FAIL")
+        self.assertIn("%", parsed.get("percent") or "")
+
+    def test_gc_sopcov_4_resume_and_two_banners(self):
+        tool = load_tool()
+        sectest_n, posix_n, sop_iterations = tool.read_registered_counts()
+        head = repo_head()
+        base = bind_fixture(FIXTURE / "pass" / "run" / "serial.txt", head)
+        post = bind_fixture(FIXTURE / "pass" / "run" / "post-guest.txt", head)
+        resume = (FIXTURE / "resume-lines.txt").read_text(encoding="utf-8")
+        self.assertIn("Hermes resume test-all seed=1 from iteration 17/10000", resume)
+        self.assertIn("Hermes resume test-all seed=1 from iteration 68/10000", resume)
+        parsed = tool.parse_st(base + resume, post, set(), head, sectest_n, posix_n, sop_iterations)
+        self.assertFalse(parsed.get("reason"), parsed)
+        self.assertEqual(parsed.get("st_status"), "PASS")
+        banner = "Hermes test-all suite=sop iterations=10000 hostjobs_every=50\n"
+        doubled = tool.parse_st(base.replace(banner, banner + banner, 1), post, set(), head, sectest_n, posix_n, sop_iterations)
+        self.assertEqual(doubled.get("reason"), "suite-not-sop", doubled)
+
+    def test_gc_sopcov_4_tracker_stays_unmeasured(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             derived = base / "derived"
@@ -323,10 +376,10 @@ class SopCoverageToolTests(unittest.TestCase):
                 serial + "PosixCoverageTracker tests=1/1 api=read\n",
                 encoding="utf-8",
             )
-            done = run_tool(pass_args(base, run=derived))
+            done = run_bound(base, run=derived)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("st_syscalls=1/", done.stdout)
-        self.assertNotIn("st_syscalls=unmeasured", done.stdout)
+        self.assertIn("st_syscalls=unmeasured reason=no-syscall-trace", done.stdout)
+        self.assertNotIn("st_syscalls=1/", done.stdout)
 
     def test_gc_sopcov_5_no_run_dir_and_no_fallback(self):
         done = run_tool(["--no-llvm"])
@@ -398,12 +451,14 @@ class SopCoverageToolTests(unittest.TestCase):
         self.assertNotIn("--tests", cmd)
         self.assertNotIn("--lib", cmd)
         self.assertNotIn("--tests", joined)
+        source = TOOL.read_text(encoding="utf-8")
+        self.assertNotRegex(source, r"cmd \+= \[\s*\]")
 
     def test_gc_sopcov_8_formal_strict(self):
         with tempfile.TemporaryDirectory() as tmp:
-            lied = run_tool(pass_args(Path(tmp), formal=FIXTURE / "formal-errors-lie.txt"))
-            bare = run_tool(pass_args(Path(tmp), formal=FIXTURE / "formal-no-dirty.txt"))
-            dirty = run_tool(pass_args(Path(tmp), formal=FIXTURE / "formal-dirty.txt"))
+            lied = run_bound(Path(tmp), formal=FIXTURE / "formal-errors-lie.txt")
+            bare = run_bound(Path(tmp), formal=FIXTURE / "formal-no-dirty.txt")
+            dirty = run_bound(Path(tmp), formal=FIXTURE / "formal-dirty.txt")
         self.assertNotEqual(lied.returncode, 0, lied.stdout + lied.stderr)
         self.assertIn("formal=FAIL", final_line(lied.stdout))
         self.assertNotEqual(bare.returncode, 0)
@@ -420,6 +475,240 @@ class SopCoverageToolTests(unittest.TestCase):
             "- `verification/syscall/b.rs`\n  - 待证明\n"
         )
         self.assertEqual(rows, [("src/syscall", 1, 1), ("verification/syscall", 0, 1)])
+
+    def test_n4_cli_rejects_coverage_json(self):
+        for flag in ("--ut-json", "--it-json"):
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(TOOL),
+                    "--no-llvm",
+                    flag,
+                    str(FIXTURE / "pass" / "ut.json"),
+                    "--run-dir",
+                    "does-not-exist",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            )
+            self.assertNotEqual(done.returncode, 0, done.stderr)
+            self.assertIn(
+                f"{flag} was removed",
+                done.stderr,
+                f"n4 {flag} was accepted\n{done.stdout}\n{done.stderr}",
+            )
+            self.assertNotIn("Traceback", done.stderr + done.stdout)
+            self.assertNotIn("KeyError", done.stderr + done.stdout)
+        tool = load_tool()
+        with self.assertRaises(SystemExit):
+            tool.args_from_context({"run_dir": "smp8", "ut_json": "injected.json"})
+
+    def test_main_argument_keys_are_parsed(self):
+        source = TOOL.read_text(encoding="utf-8")
+        main = source.split("def main(", 1)[1].split("\ndef ", 1)[0]
+        keys = set(re.findall(r'args\["([A-Za-z0-9_]+)"\]', main))
+        parsed = load_tool().parse_cli([])
+        self.assertEqual(keys - set(parsed), set(), keys)
+
+    def test_n1_campaign_records_real_rc(self):
+        text = (ROOT / "scripts" / "run-hermes-campaign.sh").read_text(encoding="utf-8")
+        function = _bash_function(text, "sop_coverage_after_post_guest")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            (scripts / "sop-coverage.py").write_text("import sys\nsys.exit(7)\n", encoding="utf-8")
+            wrapper = root / "run.sh"
+            wrapper.write_text(
+                "#!/bin/bash\nset -euo pipefail\nnote() { :; }\n"
+                + function
+                + '\nROOT="$1"\nPROFILE=smp8\nSMROS_HERMES_SUITE=sop\nsop_coverage_after_post_guest\n',
+                encoding="utf-8",
+            )
+            subprocess.run(["bash", str(wrapper), str(root)], capture_output=True, text=True, timeout=30)
+            body = (root / "target" / "hermes-sop" / "smp8" / "post-guest.log").read_text(encoding="utf-8")
+        self.assertIn("reason=rc7", body)
+        self.assertNotIn("reason=rc0", body)
+
+    def test_gc_sopcov_11_request_launcher_argv(self):
+        head = repo_head()
+        callers = (
+            ("replay", True),
+            ("record", True),
+            ("campaign", False),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp) / "smp8"
+            run.mkdir()
+            formal = Path(tmp) / "formal.txt"
+            formal.write_text("not a verus log\n", encoding="utf-8")
+            with _FakeLauncher(mode="fail") as server:
+                for name, with_formal in callers:
+                    argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
+                    if with_formal:
+                        argv.extend(["--formal-log", str(formal)])
+                    done = _run_launcher(argv, server.port)
+                    blob = done.stdout + done.stderr
+                    self.assertNotIn("Traceback", blob, name + "\n" + blob)
+                    self.assertNotIn("KeyError", blob, name + "\n" + blob)
+                    self.assertEqual(done.returncode, 1, name + "\n" + blob)
+                    last = [line for line in done.stdout.splitlines() if line.strip()][-1]
+                    self.assertTrue(last.startswith("SOP-COVERAGE ut=missing it=missing st=missing formal=missing status=FAIL reason=launcher-"), last)
+                    self.assertIn(f"head={head}", last)
+                    self.assertIn("run=smp8", last)
+            with _FakeLauncher(mode="stale-pass") as server:
+                argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
+                done = _run_launcher(argv, server.port)
+                blob = done.stdout + done.stderr
+                self.assertNotIn("Traceback", blob, blob)
+                self.assertNotIn("status=PASS", done.stdout, done.stdout)
+                self.assertEqual(done.returncode, 1, blob)
+                self.assertIn("reason=launcher-", done.stdout)
+            with _FakeLauncher(mode="fresh") as server:
+                argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
+                done = _run_launcher(argv, server.port)
+                blob = done.stdout + done.stderr
+                self.assertNotIn("Traceback", blob, blob)
+                self.assertEqual(done.returncode, 0, blob)
+                last = [line for line in done.stdout.splitlines() if line.strip()][-1]
+                self.assertTrue(last.startswith("SOP-COVERAGE "), last)
+                self.assertIn("status=PASS", last)
+                self.assertIn(f"head={head}", last)
+                self.assertIn("run=smp8", last)
+
+    def test_gc_sopcov_12_verus_stdout_binds_formal(self):
+        spec = importlib.util.spec_from_file_location("verus_final_summary_gc12", ROOT / "scripts" / "verus-final-summary.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        head = "a" * 40
+        summary = f"git_head={head}\ngit_dirty=false\nverus-syscall: verified=1 errors=0 success=True\n"
+        line = (
+            "VERUS-SUMMARY verified=1 errors=0 files=1 "
+            "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0 "
+            "mutation=1/1 signed_off=0 status=PASS"
+        )
+        tool = load_tool()
+        if not hasattr(module, "format_stdout"):
+            parsed = tool.formal_from_log(line + "\n", head)
+            self.fail(f"R1 formal={parsed.get('state')} reason={parsed.get('reason')}")
+        text = module.format_stdout(summary, line)
+        rows = text.splitlines()
+        self.assertEqual(rows[0], f"git_head={head}")
+        self.assertEqual(rows[1], "git_dirty=false")
+        self.assertTrue(rows[-1].startswith("VERUS-SUMMARY "))
+        parsed = tool.formal_from_log(text, head)
+        self.assertEqual(parsed.get("state"), "pass", parsed)
+        bare = line + "\n"
+        missing = tool.formal_from_log(bare, head)
+        self.assertEqual(missing.get("reason"), "no-git-head", missing)
+
+
+def _bash_function(text: str, name: str) -> str:
+    marker = f"{name}()"
+    start = text.index(marker)
+    depth = 0
+    seen = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if char == "{":
+            depth += 1
+            seen = True
+        elif char == "}":
+            depth -= 1
+            if seen and depth == 0:
+                return text[start : index + 1]
+    raise AssertionError(f"bash function {name} not closed")
+
+
+def _run_launcher(argv: list[str], port: int) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["SMROS_VM_LAUNCHER_HOST"] = "127.0.0.1"
+    env["SMROS_VM_LAUNCHER_PORT"] = str(port)
+    return subprocess.run(
+        argv,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+class _LauncherHandler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        data = b""
+        self.request.settimeout(2)
+        try:
+            while b"\n" not in data:
+                chunk = self.request.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        except TimeoutError:
+            return
+        text = data.decode("utf-8", "replace")
+        server = self.server
+        if "SMROS_VM_PING" in text:
+            self.request.sendall(f"OK root={server.root}\n".encode())
+            return
+        if "SMROS_TEST_RUN" in text:
+            self.request.sendall(b"OK token=7\n")
+            return
+        if "SMROS_TEST_STATUS" in text:
+            server.write_status_log()
+            self.request.sendall(server.status_line)
+
+
+class _FakeLauncher:
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _LauncherHandler)
+        self.server.daemon_threads = True
+        self.server.root = str(ROOT)
+        self.server.mode = mode
+        self.server.status_line = b"OK job=sop-coverage status=0 running=0\n"
+        self.server.write_status_log = self._write_status_log
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def _write_status_log(self) -> None:
+        log = ROOT / "target" / "hermes-tests" / "sop-coverage.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if self.mode == "fail":
+            self.server.status_line = b"OK job=sop-coverage status=1 running=0\n"
+            return
+        if self.mode == "stale-pass":
+            log.write_text(
+                "SOP-COVERAGE ut=90.0% it=80.0% st=100.0% formal=66.7% status=PASS "
+                "log=old report=old head=abc dirty=false run=old\n",
+                encoding="utf-8",
+            )
+            self.server.status_line = b"ERR unknown token\n"
+            return
+        context_path = ROOT / "target" / "hermes-tests" / "sop-coverage-context.json"
+        context = json.loads(context_path.read_text(encoding="utf-8"))
+        nonce = context["nonce"]
+        head = context["head"]
+        run = Path(context["run_dir"]).name
+        log.write_text(
+            f"# nonce={nonce}\n# head={head}\n# run={run}\n"
+            "SOP-COVERAGE ut=90.0% it=80.0% st=100.0% formal=66.7% status=PASS "
+            f"log=fixture report=fixture head={head} dirty=false run={run}\n",
+            encoding="utf-8",
+        )
+        self.server.status_line = b"OK job=sop-coverage status=0 running=0\n"
+
+    def __enter__(self) -> "_FakeLauncher":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
 class SummarizerCoverageTests(unittest.TestCase):

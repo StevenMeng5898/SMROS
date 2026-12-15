@@ -177,10 +177,13 @@ sop_coverage_after_post_guest() {
     if [ -n "$formal" ]; then
         cmd+=(--formal-log "$formal")
     fi
-    if "${cmd[@]}" >>"$log" 2>&1; then
+    # Capture rc before any later command. `if cmd; then return; fi` then
+    # `local rc=$?` always sees 0. `set -e` would also abort a bare `cmd; rc=$?`.
+    local rc=0
+    "${cmd[@]}" >>"$log" 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
         return 0
     fi
-    local rc=$?
     local head
     head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo missing)"
     printf 'SOP-COVERAGE ut=missing it=missing st=missing formal=missing status=FAIL reason=rc%s head=%s run=%s\n' \

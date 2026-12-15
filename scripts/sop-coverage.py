@@ -60,11 +60,9 @@ SOP_DEFAULT_RE = re.compile(
     r"if !iterations_seen \{\s*iterations = (\d+);",
     re.S,
 )
-POSIX_TRACKER_RE = re.compile(r"PosixCoverageTracker")
 CONST_RE = re.compile(r"^const (ARM64_SYS_[A-Z0-9_]+): u32 = (\d+);\s*$", re.M)
 ENUM_ARM_RE = re.compile(r"^\s+([A-Za-z0-9]+)\s*=\s*(\d+)\s*,", re.M)
 STUB_ARM_RE = re.compile(r"((?:\d+\s*\|\s*)*\d+)\s*=>")
-ERR_LIST_RE = re.compile(r"\berr_list=((?:\d+x\d+,?)+)")
 PHASE_POSIX_RE = re.compile(
     r"^Hermes phase posixtest phase=\S+ selected=(\d+) pass=(\d+)\b",
     re.M,
@@ -286,8 +284,6 @@ def run_llvm(mode: str, dest: Path, log) -> dict | None:
     ]
     if mode == "it":
         cmd.append("*")
-    cmd += [
-    ]
     host = subprocess.run(
         ["rustc", "-vV"],
         check=False,
@@ -473,26 +469,6 @@ def registered_linux_syscalls(syscall_rs: str, logic_rs: str) -> set[int]:
     return numbers
 
 
-def observed_syscall_ids(serial: str, registered: set[int]) -> set[int]:
-    """Syscall numbers the serial actually names. Error buckets only.
-
-    PosixCoverageTracker prints test/api/group ratios, not syscall ids. A hit
-    is counted only when an `err_list=<n>x<count>` token is one of the
-    registered dispatch numbers. Static fuzz success counts are not hits.
-    """
-    found: set[int] = set()
-    for match in ERR_LIST_RE.finditer(serial):
-        for piece in match.group(1).split(","):
-            if not piece:
-                continue
-            number = piece.split("x", 1)[0]
-            if number.isdecimal():
-                value = int(number)
-                if value in registered:
-                    found.add(value)
-    return found
-
-
 def _last_match(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
     found = None
     for match in pattern.finditer(text):
@@ -546,9 +522,11 @@ def parse_st(
     """Case coverage, or `{"reason": ...}` when the run is not this SOP.
 
     The serial must belong to this HEAD, be clean, be suite=sop, and use the
-    SOP default iteration count. Sectest and posixtest counts come from source.
-    A functional failure (a stage FAIL, or fail>0) is `sop-functional`, not
-    `missing`.
+    SOP default iteration count. Sectest and posixtest registration counts come
+    from source. A wrong registration is `missing`. A functional failure
+    (stage FAIL, guest fail>0, posix pass!=selected, or sectest
+    fail/xfail/xpass>0) keeps the numbers and sets `sop-functional`.
+    Syscall ratios are not read from err_list or PosixCoverageTracker text.
     """
     if not serial.strip():
         return {"reason": "no-serial"}
@@ -570,7 +548,7 @@ def parse_st(
         return {"reason": "post-guest-missing"}
     posix_selected = int(posix.group(1))
     posix_pass = int(posix.group(2))
-    if posix_selected != posix_expected or posix_pass != posix_selected:
+    if posix_selected != posix_expected:
         return {"reason": "posix-count"}
     if not sectest.group(6):
         return {"reason": "sectest-count"}
@@ -580,14 +558,7 @@ def parse_st(
     sectest_fail = int(sectest.group(2))
     sectest_xfail = int(sectest.group(3))
     sectest_xpass = int(sectest.group(4))
-    if (
-        sectest_registered != sectest_registered_expected
-        or sectest_ids != sectest_registered
-        or sectest_pass != sectest_registered
-        or sectest_fail != 0
-        or sectest_xfail != 0
-        or sectest_xpass != 0
-    ):
+    if sectest_registered != sectest_registered_expected or sectest_ids != sectest_registered:
         return {"reason": "sectest-count"}
     guest_pass = int(guest.group(1))
     guest_fail = int(guest.group(2))
@@ -597,15 +568,21 @@ def parse_st(
         return {"reason": "run-dir-unparsed"}
     post_pass = sum(1 for name in ("el0", "skt", "st") if stages[name] == "PASS")
     post_fail = any(stages[name] == "FAIL" for name in ("el0", "skt", "st"))
-    functional = post_fail or guest_fail > 0
+    functional = (
+        post_fail
+        or guest_fail > 0
+        or posix_pass != posix_selected
+        or sectest_pass != sectest_registered
+        or sectest_fail != 0
+        or sectest_xfail != 0
+        or sectest_xpass != 0
+    )
     passed = posix_pass + sectest_pass + guest_pass + post_pass
     registered_cases = posix_selected + sectest_registered + guest_registered + 3
+    # err_list buckets and PosixCoverageTracker ratios are not syscall ids.
+    del registered
     syscall_figure = "unmeasured"
     syscall_reason = "no-syscall-trace"
-    if POSIX_TRACKER_RE.search(serial):
-        hits = observed_syscall_ids(serial, registered)
-        syscall_figure = f"{len(hits)}/{len(registered)}"
-        syscall_reason = ""
     result = {
         "percent": percent(passed, registered_cases),
         "cases_passed": passed,
@@ -883,6 +860,7 @@ def new_out_dir(explicit: str | None) -> Path:
 
 def measure(args: dict, log) -> dict:
     head = git_head()
+    # In-process callers may pass parsed paths. The CLI and launcher context reject them.
     ut_json = args.get("ut_json")
     it_json = args.get("it_json")
     out_dir: Path = args["out_dir"]
@@ -1038,11 +1016,11 @@ def load_context(path: Path | None = None) -> dict:
 
 
 def args_from_context(data: dict) -> dict:
+    if data.get("ut_json") or data.get("it_json"):
+        raise SystemExit("--ut-json/--it-json were removed; coverage JSON is not accepted from the launcher context")
     args = {
         "run_dir": data.get("run_dir") or "",
         "formal_log": data.get("formal_log") or "",
-        "ut_json": data.get("ut_json") or "",
-        "it_json": data.get("it_json") or "",
         "out_dir": data.get("out_dir") or "",
         "nonce": data.get("nonce") or "",
     }
@@ -1175,8 +1153,6 @@ def parse_cli(argv: list[str]) -> dict:
     args = {
         "run_dir": "",
         "formal_log": "",
-        "ut_json": "",
-        "it_json": "",
         "out_dir": "",
         "from_launcher_context": False,
         "request_launcher": False,
@@ -1189,9 +1165,11 @@ def parse_cli(argv: list[str]) -> dict:
         item = argv[index]
         if item == "--head":
             raise SystemExit("--head was removed; head is always git rev-parse HEAD")
+        if item in {"--ut-json", "--it-json"}:
+            raise SystemExit(f"{item} was removed; coverage JSON cannot be injected on the command line")
         if item == "--qemu-fallback":
             raise SystemExit("--qemu-fallback was removed; pass --run-dir from a hermes test-all sop run")
-        if item in {"--run-dir", "--formal-log", "--ut-json", "--it-json", "--out-dir"}:
+        if item in {"--run-dir", "--formal-log", "--out-dir"}:
             if index + 1 >= len(argv):
                 raise SystemExit(f"missing value for {item}")
             args[item[2:].replace("-", "_")] = argv[index + 1]
@@ -1316,8 +1294,52 @@ def self_test() -> int:
         return 1
     traced = serial + "PosixCoverageTracker tests=1/1\n"
     traced_st = parse_st(traced, post, {172, 98}, "abc", sectest_n, posix_n, sop_iterations)
-    if traced_st.get("st_syscalls") != "1/2":
-        print(f"PosixCoverageTracker syscall parse failed: {traced_st}", file=sys.stderr)
+    if traced_st.get("st_syscalls") != "unmeasured" or traced_st.get("st_syscalls_reason") != "no-syscall-trace":
+        print(f"PosixCoverageTracker was counted as syscall coverage: {traced_st}", file=sys.stderr)
+        return 1
+    short_posix = serial.replace("selected=1600 pass=1600", "selected=1600 pass=1599")
+    short_st = parse_st(short_posix, post, {172, 98}, "abc", sectest_n, posix_n, sop_iterations)
+    if short_st.get("reason") != "sop-functional" or short_st.get("st_status") != "FAIL" or not short_st.get("percent"):
+        print(f"posix pass<selected was not sop-functional: {short_st}", file=sys.stderr)
+        return 1
+    low_selected = serial.replace("selected=1600 pass=1600", "selected=1599 pass=1599")
+    if parse_st(low_selected, post, {172}, "abc", sectest_n, posix_n, sop_iterations).get("reason") != "posix-count":
+        print("selected=1599 was not posix-count", file=sys.stderr)
+        return 1
+    sect_fail = serial.replace(
+        f"pass={sectest_n} fail=0 xfail=0 xpass=0",
+        f"pass={sectest_n} fail=1 xfail=0 xpass=0",
+    )
+    sect_st = parse_st(sect_fail, post, {172, 98}, "abc", sectest_n, posix_n, sop_iterations)
+    if sect_st.get("reason") != "sop-functional" or sect_st.get("st_status") != "FAIL" or not sect_st.get("percent"):
+        print(f"sectest fail=1 was not sop-functional: {sect_st}", file=sys.stderr)
+        return 1
+    resumed = parse_st(
+        serial
+        + "Hermes resume test-all seed=1 from iteration 17/10000\n"
+        + "Hermes resume test-all seed=1 from iteration 68/10000\n",
+        post,
+        {172, 98},
+        "abc",
+        sectest_n,
+        posix_n,
+        sop_iterations,
+    )
+    if resumed.get("reason") or resumed.get("st_status") != "PASS":
+        print(f"one banner plus resume lines was rejected: {resumed}", file=sys.stderr)
+        return 1
+    banner = f"Hermes test-all suite=sop iterations={sop_iterations} hostjobs_every=50\n"
+    doubled = parse_st(
+        serial.replace(banner, banner + banner, 1),
+        post,
+        {172},
+        "abc",
+        sectest_n,
+        posix_n,
+        sop_iterations,
+    )
+    if doubled.get("reason") != "suite-not-sop":
+        print(f"two banners were accepted: {doubled}", file=sys.stderr)
         return 1
     if parse_st(serial, "", {172}, "abc", sectest_n, posix_n, sop_iterations).get("reason") != "post-guest-missing":
         print("ST without post-guest was accepted", file=sys.stderr)
@@ -1359,12 +1381,7 @@ def main(argv: list[str]) -> int:
         return request_launcher(
             args["run_dir"],
             args["formal_log"],
-            {
-                "ut_json": args["ut_json"],
-                "it_json": args["it_json"],
-                "head": args["head"],
-                "out_dir": args["out_dir"],
-            },
+            {"out_dir": args["out_dir"]},
         )
     return execute(args)
 
