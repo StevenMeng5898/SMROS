@@ -3784,7 +3784,20 @@ pub struct CapHandleRow {
 }
 
 include!("../../../src/kernel_objects/cap_shadow_model_shared.rs");
+// Anchor: the shared arena-op macros are the kernel sequence. They are not
+// expanded in this harness yet; the op functions call the proved pieces.
+#[cfg(any())]
+include!("../../../src/kernel_objects/cap_arena_ops_shared.rs");
 include!("../../../src/kernel_objects/cap_shadow_policy_logic_shared.rs");
+
+fn verified_close_slot_err_is_not_drop(cap: u64) -> (drop_slot: bool)
+    requires
+        cap != 0,
+    ensures
+        !drop_slot,
+{
+    smros_close_slot_arena_ok!(cap, false)
+}
 
 fn verified_cap_close_slot_policy(cap: u64, arena_ok: bool) -> (drop_slot: bool)
     ensures
@@ -5693,103 +5706,6 @@ fn verified_cap_model_fork(
     ok
 }
 
-fn verified_cap_refine_mint(
-    nodes: &mut Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: &mut u32,
-    limit: usize,
-    pid: u32,
-    handle: u32,
-    koid: u64,
-    object: u32,
-    otype: u8,
-    rights: u32,
-) -> (ok: bool)
-    requires
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
-            || old(slots)@[s].handle != handle,
-    ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> cm_inv(nodes@, slots@, *free_head),
-        ok ==> slots@.len() == old(slots)@.len() + 1,
-{
-    verified_cap_model_mint(
-        nodes, slots, free_head, limit, pid, handle, koid, object, otype, rights,
-    )
-}
-
-fn verified_cap_refine_derive(
-    nodes: &mut Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: &mut u32,
-    limit: usize,
-    parent_slot: usize,
-    pid: u32,
-    handle: u32,
-    rights: u32,
-) -> (ok: bool)
-    requires
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
-            || old(slots)@[s].handle != handle,
-    ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> cm_inv(nodes@, slots@, *free_head),
-        ok ==> parent_slot < old(slots)@.len()
-            && (rights & !old(slots)@[parent_slot as int].rights) == 0,
-{
-    verified_cap_model_derive(
-        nodes, slots, free_head, limit, parent_slot, pid, handle, rights,
-    )
-}
-
-fn verified_cap_refine_transfer(
-    nodes: &mut Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: u32,
-    slot: usize,
-    src: u32,
-    dest: u32,
-) -> (ok: bool)
-    requires
-        cm_inv(old(nodes)@, old(slots)@, free_head),
-        forall|s: int| 0 <= s < old(slots)@.len() && s != slot as int ==>
-            (#[trigger] old(slots)@[s]).pid != dest
-            || slot >= old(slots)@.len()
-            || old(slots)@[s].handle != old(slots)@[slot as int].handle,
-    ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@,
-        ok ==> cm_inv(nodes@, slots@, free_head),
-        ok ==> slots@[slot as int].pid == dest,
-{
-    verified_cap_model_transfer(nodes, slots, free_head, slot, src, dest)
-}
-
-fn verified_cap_refine_fork(
-    nodes: &Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: u32,
-    parent_pid: u32,
-    child_pid: u32,
-) -> (ok: bool)
-    requires
-        cm_inv(nodes@, old(slots)@, free_head),
-        nodes@.len() <= 0xFFFF_FFFEint,
-        parent_pid != child_pid,
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid == parent_pid,
-    ensures
-        !ok ==> slots@ == old(slots)@,
-        ok ==> cm_inv(nodes@, slots@, free_head),
-        ok ==> forall|i: int| 0 <= i < old(slots)@.len() ==>
-            (#[trigger] slots@[old(slots)@.len() + i]).cap == 0
-            && slots@[old(slots)@.len() + i].pid == child_pid,
-{
-    verified_cap_model_fork(nodes, slots, free_head, parent_pid, child_pid)
-}
-
 fn verified_cap_model_clear_freed(
     nodes: &mut Vec<CapModelNode>,
     index: usize,
@@ -7336,6 +7252,7 @@ fn verified_cap_model_close(
     ensures
         !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
         ok ==> slots@.len() + 1 == old(slots)@.len(),
+        ok ==> nodes@.len() == old(nodes)@.len(),
         ok ==> cm_inv(nodes@, slots@, *free_head),
 {
     let ghost n_start = nodes@;
@@ -7520,6 +7437,7 @@ fn verified_cap_model_release_pid(
                 && old(slots)@[s].cap / 0x1_0000_0000u64 <= old(nodes)@.len()),
     ensures
         cm_inv(nodes@, slots@, *free_head),
+        nodes@.len() == old(nodes)@.len(),
         cm_parent_prefix(slots@, pid, slots@.len() as int) + closed as int
             == cm_parent_prefix(old(slots)@, pid, old(slots)@.len() as int),
         forall|s: int| 0 <= s < slots@.len() ==> (#[trigger] slots@[s]).pid != pid,
@@ -7831,41 +7749,6 @@ fn verified_cap_model_release_pid(
     closed
 }
 
-fn verified_cap_refine_close(
-    nodes: &mut Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: &mut u32,
-    slot: usize,
-) -> (ok: bool)
-    requires
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-    ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> slots@.len() + 1 == old(slots)@.len(),
-{
-    verified_cap_model_close(nodes, slots, free_head, slot)
-}
-
-fn verified_cap_refine_release(
-    nodes: &mut Vec<CapModelNode>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: &mut u32,
-    pid: u32,
-) -> (closed: usize)
-    requires
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        forall|s: int| 0 <= s < old(slots)@.len() && (#[trigger] old(slots)@[s]).pid == pid ==>
-            old(slots)@[s].cap == 0
-            || (old(slots)@[s].cap / 0x1_0000_0000u64 >= 1
-                && old(slots)@[s].cap / 0x1_0000_0000u64 <= old(nodes)@.len()),
-{
-    verified_cap_model_release_pid(nodes, slots, free_head, pid)
-}
-
-
-
 // α(nodes, handle rows) is the shadow the model operations see.
 // Rows are the real (pid, handle, cap) image of every process handle table.
 
@@ -7928,10 +7811,214 @@ pub open spec fn row_of_slot(slot: CapShadowSlot) -> CapHandleRow {
     }
 }
 
-fn verified_cap_arena_refine_mint(
+pub open spec fn rows_of_slots(slots: Seq<CapShadowSlot>) -> Seq<CapHandleRow> {
+    Seq::new(slots.len(), |t: int| row_of_slot(slots[t]))
+}
+
+proof fn lemma_alpha_slot_of_row(nodes: Seq<CapModelNode>, slot: CapShadowSlot)
+    requires
+        slot.cap == 0
+            || ({
+                let tag = slot.cap / 0x1_0000_0000u64;
+                let k = tag - 1;
+                tag >= 1 && k < nodes.len() && nodes[k as int].koid == slot.koid
+                    && nodes[k as int].object == slot.object && nodes[k as int].otype == slot.otype
+                    && nodes[k as int].rights == slot.rights
+            }),
+    ensures
+        alpha_slot(nodes, row_of_slot(slot)) == slot,
+{
+    let row = row_of_slot(slot);
+    assert(row.pid == slot.pid && row.handle == slot.handle && row.cap == slot.cap);
+    assert(row.koid == slot.koid && row.object == slot.object && row.otype == slot.otype && row.rights == slot.rights);
+    let built = alpha_slot(nodes, row);
+    if slot.cap == 0 {
+        assert(built == slot);
+    } else {
+        let tag = slot.cap / 0x1_0000_0000u64;
+        let k = (tag - 1) as int;
+        assert(nodes[k].koid == slot.koid);
+        assert(built.koid == nodes[k].koid);
+        assert(built == slot);
+    }
+}
+
+proof fn lemma_alpha_prefix_of_rows(
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    hi: int,
+)
+    requires
+        0 <= hi <= slots.len(),
+        forall|s: int| 0 <= s < hi ==> {
+            let slot = #[trigger] slots[s];
+            slot.cap == 0
+                || ({
+                    let tag = slot.cap / 0x1_0000_0000u64;
+                    let k = tag - 1;
+                    tag >= 1 && k < nodes.len() && nodes[k as int].koid == slot.koid
+                        && nodes[k as int].object == slot.object && nodes[k as int].otype == slot.otype
+                        && nodes[k as int].rights == slot.rights
+                })
+        },
+    ensures
+        alpha_prefix(nodes, rows_of_slots(slots), hi) == slots.subrange(0, hi),
+    decreases hi,
+{
+    if hi > 0 {
+        lemma_alpha_prefix_of_rows(nodes, slots, hi - 1);
+        lemma_alpha_slot_of_row(nodes, slots[hi - 1]);
+        assert(rows_of_slots(slots)[hi - 1] == row_of_slot(slots[hi - 1]));
+    }
+}
+
+proof fn lemma_same_inv_fields_preserve_alpha_slot(a: Seq<CapModelNode>, b: Seq<CapModelNode>, row: CapHandleRow)
+    requires
+        a.len() == b.len(),
+        forall|i: int| 0 <= i < a.len() ==> same_inv_fields(#[trigger] a[i], b[i]),
+    ensures
+        alpha_slot(a, row) == alpha_slot(b, row),
+{
+    let tag = row.cap / 0x1_0000_0000u64;
+    if row.cap != 0 && tag >= 1 && tag <= a.len() as u64 {
+        let k = (tag - 1) as int;
+        assert(same_inv_fields(a[k], b[k]));
+    }
+}
+
+proof fn lemma_same_inv_fields_preserve_alpha_prefix(
+    a: Seq<CapModelNode>,
+    b: Seq<CapModelNode>,
+    rows: Seq<CapHandleRow>,
+    hi: int,
+)
+    requires
+        a.len() == b.len(),
+        forall|i: int| 0 <= i < a.len() ==> same_inv_fields(#[trigger] a[i], b[i]),
+        0 <= hi <= rows.len(),
+    ensures
+        alpha_prefix(a, rows, hi) == alpha_prefix(b, rows, hi),
+    decreases hi,
+{
+    if hi > 0 {
+        lemma_same_inv_fields_preserve_alpha_prefix(a, b, rows, hi - 1);
+        lemma_same_inv_fields_preserve_alpha_slot(a, b, rows[hi - 1]);
+    }
+}
+
+proof fn lemma_same_inv_fields_preserve_alpha(
+    a: Seq<CapModelNode>,
+    b: Seq<CapModelNode>,
+    rows: Seq<CapHandleRow>,
+)
+    requires
+        a.len() == b.len(),
+        forall|i: int| 0 <= i < a.len() ==> same_inv_fields(#[trigger] a[i], b[i]),
+    ensures
+        alpha_slots(a, rows) == alpha_slots(b, rows),
+{
+    lemma_same_inv_fields_preserve_alpha_prefix(a, b, rows, rows.len() as int);
+}
+
+proof fn lemma_alpha_prefix_pid_handle(
+    nodes: Seq<CapModelNode>,
+    rows: Seq<CapHandleRow>,
+    hi: int,
+)
+    requires
+        0 <= hi <= rows.len(),
+    ensures
+        alpha_prefix(nodes, rows, hi).len() == hi,
+        forall|s: int| 0 <= s < hi ==> {
+            &&& (#[trigger] alpha_prefix(nodes, rows, hi)[s]).pid == rows[s].pid
+            &&& alpha_prefix(nodes, rows, hi)[s].handle == rows[s].handle
+        },
+    decreases hi,
+{
+    if hi > 0 {
+        lemma_alpha_prefix_pid_handle(nodes, rows, hi - 1);
+    }
+}
+
+proof fn lemma_alpha_after_writeback(nodes: Seq<CapModelNode>, slots: Seq<CapShadowSlot>)
+    requires
+        cm_shadow(nodes, slots),
+    ensures
+        alpha_slots(nodes, rows_of_slots(slots)) == slots,
+{
+    assert forall|s: int| 0 <= s < slots.len() implies {
+        let slot = #[trigger] slots[s];
+        slot.cap == 0
+            || ({
+                let tag = slot.cap / 0x1_0000_0000u64;
+                let k = tag - 1;
+                tag >= 1 && k < nodes.len() && nodes[k as int].koid == slot.koid
+                    && nodes[k as int].object == slot.object && nodes[k as int].otype == slot.otype
+                    && nodes[k as int].rights == slot.rights
+            })
+    } by {
+        if slots[s].cap != 0 {
+            let k = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            assert(cm_live(nodes[k as int]));
+        }
+    };
+    lemma_alpha_prefix_of_rows(nodes, slots, slots.len() as int);
+}
+
+fn finish_arena_op(
     nodes: &mut Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
+    rows: &mut Vec<CapHandleRow>,
+    slots: &Vec<CapShadowSlot>,
+    free_head: u32,
+    Ghost(nodes1): Ghost<Seq<CapModelNode>>,
+    Ghost(slots1): Ghost<Seq<CapShadowSlot>>,
+) -> (ok: bool)
+    requires
+        old(nodes)@ == nodes1,
+        slots@ == slots1,
+        cm_inv(nodes1, slots1, free_head),
+        nodes1.len() <= 0xFFFF_FFFEint,
+    ensures
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), free_head),
+        ok ==> alpha_slots(nodes@, rows@) == slots1,
+        !ok ==> nodes@ == nodes1,
+{
+    let ghost nodes1 = nodes1;
+    let ghost slots1 = slots1;
+    let wrote = verified_cap_alpha_writeback_exec(rows, slots);
+    if !wrote {
+        proof {
+            assert(nodes@ == nodes1);
+        }
+        return false;
+    }
+    proof {
+        assert(forall|t: int| 0 <= t < rows@.len() ==> #[trigger] rows@[t] == row_of_slot(slots@[t]));
+        assert(rows@.len() == slots@.len());
+        assert(rows@ =~= rows_of_slots(slots@));
+        lemma_alpha_after_writeback(nodes@, slots@);
+        assert(alpha_slots(nodes@, rows@) == slots@);
+        assert(nodes@.len() == nodes1.len());
+        assert(nodes1.len() <= 0xFFFF_FFFEint);
+        assert(nodes@.len() <= 0xFFFF_FFFEint);
+    }
+    let ghost rows_wb = rows@;
+    verified_cap_rebuild_links_preserves_inv(nodes, slots, free_head);
+    proof {
+        assert(forall|t: int| 0 <= t < nodes@.len() ==> same_inv_fields(#[trigger] nodes@[t], nodes1[t]));
+        lemma_same_inv_fields_preserve_alpha(nodes1, nodes@, rows_wb);
+        assert(rows@ == rows_wb);
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert(cm_inv(nodes@, slots@, free_head));
+        assert(slots@ == slots1);
+        assert(cm_inv(nodes@, alpha_slots(nodes@, rows@), free_head));
+    }
+    true
+}
+
+fn verified_cap_arena_op_mint(
+    nodes: &mut Vec<CapModelNode>,
+    rows: &mut Vec<CapHandleRow>,
     free_head: &mut u32,
     limit: usize,
     pid: u32,
@@ -7942,28 +8029,70 @@ fn verified_cap_arena_refine_mint(
     rights: u32,
 ) -> (ok: bool)
     requires
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        old(slots)@ == alpha_slots(old(nodes)@, rows@),
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
-            || old(slots)@[s].handle != handle,
+        old(nodes).len() < 0xFFFF_FFFEusize,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
+        forall|s: int| 0 <= s < old(rows)@.len() ==> (#[trigger] old(rows)@[s]).pid != pid
+            || old(rows)@[s].handle != handle,
     ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> cm_inv(nodes@, slots@, *free_head),
-        ok ==> slots@.len() == old(slots)@.len() + 1,
-        ok ==> slots@[old(slots)@.len() as int].pid == pid
-            && slots@[old(slots)@.len() as int].handle == handle,
+        // Project or model failure leaves nodes, rows, and free_head unchanged.
+        // A writeback failure after a successful model step is partial: nodes
+        // and free_head are the model result, and rows stay at the pre-write
+        // image when reserve fails before any store. Success is the claim below.
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() + 1,
 {
-    let _rows = rows;
-    verified_cap_model_mint(
-        nodes, slots, free_head, limit, pid, handle, koid, object, otype, rights,
-    )
+    let ghost rows0 = rows@;
+    let ghost nodes0 = nodes@;
+    let ghost head0: u32 = *free_head;
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        assert(cm_inv(nodes@, slots@, *free_head));
+        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+        assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid != pid
+            || slots@[s].handle != handle by {
+            assert(slots@[s].pid == rows@[s].pid);
+            assert(slots@[s].handle == rows@[s].handle);
+        };
+    }
+    let admitted = verified_cap_model_mint(
+        nodes, &mut slots, free_head, limit, pid, handle, koid, object, otype, rights,
+    );
+    if !admitted {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
+        return false;
+    }
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    proof {
+        assert(nodes1.len() == nodes0.len() || nodes1.len() == nodes0.len() + 1);
+        assert(nodes0.len() < 0xFFFF_FFFEusize);
+        assert(nodes1.len() <= 0xFFFF_FFFEint);
+    }
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    if !wrote {
+        return false;
+    }
+    proof {
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert(slots1.len() == rows0.len() + 1);
+        assert(alpha_slots(nodes@, rows@).len() == slots1.len());
+    }
+    true
 }
 
-fn verified_cap_arena_refine_derive(
+fn verified_cap_arena_op_derive(
     nodes: &mut Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
+    rows: &mut Vec<CapHandleRow>,
     free_head: &mut u32,
     limit: usize,
     parent_slot: usize,
@@ -7972,109 +8101,232 @@ fn verified_cap_arena_refine_derive(
     rights: u32,
 ) -> (ok: bool)
     requires
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        old(slots)@ == alpha_slots(old(nodes)@, rows@),
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid != pid
-            || old(slots)@[s].handle != handle,
+        old(nodes).len() < 0xFFFF_FFFEusize,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
+        parent_slot < old(rows)@.len(),
+        forall|s: int| 0 <= s < old(rows)@.len() ==> (#[trigger] old(rows)@[s]).pid != pid
+            || old(rows)@[s].handle != handle,
     ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> cm_inv(nodes@, slots@, *free_head),
-        ok ==> slots@.len() == old(slots)@.len() + 1,
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() + 1,
 {
-    let _rows = rows;
-    verified_cap_model_derive(
-        nodes, slots, free_head, limit, parent_slot, pid, handle, rights,
-    )
+    let ghost rows0 = rows@;
+    let ghost nodes0 = nodes@;
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+        assert(parent_slot < slots@.len());
+        assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid != pid
+            || slots@[s].handle != handle by {
+            assert(slots@[s].pid == rows@[s].pid && slots@[s].handle == rows@[s].handle);
+        };
+    }
+    let admitted = verified_cap_model_derive(
+        nodes, &mut slots, free_head, limit, parent_slot, pid, handle, rights,
+    );
+    if !admitted {
+        return false;
+    }
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    proof {
+        assert(nodes1.len() == nodes0.len() || nodes1.len() == nodes0.len() + 1);
+        assert(nodes1.len() <= 0xFFFF_FFFEint);
+    }
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    if !wrote {
+        return false;
+    }
+    proof {
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert(slots1.len() == rows0.len() + 1);
+    }
+    true
 }
 
-fn verified_cap_arena_refine_transfer(
+fn verified_cap_arena_op_transfer(
     nodes: &mut Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: u32,
+    rows: &mut Vec<CapHandleRow>,
+    free_head: &mut u32,
     slot: usize,
     src: u32,
     dest: u32,
 ) -> (ok: bool)
     requires
-        old(slots)@ == alpha_slots(old(nodes)@, rows@),
-        cm_inv(old(nodes)@, old(slots)@, free_head),
-        forall|s: int| 0 <= s < old(slots)@.len() && s != slot as int ==>
-            (#[trigger] old(slots)@[s]).pid != dest
-            || slot >= old(slots)@.len()
-            || old(slots)@[s].handle != old(slots)@[slot as int].handle,
+        old(nodes).len() <= 0xFFFF_FFFEint,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
+        slot < old(rows)@.len(),
+        forall|s: int| 0 <= s < old(rows)@.len() && s != slot as int ==>
+            (#[trigger] old(rows)@[s]).pid != dest || old(rows)@[s].handle != old(rows)@[slot as int].handle,
     ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@,
-        ok ==> cm_inv(nodes@, slots@, free_head),
-        ok ==> slots@[slot as int].pid == dest,
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        ok ==> alpha_slots(nodes@, rows@)[slot as int].pid == dest,
 {
-    let _rows = rows;
-    verified_cap_model_transfer(nodes, slots, free_head, slot, src, dest)
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+        assert(slot < slots@.len());
+        assert forall|s: int| 0 <= s < slots@.len() && s != slot as int implies
+            (#[trigger] slots@[s]).pid != dest || slots@[s].handle != slots@[slot as int].handle by {
+            assert(slots@[s].pid == rows@[s].pid && slots@[s].handle == rows@[s].handle);
+            assert(slots@[slot as int].handle == rows@[slot as int].handle);
+        };
+    }
+    let admitted = verified_cap_model_transfer(nodes, &mut slots, *free_head, slot, src, dest);
+    if !admitted {
+        return false;
+    }
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    if !wrote {
+        return false;
+    }
+    proof {
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert(slots1[slot as int].pid == dest);
+    }
+    true
 }
 
-fn verified_cap_arena_refine_fork(
-    nodes: &Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
-    free_head: u32,
+fn verified_cap_arena_op_fork(
+    nodes: &mut Vec<CapModelNode>,
+    rows: &mut Vec<CapHandleRow>,
+    free_head: &mut u32,
     parent_pid: u32,
     child_pid: u32,
 ) -> (ok: bool)
     requires
-        old(slots)@ == alpha_slots(nodes@, rows@),
-        cm_inv(nodes@, old(slots)@, free_head),
-        nodes@.len() <= 0xFFFF_FFFEint,
+        old(nodes).len() <= 0xFFFF_FFFEint,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
         parent_pid != child_pid,
-        forall|s: int| 0 <= s < old(slots)@.len() ==> (#[trigger] old(slots)@[s]).pid == parent_pid,
+        forall|s: int| 0 <= s < old(rows)@.len() ==> (#[trigger] old(rows)@[s]).pid == parent_pid,
     ensures
-        !ok ==> slots@ == old(slots)@,
-        ok ==> cm_inv(nodes@, slots@, free_head),
-        ok ==> forall|i: int| 0 <= i < old(slots)@.len() ==>
-            (#[trigger] slots@[old(slots)@.len() + i]).cap == 0
-            && slots@[old(slots)@.len() + i].pid == child_pid,
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() * 2,
 {
-    let _rows = rows;
-    verified_cap_model_fork(nodes, slots, free_head, parent_pid, child_pid)
+    let ghost rows0 = rows@;
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+        assert forall|s: int| 0 <= s < slots@.len() implies (#[trigger] slots@[s]).pid == parent_pid by {
+            assert(slots@[s].pid == rows@[s].pid);
+        };
+    }
+    let admitted = verified_cap_model_fork(nodes, &mut slots, *free_head, parent_pid, child_pid);
+    if !admitted {
+        return false;
+    }
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    if !wrote {
+        return false;
+    }
+    proof {
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert(slots1.len() == rows0.len() * 2);
+    }
+    true
 }
 
-fn verified_cap_arena_refine_close(
+fn verified_cap_arena_op_close(
     nodes: &mut Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
+    rows: &mut Vec<CapHandleRow>,
     free_head: &mut u32,
     slot: usize,
 ) -> (ok: bool)
     requires
-        old(slots)@ == alpha_slots(old(nodes)@, rows@),
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        old(nodes).len() <= 0xFFFF_FFFEusize,
+        old(nodes).len() <= 0xFFFF_FFFEint,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
     ensures
-        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
-        ok ==> slots@.len() + 1 == old(slots)@.len(),
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
 {
-    let _rows = rows;
-    verified_cap_model_close(nodes, slots, free_head, slot)
+    let ghost nodes0 = nodes@;
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        assert(nodes@.len() <= 0xFFFF_FFFEusize);
+    }
+    let admitted = verified_cap_model_close(nodes, &mut slots, free_head, slot);
+    if !admitted {
+        return false;
+    }
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    proof {
+        assert(nodes1.len() == nodes0.len());
+        assert(nodes0.len() <= 0xFFFF_FFFEint);
+    }
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    wrote
 }
 
-fn verified_cap_arena_refine_release(
+fn verified_cap_arena_op_release(
     nodes: &mut Vec<CapModelNode>,
-    rows: &Vec<CapHandleRow>,
-    slots: &mut Vec<CapShadowSlot>,
+    rows: &mut Vec<CapHandleRow>,
     free_head: &mut u32,
     pid: u32,
-) -> (closed: usize)
+) -> (ok: bool)
     requires
-        old(slots)@ == alpha_slots(old(nodes)@, rows@),
-        cm_inv(old(nodes)@, old(slots)@, *old(free_head)),
-        old(nodes).len() <= 0xFFFF_FFFEusize,
-        forall|s: int| 0 <= s < old(slots)@.len() && (#[trigger] old(slots)@[s]).pid == pid ==>
-            old(slots)@[s].cap == 0
-            || (old(slots)@[s].cap / 0x1_0000_0000u64 >= 1
-                && old(slots)@[s].cap / 0x1_0000_0000u64 <= old(nodes)@.len()),
+        old(nodes).len() <= 0xFFFF_FFFEint,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
+    ensures
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        ok ==> forall|s: int| 0 <= s < alpha_slots(nodes@, rows@).len() ==>
+            (#[trigger] alpha_slots(nodes@, rows@)[s]).pid != pid,
 {
-    let _rows = rows;
-    verified_cap_model_release_pid(nodes, slots, free_head, pid)
+    let ghost nodes0 = nodes@;
+    let mut slots: Vec<CapShadowSlot> = Vec::new();
+    let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
+    if !projected {
+        return false;
+    }
+    proof {
+        assert(slots@ == alpha_slots(nodes@, rows@));
+        lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+        assert forall|s: int| 0 <= s < slots@.len() && (#[trigger] slots@[s]).pid == pid implies
+            slots@[s].cap == 0
+            || (slots@[s].cap / 0x1_0000_0000u64 >= 1
+                && slots@[s].cap / 0x1_0000_0000u64 <= nodes@.len()) by {
+            assert(cm_i3(nodes@, slots@));
+        };
+    }
+    let _closed = verified_cap_model_release_pid(nodes, &mut slots, free_head, pid);
+    let ghost nodes1 = nodes@;
+    let ghost slots1 = slots@;
+    proof {
+        assert(nodes1.len() == nodes0.len());
+        assert(nodes0.len() <= 0xFFFF_FFFEint);
+    }
+    let wrote = finish_arena_op(nodes, rows, &slots, *free_head, Ghost(nodes1), Ghost(slots1));
+    if !wrote {
+        return false;
+    }
+    proof {
+        assert(alpha_slots(nodes@, rows@) == slots1);
+        assert forall|s: int| 0 <= s < slots1.len() implies (#[trigger] slots1[s]).pid != pid by {};
+    }
+    true
 }
 
 // `recompute_used` writes only `CapArena::used`. `cm_inv` does not read it.

@@ -171,7 +171,7 @@ fn close_slot(
         .copied()
         .ok_or(HandleNamespaceError::Invalid)?;
     handles.close_slot_with_arena(handle, value.cap, |cap| {
-        crate::kernel_objects::cap::cap_close(cap).is_ok()
+        smros_close_slot_arena_ok!(cap, crate::kernel_objects::cap::cap_close(cap).is_ok())
     })
 }
 

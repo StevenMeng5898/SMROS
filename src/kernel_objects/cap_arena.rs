@@ -35,6 +35,31 @@ pub fn arm_cap_close_many_fault(count: u32) {
     CAP_CLOSE_MANY_FAULTS.store(count, core::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(test)]
+static CAP_PROJECT_FAULTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(test)]
+pub fn arm_cap_project_fault(count: u32) {
+    CAP_PROJECT_FAULTS.store(count, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn take_project_fault() -> bool {
+    #[cfg(test)]
+    {
+        let current = CAP_PROJECT_FAULTS.load(core::sync::atomic::Ordering::Relaxed);
+        if current == 0 {
+            false
+        } else {
+            CAP_PROJECT_FAULTS.store(current - 1, core::sync::atomic::Ordering::Relaxed);
+            true
+        }
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 fn take_close_fault() -> bool {
     #[cfg(test)]
     {
@@ -626,19 +651,15 @@ impl CapArena {
         if from_pid == to_pid {
             return Ok(());
         }
+        // Validate every row before any write. A later mismatch must not
+        // leave earlier rows already renamed (D1).
         let mut cursor = 0usize;
-        while cursor < self.handles.len() {
-            if self.handles[cursor].pid == from_pid && self.pair_taken(to_pid, self.handles[cursor].handle)
-            {
-                return Err(CapError::BadState);
-            }
-            cursor += 1;
-        }
-        cursor = 0;
         while cursor < self.handles.len() {
             if self.handles[cursor].pid == from_pid {
                 let cap = self.handles[cursor].cap;
-                let handle = self.handles[cursor].handle;
+                if self.pair_taken(to_pid, self.handles[cursor].handle) {
+                    return Err(CapError::BadState);
+                }
                 if cap != CAP_NONE {
                     let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
                         return Err(CapError::Corrupt);
@@ -646,10 +667,20 @@ impl CapArena {
                     if self.nodes[index].gen != gen || self.nodes[index].owner != from_pid {
                         return Err(CapError::BadState);
                     }
+                }
+            }
+            cursor += 1;
+        }
+        cursor = 0;
+        while cursor < self.handles.len() {
+            if self.handles[cursor].pid == from_pid {
+                let cap = self.handles[cursor].cap;
+                if cap != CAP_NONE {
+                    let (index, _gen) = smros_cap_id_decode_body!(cap, self.nodes.len())
+                        .ok_or(CapError::Corrupt)?;
                     self.nodes[index].owner = to_pid;
                 }
                 self.handles[cursor].pid = to_pid;
-                let _ = handle;
             }
             cursor += 1;
         }
@@ -716,6 +747,9 @@ impl CapArena {
     }
 
     fn project_slots(&self, slots: &mut Vec<CapShadowSlot>) -> bool {
+        if take_project_fault() {
+            return false;
+        }
         smros_cap_alpha_project_body!(smros_plain_expr, self.nodes, self.handles, slots, i, project_failed, [], [], [], [])
     }
 

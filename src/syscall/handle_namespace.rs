@@ -12,7 +12,7 @@ include!("../kernel_objects/cap_shadow_policy_logic_shared.rs");
 
 fn cap_slot_drop_allowed(cap: u64, arena_ok: bool) -> bool {
     let _namespace = smros_cap_error_namespace_body!(0u8);
-    smros_cap_close_slot_policy_body!(cap, arena_ok)
+    smros_close_slot_arena_ok!(cap, arena_ok)
 }
 
 macro_rules! smros_plain_expr {

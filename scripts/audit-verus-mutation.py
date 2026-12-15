@@ -832,27 +832,27 @@ def _record_hns_mutant(name, kind):
 
 
 def _within_close_before_insert(text):
-    """Swap commit's insert loop and close loop. Returns (new_text, needle) or (None, None)."""
-    start_tok = "            let mut $k: usize = 0;\n            while $k < $vals.len()"
-    start = text.find(start_tok)
-    if start < 0:
+    """Move the source-close loop ahead of the insert loop.
+
+    After the M-C commit rework the close loop runs only when insert did not
+    fail. The mutant closes the source slots first, then inserts. A later
+    insert failure can no longer leave the source table untouched.
+    """
+    insert_tok = "            let mut $k: usize = 0;\n            while $k < $vals.len()"
+    close_tok = "            $k = 0;\n            while $k < $handles.len()"
+    insert_at = text.find(insert_tok)
+    close_at = text.find(close_tok, insert_at)
+    if insert_at < 0 or close_at < 0:
         return None, None
-    end = text.find("            if $failed {", start)
+    end = text.find("            Ok($out_id)", close_at)
     if end < 0:
         return None, None
-    chunk = text[start:end]
-    if text.count(chunk) != 1:
+    close = text[close_at:end]
+    if text.count(close) != 1 or text.count(insert_tok) != 1:
         return None, None
-    marker = "            $k = 0;\n            while $k < $handles.len()"
-    split = chunk.find(marker)
-    if split < 0:
-        return None, None
-    insert = chunk[:split]
-    close = chunk[split:]
-    close_body = close.replace("            $k = 0;\n", "", 1)
-    insert_body = insert.replace("            let mut $k: usize = 0;\n", "", 1)
-    swapped = "            let mut $k: usize = 0;\n" + close_body + "            $k = 0;\n" + insert_body
-    return text.replace(chunk, swapped, 1), chunk
+    moved_close = "            let mut $k: usize = 0;\n" + close
+    moved = text[:insert_at] + moved_close + text[insert_at:close_at] + text[end:]
+    return moved, close
 
 
 def audit_handle_namespace_macro_mutants(bin_path, env):

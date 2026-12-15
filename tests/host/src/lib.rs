@@ -15498,6 +15498,25 @@ mod handle_namespace {
     }
 
     #[test]
+    fn close_slot_decision_rejects_an_arena_error() {
+        assert!(!smros_close_slot_arena_ok!(0x11u64, false));
+        assert!(smros_close_slot_arena_ok!(0x11u64, true));
+        assert!(smros_close_slot_arena_ok!(0u64, false));
+        let mut table = HandleNamespace::new(2);
+        let handle = table
+            .insert_encoded(Object {
+                object: 4,
+                obj_type: 1,
+                rights: 1,
+            })
+            .unwrap();
+        let error = table
+            .close_slot_with_arena(handle, 0x11, |_cap| smros_close_slot_arena_ok!(0x11u64, false))
+            .unwrap_err();
+        assert_eq!(error, HandleNamespaceError::Invalid);
+        assert!(table.lookup(handle).is_some());
+    }
+
     fn failed_arena_close_keeps_the_handle() {
         let mut table = HandleNamespace::new(4);
         let handle = table
@@ -17326,6 +17345,92 @@ mod cap_arena {
     #[test]
     fn prop_accounting_matches() {
         run_seeds(false);
+    }
+
+    #[test]
+    fn retarget_rejects_a_shared_slot_without_moving_the_row() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(4, 5, 6, 7, 8).unwrap();
+        let (index, _) = decode(&arena, id).unwrap();
+        arena.nodes[index].slot_refs = 2;
+        let handles_before = arena.handles.clone();
+        let owner_before = arena.nodes[index].owner;
+        let len_before = arena.handles.len();
+        assert_eq!(arena.retarget(id, 99, 3), Err(CapError::BadState));
+        assert_eq!(arena.nodes[index].owner, owner_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.handles.len(), len_before);
+        assert_eq!(arena.handles[0].pid, 8);
+    }
+
+    #[test]
+    fn close_count_mismatch_is_bad_state_and_records_a_residual() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(4, 5, 6, 7, 8).unwrap();
+        arena.handles.clear();
+        assert_eq!(arena.close_ids(&[id]), Err(CapError::BadState));
+        assert!(arena.residuals_still_present());
+        assert!(arena.get(id).is_some());
+    }
+
+    #[test]
+    fn close_removes_the_closed_rows_from_handles() {
+        let mut arena = CapArena::new(4);
+        let kept = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();
+        let closed = arena.mint_root(3, 4, 1, 0xff, 8).unwrap();
+        arena.close(closed).unwrap();
+        assert!(arena.handles.iter().all(|row| row.cap != closed));
+        assert!(arena.handles.iter().any(|row| row.pid == 7 && row.cap == kept));
+        let derived = arena.derive(kept, 0x0f, 7).unwrap();
+        assert!(arena.handles.iter().any(|row| row.cap == derived && row.pid == 7));
+        assert!(arena.get(derived).is_some());
+    }
+
+    #[test]
+    fn release_removes_all_rows_of_the_pid() {
+        let mut arena = CapArena::new(4);
+        let kept = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();
+        let gone = arena.mint_root(3, 4, 1, 0xff, 8).unwrap();
+        assert!(arena.release_pid(8).unwrap() >= 1);
+        assert!(arena.handles.iter().all(|row| row.pid != 8));
+        assert!(arena.handles.iter().any(|row| row.pid == 7 && row.cap == kept));
+        let again = arena.mint_root(5, 6, 1, 0xff, 8).unwrap();
+        assert_ne!(again, gone);
+        assert!(arena.handles.iter().any(|row| row.pid == 8 && row.cap == again));
+    }
+
+    #[test]
+    fn project_fault_rejects_mint_without_changing_the_arena() {
+        let mut arena = CapArena::new(2);
+        let id = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();
+        let nodes_before = arena.nodes.clone();
+        let handles_before = arena.handles.clone();
+        let free_before = arena.free_head;
+        arm_cap_project_fault(1);
+        assert_eq!(
+            arena.mint_at(9, 1, 3, 4, 1, 0xff),
+            Err(CapError::NoMemory)
+        );
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.free_head, free_before);
+        assert!(arena.get(id).is_some());
+    }
+
+    #[test]
+    fn rename_pid_checks_every_row_before_writing() {
+        let mut arena = CapArena::new(4);
+        let first = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();
+        let second = arena.mint_root(3, 4, 1, 0xff, 7).unwrap();
+        let (index, gen) = decode(&arena, second).unwrap();
+        arena.nodes[index].owner = 99;
+        let nodes_before = arena.nodes.clone();
+        let handles_before = arena.handles.clone();
+        assert_eq!(arena.rename_pid(7, 8), Err(CapError::BadState));
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.nodes[index].gen, gen);
+        let _ = first;
     }
 
     #[test]

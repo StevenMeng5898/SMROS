@@ -73,7 +73,7 @@ pub fn cap_error_namespace_tag(error: CapError) -> u8 {
 }
 
 pub fn cap_slot_drop_allowed(cap: CapId, arena_ok: bool) -> bool {
-    smros_cap_close_slot_policy_body!(cap, arena_ok)
+    smros_close_slot_arena_ok!(cap, arena_ok)
 }
 
 pub fn cap_shadow_fork_caps(parent_pid: u32, child_pid: u32) -> Result<Vec<(u32, u64)>, ()> {

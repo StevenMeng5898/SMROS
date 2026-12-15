@@ -376,20 +376,21 @@ macro_rules! smros_hns_transfer_commit_body {
     ($wrap:ident, $src_slots:expr, $dst_slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*]) => {
         smros_hns_transfer_commit_body!(
             $wrap, $src_slots, $dst_slots, $moved, $handles, $out, $k, scan, pick, vals, out_slot, failed,
+            undo, undo_index, undo_generation, undo_retired, saved_len,
             [$($inv_insert)*], [$($inv_close)*], [], [], [], [], [], []
         )
     };
-    ($wrap:ident, $src_slots:expr, $dst_slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, $scan:ident, $pick:ident, $vals:ident, $out_id:ident, $failed:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*], [$($inv_scan:tt)*], [$($before_place:tt)*], [$($ok_proof:tt)*], [$($prove_enc:tt)*], [$($undo_inv:tt)*], [$($pop_inv:tt)*]) => {
+    ($wrap:ident, $src_slots:expr, $dst_slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, $scan:ident, $pick:ident, $vals:ident, $out_id:ident, $failed:ident, $undo:ident, $undo_index:ident, $undo_generation:ident, $undo_retired:ident, $saved_len:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*], [$($inv_scan:tt)*], [$($before_place:tt)*], [$($ok_proof:tt)*], [$($prove_enc:tt)*], [$($undo_inv:tt)*], [$($pop_inv:tt)*]) => {
         $wrap!({
             let $out_id = $out;
             let $vals = $moved;
             let result = if $vals.len() == 0 {
                 Ok($out_id)
             } else {
-            let saved_len = $dst_slots.len();
-            let mut undo_index = Vec::new();
-            let mut undo_generation = Vec::new();
-            let mut undo_retired = Vec::new();
+            let $saved_len = $dst_slots.len();
+            let mut $undo_index = Vec::new();
+            let mut $undo_generation = Vec::new();
+            let mut $undo_retired = Vec::new();
             let mut $out_id = $out_id;
             let mut $failed = false;
             let mut $k: usize = 0;
@@ -421,10 +422,10 @@ macro_rules! smros_hns_transfer_commit_body {
                     });
                     $dst_slots.len() - 1
                 };
-                if index < saved_len {
-                    undo_index.push(index);
-                    undo_generation.push($dst_slots[index].generation);
-                    undo_retired.push($dst_slots[index].retired);
+                if index < $saved_len {
+                    $undo_index.push(index);
+                    $undo_generation.push($dst_slots[index].generation);
+                    $undo_retired.push($dst_slots[index].retired);
                 }
                 let generation = $dst_slots[index].generation;
                 let encoded = smros_handle_encode_body!(
@@ -452,21 +453,21 @@ macro_rules! smros_hns_transfer_commit_body {
                 $k = $k + 1;
             }
             if $failed {
-                let mut undo = undo_index.len();
-                while undo > 0
+                let mut $undo = $undo_index.len();
+                while $undo > 0
                     $($undo_inv)*
                 {
-                    undo = undo - 1;
-                    let index = undo_index[undo];
+                    $undo = $undo - 1;
+                    let index = $undo_index[$undo];
                     if index < $dst_slots.len() {
                         $dst_slots[index] = HandleSlot {
-                            generation: undo_generation[undo],
-                            retired: undo_retired[undo],
+                            generation: $undo_generation[$undo],
+                            retired: $undo_retired[$undo],
                             value: None,
                         };
                     }
                 }
-                while $dst_slots.len() > saved_len
+                while $dst_slots.len() > $saved_len
                     $($pop_inv)*
                 {
                     let _ = $dst_slots.pop();
@@ -517,9 +518,10 @@ macro_rules! smros_hns_transfer_within_commit_body {
             $wrap, $slots, $slots, $moved, $handles, $out, $k, [$($inv_insert)*], [$($inv_close)*]
         )
     };
-    ($wrap:ident, $slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, $scan:ident, $pick:ident, $vals:ident, $out_id:ident, $failed:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*], [$($inv_scan:tt)*], [$($before_place:tt)*], [$($ok_proof:tt)*], [$($prove_enc:tt)*], [$($undo_inv:tt)*], [$($pop_inv:tt)*]) => {
+    ($wrap:ident, $slots:expr, $moved:expr, $handles:expr, $out:expr, $k:ident, $scan:ident, $pick:ident, $vals:ident, $out_id:ident, $failed:ident, $undo:ident, $undo_index:ident, $undo_generation:ident, $undo_retired:ident, $saved_len:ident, [$($inv_insert:tt)*], [$($inv_close:tt)*], [$($inv_scan:tt)*], [$($before_place:tt)*], [$($ok_proof:tt)*], [$($prove_enc:tt)*], [$($undo_inv:tt)*], [$($pop_inv:tt)*]) => {
         smros_hns_transfer_commit_body!(
             $wrap, $slots, $slots, $moved, $handles, $out, $k, $scan, $pick, $vals, $out_id, $failed,
+            $undo, $undo_index, $undo_generation, $undo_retired, $saved_len,
             [$($inv_insert)*], [$($inv_close)*], [$($inv_scan)*], [$($before_place)*], [$($ok_proof)*], [$($prove_enc)*], [$($undo_inv)*], [$($pop_inv)*]
         )
     };

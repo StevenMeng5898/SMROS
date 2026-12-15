@@ -162,7 +162,10 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
     Allocator state and the panic on exhaustion. `smros_cap_koid_step_body` is the proved step. The wrappers call the arena (`cap_mint_at`, `cap_derive_at`, `cap_close`, `cap_set_owner`, `cap_fork_pid`, `cap_release_pid`, `cap_audit`). They do not expand the shadow-model macros. The CapArena-to-α refinement stays 待证明 in this file.
 - `src/kernel_objects/cap_arena.rs`
   - 待证明
-    Arena and capability derivation tree. The loops stay here; local decisions are the proved macros in `cap_arena_logic_shared.rs`. `cap.rs` calls `mint_root`, `derive`, `close`, `set_owner`, and `audit`. Global I1/I2/I3 for this Vec-and-sibling representation are not the model proof; refinement to `CapModelNode` is not done.
+    Arena and capability derivation tree. Methods: `mint_at`, `derive_at`, `close_ids`, `release_pid`, `fork_pid`, `retarget`, `rename_handle`, `rename_pid`, `revoke`. Each mutating method projects `handles`, runs the shadow macro, writes the rows back, and rebuilds sibling links. The harness proves that composition for mint, derive, transfer, fork, close, and release (`verified_cap_arena_op_*`, success keeps `cm_inv` of α). `rename_pid` validates every row before writing. `retarget`'s bridge handle, `rename_handle`, `revoke`, and the arena-versus-process-table relation stay 待证明. Refinement of the kernel call sequence is not closed.
+- `src/kernel_objects/cap_arena_ops_shared.rs`
+  - 待证明
+    Shared project, writeback, and rebuild call macros for the arena operation sequence. The harness anchor includes the file. The proved `verified_cap_arena_op_*` functions call the already proved project, model, writeback, and rebuild functions rather than expanding these macros.
 - `src/kernel_objects/cap_arena_logic_shared.rs`
   - 已证明
     小宏已证明；CDT 全局不变式 I1–I3 由 UT 性质测试与 `cap audit` 运行时检查覆盖。整棵 arena 相对全部进程句柄表的 α 保持性不在本文件，CapArena 精化仍未完成。
@@ -175,12 +178,12 @@ work, and the 16 patches under `third_party/posixtest/patches/` stay as they are
 - `src/kernel_objects/cap_shadow_model_shared.rs`
   - 待证明
     Shared macros, one proof status each. The file stays 待证明. Non-EL0 `KernelHandleRecord` values stay `CAP_NONE` and are outside this shadow (规范假设, see syscall.rs).
-    mint: harness `verified_cap_model_mint` / `verified_cap_refine_mint` keeps the invariant, including free-list reuse and the slot's existing generation.
-    derive: harness `verified_cap_model_derive` / `verified_cap_refine_derive` keeps the invariant and rights attenuation. Allocation is the same free list as mint.
-    transfer: harness `verified_cap_model_transfer` / `verified_cap_refine_transfer` keeps the invariant and moves the slot pid and the node owner together. `slot_refs != 1` is rejected.
-    close: harness `verified_cap_model_close` / `verified_cap_refine_close` proves failure does not change the vectors, a success removes one slot, and the freeing path leaves that node absent with state 0. Generation step and retirement are `verified_cap_model_clear_freed`, which close calls. Cascade still walks zombie and revoked ancestors; that path is executed by the arena and covered by host tests, not by a separate `cm_inv` postcondition.
-    fork: harness `verified_cap_model_fork` / `verified_cap_refine_fork` keeps the invariant and appends `CAP_NONE` child slots. It does not copy the parent cap.
-    release: harness `verified_cap_model_release_pid` / `verified_cap_refine_release` runs the same close macro on every slot of one pid and stops on the first failure. It does not by itself re-establish `cm_inv`. The arena passes the real cap ids, not `CAP_NONE`.
+    mint: harness `verified_cap_model_mint` keeps the invariant, including free-list reuse and the slot's existing generation. `verified_cap_arena_op_mint` composes projection, that model step, writeback, and link rebuild.
+    derive: harness `verified_cap_model_derive` keeps the invariant and rights attenuation. `verified_cap_arena_op_derive` is the same composition.
+    transfer: harness `verified_cap_model_transfer` keeps the invariant and moves the slot pid and the node owner together. `slot_refs != 1` is rejected. `verified_cap_arena_op_transfer` is the composition.
+    close: harness `verified_cap_model_close` proves failure does not change the vectors, a success removes one slot, and `ok` restores `cm_inv`. Generation step and retirement are `verified_cap_model_clear_freed`. `verified_cap_arena_op_close` is the composition. The arena `revoke` path is still outside this postcondition.
+    fork: harness `verified_cap_model_fork` keeps the invariant and appends `CAP_NONE` child slots when every slot belongs to the parent. `verified_cap_arena_op_fork` is that composition. A global image that also holds other pids is not yet the model precondition.
+    release: harness `verified_cap_model_release_pid` runs the same close macro on every slot of one pid. Success restores `cm_inv`, removes that pid, and counts the closed slots. `verified_cap_arena_op_release` is the composition. The arena passes the real cap ids, not `CAP_NONE`.
 - `src/kernel_objects/cap_shadow_model_types.rs`
   - 待证明
     Field layout of `CapModelNode` and `CapShadowSlot`. The harness repeats the same fields inside `verus!` because an `include!` type is external to Verus. Not a refinement of `CapArena`.

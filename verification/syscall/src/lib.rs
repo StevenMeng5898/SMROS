@@ -3415,10 +3415,18 @@ fn verified_hns_transfer_commit<T: Copy>(
         vals,
         out_slot,
         failed,
+        undo,
+        undo_index,
+        undo_generation,
+        undo_retired,
+        saved_len,
         [
             invariant
                 k <= vals.len(),
                 vals.len() <= 1024,
+                undo_index.len() == undo_generation.len(),
+                undo_index.len() == undo_retired.len(),
+                dst.slots.len() >= saved_len,
             decreases vals.len() - k,
         ],
         [
@@ -3440,6 +3448,7 @@ fn verified_hns_transfer_commit<T: Copy>(
                 undo <= undo_index.len(),
                 undo_generation.len() == undo_index.len(),
                 undo_retired.len() == undo_index.len(),
+                dst.slots.len() >= saved_len,
             decreases undo,
         ],
         [
@@ -3548,13 +3557,18 @@ fn verified_hns_transfer_to<T: Copy>(
                 vals,
                 out_slot,
                 failed,
-                [invariant k <= vals.len(), decreases vals.len() - k,],
+                undo,
+                undo_index,
+                undo_generation,
+                undo_retired,
+                saved_len,
+                [invariant k <= vals.len(), undo_index.len() == undo_generation.len(), undo_index.len() == undo_retired.len(), dst.slots.len() >= saved_len, decreases vals.len() - k,],
                 [invariant k <= handles.len(), decreases handles.len() - k,],
                 [invariant scan <= dst.slots.len(), pick matches Some(slot) ==> slot < scan, decreases dst.slots.len() - scan,],
                 [],
                 [],
                 [],
-                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), decreases undo,],
+                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), dst.slots.len() >= saved_len, decreases undo,],
                 [invariant dst.slots.len() >= saved_len, decreases dst.slots.len() - saved_len,]
             );
             match committed {
@@ -3642,10 +3656,18 @@ fn verified_hns_transfer_within<T: Copy>(
                 vals,
                 out_slot,
                 failed,
+                undo,
+                undo_index,
+                undo_generation,
+                undo_retired,
+                saved_len,
                 [
                     invariant
                         k <= vals.len(),
                         vals.len() <= 1024,
+                        undo_index.len() == undo_generation.len(),
+                        undo_index.len() == undo_retired.len(),
+                        ns.slots.len() >= saved_len,
                         ns.slots@.len() >= old(ns).slots@.len(),
                         forall|i: int|
                             #![trigger old(ns).slots@[i]]
@@ -3658,7 +3680,7 @@ fn verified_hns_transfer_within<T: Copy>(
                 [],
                 [],
                 [],
-                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), decreases undo,],
+                [invariant undo <= undo_index.len(), undo_generation.len() == undo_index.len(), undo_retired.len() == undo_index.len(), ns.slots.len() >= saved_len, decreases undo,],
                 [invariant ns.slots.len() >= saved_len, decreases ns.slots.len() - saved_len,]
             );
             match committed {
