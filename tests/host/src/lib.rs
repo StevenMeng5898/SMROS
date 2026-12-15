@@ -17418,6 +17418,37 @@ mod cap_arena {
     }
 
     #[test]
+    fn writeback_fault_rejects_mint_close_and_release_without_changing_the_arena() {
+        let mut arena = CapArena::new(4);
+        let kept = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();
+        let gone = arena.mint_root(3, 4, 1, 0xff, 8).unwrap();
+        let nodes_before = arena.nodes.clone();
+        let handles_before = arena.handles.clone();
+        let free_before = arena.free_head;
+        arm_cap_writeback_fault(1);
+        assert_eq!(
+            arena.mint_at(9, 1, 5, 6, 1, 0xff),
+            Err(CapError::NoMemory)
+        );
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.free_head, free_before);
+        arm_cap_writeback_fault(1);
+        assert_eq!(arena.close(gone), Err(CapError::NoMemory));
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.free_head, free_before);
+        assert!(arena.get(gone).is_some());
+        arm_cap_writeback_fault(1);
+        assert_eq!(arena.release_pid(8), Err(CapError::NoMemory));
+        assert_eq!(arena.nodes, nodes_before);
+        assert_eq!(arena.handles, handles_before);
+        assert_eq!(arena.free_head, free_before);
+        assert!(arena.get(kept).is_some());
+        assert!(arena.get(gone).is_some());
+    }
+
+    #[test]
     fn rename_pid_checks_every_row_before_writing() {
         let mut arena = CapArena::new(4);
         let first = arena.mint_root(1, 2, 1, 0xff, 7).unwrap();

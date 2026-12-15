@@ -558,6 +558,12 @@ macro_rules! smros_cap_alpha_writeback_body {
         $wrap!({
             $($begin)*
             let mut $failed = false;
+            #[cfg(test)]
+            {
+                if take_writeback_fault() {
+                    $failed = true;
+                }
+            }
             let extra = if $slots.len() > $rows.len() {
                 $slots.len() - $rows.len()
             } else {

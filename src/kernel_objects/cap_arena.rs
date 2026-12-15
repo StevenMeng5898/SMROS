@@ -44,6 +44,30 @@ pub fn arm_cap_project_fault(count: u32) {
     CAP_PROJECT_FAULTS.store(count, core::sync::atomic::Ordering::Relaxed);
 }
 
+// Thread-local so a parallel host test cannot consume another test's fault.
+#[cfg(test)]
+std::thread_local! {
+    static CAP_WRITEBACK_FAULTS: core::cell::Cell<u32> = core::cell::Cell::new(0);
+}
+
+#[cfg(test)]
+pub fn arm_cap_writeback_fault(count: u32) {
+    CAP_WRITEBACK_FAULTS.with(|faults| faults.set(count));
+}
+
+#[cfg(test)]
+fn take_writeback_fault() -> bool {
+    CAP_WRITEBACK_FAULTS.with(|faults| {
+        let current = faults.get();
+        if current == 0 {
+            false
+        } else {
+            faults.set(current - 1);
+            true
+        }
+    })
+}
+
 fn take_project_fault() -> bool {
     #[cfg(test)]
     {
@@ -327,6 +351,8 @@ impl CapArena {
         let mut slots = Vec::new();
         let mut projected = false;
         let mut reserved = false;
+        let mut saved_nodes = Vec::new();
+        let mut saved_head = self.free_head;
         let admitted = smros_cap_arena_project_then!(
             smros_plain_expr,
             self.nodes,
@@ -342,7 +368,12 @@ impl CapArena {
                 projected = true;
                 if self.handles.try_reserve(1).is_ok() && slots.try_reserve(1).is_ok() {
                     reserved = true;
-                    smros_cap_model_mint_body!(
+                    let Ok((snap_nodes, snap_head)) = self.snapshot_nodes() else {
+                        return Err(CapError::NoMemory);
+                    };
+                    saved_nodes = snap_nodes;
+                    saved_head = snap_head;
+                    let admitted_now = smros_cap_model_mint_body!(
                         smros_plain_expr,
                         self.nodes,
                         slots,
@@ -354,7 +385,11 @@ impl CapArena {
                         object,
                         otype,
                         rights
-                    )
+                    );
+                    if !admitted_now {
+                        self.restore_nodes(&saved_nodes, saved_head);
+                    }
+                    admitted_now
                 } else {
                     false
                 }
@@ -398,6 +433,7 @@ impl CapArena {
             [],
             []
         ) {
+            self.restore_nodes(&saved_nodes, saved_head);
             return Err(CapError::NoMemory);
         }
         self.recompute_used();
@@ -448,6 +484,9 @@ impl CapArena {
         if self.handles.try_reserve(1).is_err() || slots.try_reserve(1).is_err() {
             return Err(CapError::NoMemory);
         }
+        let Ok((saved_nodes, saved_head)) = self.snapshot_nodes() else {
+            return Err(CapError::NoMemory);
+        };
         let admitted = smros_cap_model_derive_body!(
             smros_plain_expr,
             self.nodes,
@@ -465,6 +504,7 @@ impl CapArena {
         if !smros_cap_arena_writeback_call!(
             smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
         ) {
+            self.restore_nodes(&saved_nodes, saved_head);
             return Err(CapError::NoMemory);
         }
         self.recompute_used();
@@ -693,6 +733,9 @@ impl CapArena {
         if expected == 0 {
             return Ok(0);
         }
+        let Ok((saved_nodes, saved_head)) = self.snapshot_nodes() else {
+            return Err(CapError::NoMemory);
+        };
         let closed = smros_cap_model_release_pid_body!(
             smros_plain_expr,
             self.nodes,
@@ -732,7 +775,7 @@ impl CapArena {
         if !smros_cap_arena_writeback_call!(
             smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
         ) {
-            self.note_residuals_from_slots(&slots, pid);
+            self.restore_nodes(&saved_nodes, saved_head);
             return Err(CapError::NoMemory);
         }
         if closed != expected {
@@ -827,6 +870,10 @@ impl CapArena {
             self.note_residuals(&unique);
             return Err(CapError::NoMemory);
         }
+        let Ok((saved_nodes, saved_head)) = self.snapshot_nodes() else {
+            self.note_residuals(&unique);
+            return Err(CapError::NoMemory);
+        };
         let mut closed = 0usize;
         cursor = 0;
         while cursor < unique.len() {
@@ -846,7 +893,7 @@ impl CapArena {
         if !smros_cap_arena_writeback_call!(
             smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], wi, [], [], [], []
         ) {
-            self.note_residuals(&unique);
+            self.restore_nodes(&saved_nodes, saved_head);
             return Err(CapError::NoMemory);
         }
         if closed != unique.len() {
@@ -961,6 +1008,29 @@ impl CapArena {
 
     pub fn holds_cap(&self, id: CapId) -> bool {
         self.is_held(id)
+    }
+
+    fn snapshot_nodes(&self) -> Result<(Vec<CapModelNode>, u32), CapError> {
+        let mut saved = Vec::new();
+        if saved.try_reserve(self.nodes.len()).is_err() {
+            return Err(CapError::NoMemory);
+        }
+        let mut index = 0usize;
+        while index < self.nodes.len() {
+            saved.push(self.nodes[index]);
+            index += 1;
+        }
+        Ok((saved, self.free_head))
+    }
+
+    fn restore_nodes(&mut self, saved: &Vec<CapModelNode>, free_head: u32) {
+        self.nodes.clear();
+        let mut index = 0usize;
+        while index < saved.len() {
+            self.nodes.push(saved[index]);
+            index += 1;
+        }
+        self.free_head = free_head;
     }
 
     fn note_residuals(&mut self, ids: &[CapId]) {

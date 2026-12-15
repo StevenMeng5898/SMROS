@@ -8013,6 +8013,43 @@ fn finish_arena_op(
     true
 }
 
+fn copy_cap_nodes(nodes: &Vec<CapModelNode>) -> (saved: Vec<CapModelNode>)
+    ensures
+        saved@ == nodes@,
+{
+    let mut saved: Vec<CapModelNode> = Vec::new();
+    let mut index: usize = 0;
+    while index < nodes.len()
+        invariant
+            index <= nodes.len(),
+            saved@.len() == index as int,
+            forall|t: int| 0 <= t < index as int ==> #[trigger] saved@[t] == nodes@[t],
+        decreases nodes.len() - index,
+    {
+        saved.push(nodes[index]);
+        index = index + 1;
+    }
+    saved
+}
+
+fn restore_cap_nodes(nodes: &mut Vec<CapModelNode>, saved: &Vec<CapModelNode>)
+    ensures
+        nodes@ == saved@,
+{
+    nodes.clear();
+    let mut index: usize = 0;
+    while index < saved.len()
+        invariant
+            index <= saved.len(),
+            nodes@.len() == index as int,
+            forall|t: int| 0 <= t < index as int ==> #[trigger] nodes@[t] == saved@[t],
+        decreases saved.len() - index,
+    {
+        nodes.push(saved[index]);
+        index = index + 1;
+    }
+}
+
 fn verified_cap_arena_op_mint(
     nodes: &mut Vec<CapModelNode>,
     rows: &mut Vec<CapHandleRow>,
@@ -8031,18 +8068,20 @@ fn verified_cap_arena_op_mint(
         forall|s: int| 0 <= s < old(rows)@.len() ==> (#[trigger] old(rows)@[s]).pid != pid
             || old(rows)@[s].handle != handle,
     ensures
-        // Project or model failure leaves nodes, rows, and free_head unchanged.
-        // A writeback failure after a successful model step is partial: nodes
-        // and free_head are the model result, and rows stay at the pre-write
-        // image when reserve fails before any store. Success is the claim below.
+        // Project, model, and writeback failure all leave nodes, rows, and
+        // free_head unchanged. Writeback reserves before truncate, and a
+        // failed writeback restores the pre-model node snapshot.
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
         ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() + 1,
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost rows0 = rows@;
     let ghost nodes0 = nodes@;
     let ghost head0: u32 = *free_head;
     let ghost nnodes = nodes@;
     let ghost nrows = rows@;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let admitted = smros_cap_arena_project_then!(
         verus_exec_expr, nodes, rows, slots, i, failed, [
@@ -8321,6 +8360,17 @@ fn verified_cap_arena_op_mint(
         ]
     );
     if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == saved@);
+            assert(saved@ == nodes0);
+            assert(*free_head == head0);
+            assert(rows@ == rows0);
+        }
         return false;
     }
     proof {
@@ -8350,12 +8400,19 @@ fn verified_cap_arena_op_derive(
     ensures
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
         ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() + 1,
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost rows0 = rows@;
     let ghost nodes0 = nodes@;
+    let ghost head0: u32 = *free_head;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
     if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -8371,6 +8428,9 @@ fn verified_cap_arena_op_derive(
         nodes, &mut slots, free_head, limit, parent_slot, pid, handle, rights,
     );
     if !admitted {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     let ghost nodes1 = nodes@;
@@ -8587,10 +8647,19 @@ fn verified_cap_arena_op_derive(
         ], [
             proof {
                 assert(nodes@ == nodes1);
+                assert(rows@ == rows0);
             }
         ]
     );
     if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -8617,10 +8686,19 @@ fn verified_cap_arena_op_transfer(
     ensures
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
         ok ==> alpha_slots(nodes@, rows@)[slot as int].pid == dest,
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
+    let ghost rows0 = rows@;
+    let ghost nodes0 = nodes@;
+    let ghost head0: u32 = *free_head;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
     if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -8635,6 +8713,9 @@ fn verified_cap_arena_op_transfer(
     }
     let admitted = verified_cap_model_transfer(nodes, &mut slots, *free_head, slot, src, dest);
     if !admitted {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     let ghost nodes1 = nodes@;
@@ -8851,6 +8932,14 @@ fn verified_cap_arena_op_transfer(
         ]
     );
     if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -8875,11 +8964,19 @@ fn verified_cap_arena_op_fork(
     ensures
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
         ok ==> alpha_slots(nodes@, rows@).len() == old(rows)@.len() * 2,
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost rows0 = rows@;
+    let ghost nodes0 = nodes@;
+    let ghost head0: u32 = *free_head;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
     if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -8891,6 +8988,9 @@ fn verified_cap_arena_op_fork(
     }
     let admitted = verified_cap_model_fork(nodes, &mut slots, *free_head, parent_pid, child_pid);
     if !admitted {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     let ghost nodes1 = nodes@;
@@ -9107,6 +9207,14 @@ fn verified_cap_arena_op_fork(
         ]
     );
     if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -9127,11 +9235,19 @@ fn verified_cap_arena_op_close(
         cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
     ensures
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost nodes0 = nodes@;
+    let ghost rows0 = rows@;
+    let ghost head0: u32 = *free_head;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
     if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -9140,6 +9256,9 @@ fn verified_cap_arena_op_close(
     }
     let admitted = verified_cap_model_close(nodes, &mut slots, free_head, slot);
     if !admitted {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     let ghost nodes1 = nodes@;
@@ -9356,10 +9475,22 @@ fn verified_cap_arena_op_close(
         ], [
             proof {
                 assert(nodes@ == nodes1);
+                assert(rows@ == rows0);
             }
         ]
     );
-    wrote
+    if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
+        return false;
+    }
+    true
 }
 
 fn verified_cap_arena_op_release(
@@ -9375,11 +9506,19 @@ fn verified_cap_arena_op_release(
         ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
         ok ==> forall|s: int| 0 <= s < alpha_slots(nodes@, rows@).len() ==>
             (#[trigger] alpha_slots(nodes@, rows@)[s]).pid != pid,
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
 {
     let ghost nodes0 = nodes@;
+    let ghost rows0 = rows@;
+    let ghost head0: u32 = *free_head;
+    let saved = copy_cap_nodes(nodes);
+    let saved_head: u32 = *free_head;
     let mut slots: Vec<CapShadowSlot> = Vec::new();
     let projected = verified_cap_alpha_project_exec(nodes, rows, &mut slots);
     if !projected {
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
@@ -9611,6 +9750,14 @@ fn verified_cap_arena_op_release(
         ]
     );
     if !wrote {
+        proof {
+            assert(rows@ == rows0);
+        }
+        restore_cap_nodes(nodes, &saved);
+        *free_head = saved_head;
+        proof {
+            assert(nodes@ == nodes0 && rows@ == rows0 && *free_head == head0);
+        }
         return false;
     }
     proof {
