@@ -14,21 +14,26 @@ SECTIONS
 
     .text : ALIGN(4K)
     {
+        __text_start = .;
         *(.text.boot)
         *(.text .text.*)
         /* Ensure secondary_entry is in text section */
         KEEP(*(.text.secondary_entry))
         . = ALIGN(4K);
+        __text_end = .;
     }
     
     .rodata : ALIGN(4K)
     {
+        __rodata_start = .;
         *(.rodata .rodata.*)
         . = ALIGN(4K);
+        __rodata_end = .;
     }
     
     .data : ALIGN(4K)
     {
+        __data_start = .;
         *(.data .data.*)
         . = ALIGN(4K);
     }
@@ -56,6 +61,7 @@ SECTIONS
     .stack (NOLOAD) : ALIGN(16)
     {
         __stack_bottom = .;
+        __boot_stack_base = .;
         . += 0x80000; /* 512KB stack */
         __stack_top = .;
     }

@@ -15,7 +15,6 @@ use super::{linux_process, linux_task, syscall_logic, SysError};
 
 include!("linux_process_memory_logic_shared.rs");
 include!("linux_runtime_lock_shared.rs");
-include!("kernel_resident_range_logic_shared.rs");
 
 static LINUX_MEMORY_GENERATION: AtomicUsize = AtomicUsize::new(0);
 const LINUX_SHARED_FILE_PAGE_CACHE_LIMIT: usize = 64;
@@ -2871,33 +2870,88 @@ fn el0_entry_forbids_raw_copy() -> bool {
     }
 }
 
-fn kernel_resident_copy_allowed(address: usize, len: usize) -> bool {
+fn kernel_resident_copy_allowed(address: usize, len: usize, write: bool) -> bool {
     // Kernel-thread callers (docker/runc, the user shell) pass kernel C strings
     // and stack buffers into Linux syscalls. There is no Linux process address
     // space on that scheduler thread, so walking user mappings returns ESRCH.
     // An EL0 entry must not use that raw path, even when current_pid() fails
     // after the thread was scheduled out.
     //
-    // HB8-004: a failed pid lookup is not enough. The span must sit inside a
-    // named resident range (the linked kernel image).
+    // HB8-004: a failed pid lookup is not enough. The span must sit inside one
+    // named subrange. Reads and writes do not share the same list.
     if el0_entry_forbids_raw_copy() {
         return false;
     }
     if linux_process::current_pid().is_ok() {
         return false;
     }
-    kernel_resident_range_contains(address, len, &kernel_resident_ranges())
+    kernel_resident_range_contains(address, len, &kernel_resident_ranges(write))
 }
 
-/// Named `[base, end)` ranges a kernel thread may raw-copy.
+fn symbol_range(start: usize, end: usize) -> (usize, usize) {
+    if end > start {
+        (start, end)
+    } else {
+        (0, 0)
+    }
+}
+
+/// Named `[base, end)` subranges a kernel thread may raw-copy.
 ///
-/// The image is `[_start, __kernel_end)` from linker/kernel.ld. Heap blocks,
-/// idle storage, and the boot stack sit inside that image, so a separate
-/// scheduler query is not required.
-fn kernel_resident_ranges() -> [(usize, usize); 1] {
-    [kernel_image_resident_range()]
+/// On aarch64, index 0 is read-only data (empty for writes), index 1 is
+/// mutable data together with zeroed storage, index 2 is the heap, and
+/// index 3 is the boot stack. Executable bytes are never listed. Other
+/// architectures keep the whole linked image, which already covers those
+/// same bytes.
+fn kernel_resident_ranges(write: bool) -> [(usize, usize); 4] {
+    #[cfg(target_arch = "aarch64")]
+    {
+        aarch64_kernel_resident_ranges(write)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let _ = write;
+        let image = kernel_image_resident_range();
+        [image, (0, 0), (0, 0), (0, 0)]
+    }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn aarch64_kernel_resident_ranges(write: bool) -> [(usize, usize); 4] {
+    unsafe extern "C" {
+        static __rodata_start: u8;
+        static __rodata_end: u8;
+        static __data_start: u8;
+        static __bss_end: u8;
+        static __heap_start: u8;
+        static __heap_end: u8;
+        static __boot_stack_base: u8;
+        static __stack_top: u8;
+    }
+    let rodata = symbol_range(
+        core::ptr::addr_of!(__rodata_start) as usize,
+        core::ptr::addr_of!(__rodata_end) as usize,
+    );
+    let data_bss = symbol_range(
+        core::ptr::addr_of!(__data_start) as usize,
+        core::ptr::addr_of!(__bss_end) as usize,
+    );
+    let heap = symbol_range(
+        core::ptr::addr_of!(__heap_start) as usize,
+        core::ptr::addr_of!(__heap_end) as usize,
+    );
+    let boot_stack = symbol_range(
+        core::ptr::addr_of!(__boot_stack_base) as usize,
+        core::ptr::addr_of!(__stack_top) as usize,
+    );
+    if write {
+        [(0, 0), data_bss, heap, boot_stack]
+    } else {
+        [rodata, data_bss, heap, boot_stack]
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
 fn kernel_image_resident_range() -> (usize, usize) {
     unsafe extern "C" {
         static _start: u8;
@@ -2912,13 +2966,13 @@ fn kernel_image_resident_range() -> (usize, usize) {
     }
 }
 
-fn in_process_kernel_copy_allowed(address: usize, len: usize) -> bool {
+fn in_process_kernel_copy_allowed(address: usize, len: usize, write: bool) -> bool {
     // EL0 SVC must not raw-copy kernel memory, even when this thread has no
     // Linux pid or a kernel dispatch range is registered.
     if el0_entry_forbids_raw_copy() {
         return false;
     }
-    kernel_dispatch_copy_allowed(address, len) || kernel_resident_copy_allowed(address, len)
+    kernel_dispatch_copy_allowed(address, len) || kernel_resident_copy_allowed(address, len, write)
 }
 
 /// Kernel threads may copy their own resident buffers. An EL0 address must
@@ -2980,7 +3034,7 @@ pub(crate) fn copy_from_current(address: usize, out: &mut [u8]) -> Result<(), Sy
     {
         return Err(SysError::EFAULT);
     }
-    if in_process_kernel_copy_allowed(address, out.len()) {
+    if in_process_kernel_copy_allowed(address, out.len(), false) {
         return el0_direct_copy_from(address, out);
     }
     // HB8-004, aarch64 only: a kernel thread with no Linux pid used to
@@ -3009,7 +3063,7 @@ pub(crate) fn copy_to_current(address: usize, bytes: &[u8]) -> Result<(), SysErr
     {
         return Err(SysError::EFAULT);
     }
-    if in_process_kernel_copy_allowed(address, bytes.len()) {
+    if in_process_kernel_copy_allowed(address, bytes.len(), true) {
         return el0_direct_copy_to(address, bytes);
     }
     // HB8-004, aarch64 only: same EFAULT mapping as copy_from_current.
@@ -3430,14 +3484,14 @@ pub(crate) fn release_shared_attachments(attachments: &[LinuxSharedAttachmentClo
 }
 
 pub(crate) fn user_range_readable(address: usize, len: usize) -> bool {
-    if in_process_kernel_copy_allowed(address, len) {
+    if in_process_kernel_copy_allowed(address, len, false) {
         return true;
     }
     with_current(|memory| Ok(memory.range_accessible(address, len, false))).unwrap_or(false)
 }
 
 pub(crate) fn user_range_writable(address: usize, len: usize) -> bool {
-    if in_process_kernel_copy_allowed(address, len) {
+    if in_process_kernel_copy_allowed(address, len, true) {
         return true;
     }
     with_current(|memory| Ok(memory.range_accessible(address, len, true))).unwrap_or(false)

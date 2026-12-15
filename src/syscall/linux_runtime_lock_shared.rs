@@ -63,3 +63,35 @@ impl<T> Drop for LinuxRuntimeGuard<'_, T> {
             .store(false, core::sync::atomic::Ordering::Release);
     }
 }
+
+/// A kernel-resident span may be raw-copied only when the whole span sits
+/// inside one named `[base, end)` range.
+///
+/// A zero length is allowed. Address zero with a nonzero length is rejected.
+/// Overflow of `address + len` is rejected. A span that crosses two ranges
+/// is rejected.
+#[allow(dead_code)]
+pub(crate) fn kernel_resident_range_contains(
+    address: usize,
+    len: usize,
+    ranges: &[(usize, usize)],
+) -> bool {
+    if len == 0 {
+        return true;
+    }
+    if address == 0 {
+        return false;
+    }
+    let Some(end) = address.checked_add(len) else {
+        return false;
+    };
+    let mut index = 0usize;
+    while index < ranges.len() {
+        let (base, limit) = ranges[index];
+        if address >= base && end <= limit {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}

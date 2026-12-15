@@ -4,10 +4,15 @@
 //! one definition. Commit A ships a stub that always returns true; these
 //! assertions fail until the real whitelist predicate replaces it.
 
-include!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../src/syscall/kernel_resident_range_logic_shared.rs"
-));
+#[allow(dead_code)]
+mod resident_predicate {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/syscall/linux_runtime_lock_shared.rs"
+    ));
+}
+
+use resident_predicate::kernel_resident_range_contains;
 
 fn contains(address: usize, len: usize, ranges: &[(usize, usize)]) -> bool {
     kernel_resident_range_contains(address, len, ranges)
