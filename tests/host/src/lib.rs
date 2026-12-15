@@ -17243,6 +17243,32 @@ mod cap_arena {
     }
 
     #[test]
+    fn revoke_rebuilds_links_after_freeing_an_empty_revoked_node() {
+        let mut arena = CapArena::new(4);
+        let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
+        let child = arena.derive(root, 0x0f, 1).unwrap();
+        let (root_index, _) = decode(&arena, root).unwrap();
+        let (child_index, _) = decode(&arena, child).unwrap();
+        let mut scan = 0usize;
+        while scan < arena.handles.len() {
+            if arena.handles[scan].cap == child {
+                arena.handles.swap_remove(scan);
+                break;
+            }
+            scan += 1;
+        }
+        arena.nodes[child_index].state = CapState::Revoked as u8;
+        arena.nodes[child_index].slot_refs = 0;
+        arena.nodes[child_index].children = 0;
+        assert_eq!(arena.nodes[root_index].first_child as usize, child_index);
+        assert!(arena.revoke(root, true).is_ok());
+        assert!(!arena.nodes[child_index].present);
+        assert_ne!(arena.nodes[root_index].first_child as usize, child_index);
+        assert!(arena.get(root).is_some());
+        assert!(arena.get(child).is_none());
+    }
+
+    #[test]
     fn revoked_node_held_by_a_slot_is_freed_on_close() {
         let mut arena = CapArena::new(4);
         let root = arena.mint_root(1, 1, 1, 0xff, 1).unwrap();
