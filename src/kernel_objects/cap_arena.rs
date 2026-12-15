@@ -453,11 +453,31 @@ impl CapArena {
             pid,
             g,
             bound,
+            closed_n,
+            found,
+            smros_release_stop,
             [],
             [],
             j,
             [],
             ci,
+            k,
+            up,
+            idx,
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
             [],
             []
         );
@@ -547,7 +567,7 @@ impl CapArena {
                 break;
             };
             let ok = smros_cap_model_close_body!(
-                smros_plain_expr, self.nodes, slots, &mut self.free_head, slot, k, ci, [], [], [], []
+                smros_plain_expr, self.nodes, slots, &mut self.free_head, slot, k, ci, up, [], [], [], [], [], [], [], [], [], [], [], []
             );
             if !ok {
                 break;
@@ -568,11 +588,11 @@ impl CapArena {
     }
 
     fn project_slots(&self, slots: &mut Vec<CapShadowSlot>) -> bool {
-        smros_cap_alpha_project_body!(smros_plain_expr, self.nodes, self.handles, slots, i, [])
+        smros_cap_alpha_project_body!(smros_plain_expr, self.nodes, self.handles, slots, i, project_failed, [], [], [], [])
     }
 
     fn write_slots(&mut self, slots: &Vec<CapShadowSlot>) -> bool {
-        smros_cap_alpha_writeback_body!(smros_plain_expr, self.handles, slots, p, [], i, [])
+        smros_cap_alpha_writeback_body!(smros_plain_expr, self.handles, slots, p, wb_failed, [], [], [], [], i, [], [], [], [])
     }
 
     fn slot_index(&self, slots: &[CapShadowSlot], cap: CapId) -> Option<usize> {
@@ -713,7 +733,7 @@ impl CapArena {
     }
 
     fn rebuild_links(&mut self) {
-        smros_cap_rebuild_links_body!(smros_plain_expr, self.nodes, i, [], j, []);
+        smros_cap_rebuild_links_body!(smros_plain_expr, self.nodes, i, [], [], [], j, parent, old_first, [], [], [], [], []);
     }
 
     pub fn live_parent_facts(&self, id: CapId) -> Option<(CapView, u16, u32)> {
