@@ -60,3 +60,4 @@ Thumbs.db
 /src/user_level/apps/tensor_neon_mul.elf
 /src/user_level/apps/epoll_coro.elf
 /src/user_level/apps/epoll_coro.a
+/liblib.rlib
