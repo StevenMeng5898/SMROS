@@ -634,7 +634,6 @@ class LaunchRetryTests(unittest.TestCase):
         self.assertNotIn("status=0", response)
         kill.assert_called_once_with(4321)
 
-
     def test_truncated_log_keeps_formal_binding(self) -> None:
         tool_path = Path(__file__).with_name("sop-coverage.py")
         spec = importlib.util.spec_from_file_location("sop_coverage_log_binding", tool_path)

@@ -6,6 +6,7 @@ No llvm-cov and no QEMU. Fixtures live in scripts/testdata/sop-coverage/.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -13,7 +14,9 @@ import json
 import os
 import re
 import shutil
+import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -592,37 +595,148 @@ class SopCoverageToolTests(unittest.TestCase):
                 formal.write_text("not a verus log\n", encoding="utf-8")
                 run = root / "target" / "hermes-sop" / "smp8"
                 run.mkdir(parents=True)
+                tool = root / "scripts" / "sop-coverage.py"
+                with_formal = [
+                    sys.executable,
+                    str(tool),
+                    "--request-launcher",
+                    "--run-dir",
+                    str(run),
+                    "--formal-log",
+                    str(formal),
+                ]
+                bare = [
+                    sys.executable,
+                    str(tool),
+                    "--request-launcher",
+                    "--run-dir",
+                    str(run),
+                ]
+                with _FakeLauncher(mode="fail", root=root) as server:
+                    for label, argv in (
+                        ("replay", with_formal),
+                        ("record", with_formal),
+                        ("campaign", bare),
+                    ):
+                        done = _run_launcher(argv, server.port, cwd=root)
+                        self._assert_direct_fail(done, head, label)
+                with _FakeLauncher(mode="stale-pass", root=root) as server:
+                    done = _run_launcher(bare, server.port, cwd=root)
+                    self._assert_direct_fail(done, head, "stale")
+                with _FakeLauncher(mode="fresh", root=root) as server:
+                    done = _run_launcher(bare, server.port, cwd=root)
+                    self._assert_direct_fresh(done, head, "fresh")
+                with _FakeLauncher(mode="rejected", root=root) as server:
+                    done = _run_launcher(with_formal, server.port, cwd=root)
+                    self._assert_direct_fail(done, head, "rejected", "reason=launcher-rejected")
+                with _FakeLauncher(mode="status", root=root) as server:
+                    done = _run_launcher(with_formal, server.port, cwd=root)
+                    self._assert_direct_fail(done, head, "status", "reason=launcher-status")
+                with _FakeLauncher(mode="fail", root=root) as server:
+                    done = _run_launcher(
+                        with_formal,
+                        server.port,
+                        cwd=root,
+                        extra_env={"SMROS_SOP_COVERAGE_TIMEOUT": "0"},
+                    )
+                    self._assert_direct_fail(done, head, "timeout", "reason=launcher-timeout")
+                # Callers run the same tool. Replay and record only write the log.
                 replay = _load_module(ROOT / "scripts" / "smros-shell-replay.py", "replay_gc11")
                 record = _load_module(ROOT / "scripts" / "smros-shell-record.py", "record_gc11")
                 replay.ROOT = root
                 record.ROOT = root
                 with _FakeLauncher(mode="fail", root=root) as server:
                     with _launcher_env(server.port, root):
-                        for name, text in (
-                            ("replay", _call_replay(replay, run)),
-                            ("record", _call_record(record, run)),
-                            ("campaign", _call_campaign(root, sources["campaign"])),
-                        ):
-                            self._assert_caller_line(name, text, head, passing=False)
+                        replay_text = _call_replay(replay, run)
+                        record_text = _call_record(record, run)
+                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                    self._assert_caller_fail("replay", replay_text, head)
+                    self._assert_caller_fail("record", record_text, head)
+                    self._assert_caller_fail("campaign", campaign_text, head, campaign_rc)
                 with _FakeLauncher(mode="stale-pass", root=root) as server:
                     with _launcher_env(server.port, root):
-                        text = _call_replay(replay, run)
-                    self._assert_caller_line("replay-stale", text, head, passing=False)
-                    self.assertNotIn("status=PASS", text)
+                        replay_text = _call_replay(replay, run)
+                        record_text = _call_record(record, run)
+                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                    self._assert_caller_fail("replay-stale", replay_text, head)
+                    self._assert_caller_fail("record-stale", record_text, head)
+                    self._assert_caller_fail("campaign-stale", campaign_text, head, campaign_rc)
                 with _FakeLauncher(mode="fresh", root=root) as server:
                     with _launcher_env(server.port, root):
-                        for name, text in (
-                            ("replay-fresh", _call_replay(replay, run)),
-                            ("record-fresh", _call_record(record, run)),
-                            ("campaign-fresh", _call_campaign(root, sources["campaign"])),
-                        ):
-                            self._assert_caller_line(name, text, head, passing=True)
+                        replay_text = _call_replay(replay, run)
+                        record_text = _call_record(record, run)
+                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                    self._assert_caller_fresh("replay-fresh", replay_text, head)
+                    self._assert_caller_fresh("record-fresh", record_text, head)
+                    self._assert_caller_fresh("campaign-fresh", campaign_text, head, campaign_rc)
         finally:
             if existed:
                 self.assertEqual(sentinel.read_bytes(), before)
                 self.assertEqual(sentinel.stat().st_mtime_ns, before_mtime)
             else:
                 self.assertFalse(sentinel.exists())
+
+    def _assert_direct_fail(
+        self,
+        done: subprocess.CompletedProcess[str],
+        head: str,
+        label: str,
+        reason: str = "reason=launcher-",
+    ) -> None:
+        blob = done.stdout + done.stderr
+        self.assertNotIn("Traceback", blob, label + "\n" + blob)
+        self.assertNotIn("KeyError", blob, label + "\n" + blob)
+        self.assertEqual(done.returncode, 1, label + "\n" + blob)
+        self.assertNotIn("status=PASS", blob, label + "\n" + blob)
+        lines = [line for line in done.stdout.splitlines() if line.strip()]
+        self.assertTrue(lines, label + "\n" + blob)
+        prefix = (
+            "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
+            "status=FAIL reason=launcher-"
+        )
+        self.assertTrue(lines[0].startswith(prefix), label + "\n" + lines[0])
+        self.assertTrue(lines[-1].startswith(prefix), label + "\n" + lines[-1])
+        self.assertIn(reason, lines[0], lines[0])
+        self.assertIn(reason, lines[-1], lines[-1])
+        self.assertIn(f"head={head}", lines[0], lines[0])
+        self.assertIn(f"head={head}", lines[-1], lines[-1])
+        self.assertIn("run=smp8", lines[0], lines[0])
+        self.assertIn("run=smp8", lines[-1], lines[-1])
+
+    def _assert_direct_fresh(
+        self, done: subprocess.CompletedProcess[str], head: str, label: str
+    ) -> None:
+        blob = done.stdout + done.stderr
+        self.assertNotIn("Traceback", blob, label + "\n" + blob)
+        self.assertNotIn("KeyError", blob, label + "\n" + blob)
+        self.assertEqual(done.returncode, 0, label + "\n" + blob)
+        for line in blob.splitlines():
+            self.assertNotIn("status=FAIL", line, label + "\n" + blob)
+        lines = [line for line in done.stdout.splitlines() if line.strip()]
+        self.assertTrue(lines, label + "\n" + blob)
+        last = lines[-1]
+        self.assertTrue(last.startswith("SOP-COVERAGE "), last)
+        self.assertIn("status=PASS", last)
+        self.assertIn(f"head={head}", last)
+        self.assertIn("run=smp8", last)
+
+    def _assert_caller_fail(
+        self, name: str, text: str, head: str, rc: int | None = None
+    ) -> None:
+        self._assert_caller_line(name, text, head, passing=False)
+        self.assertIn("reason=rc1", text, name + "\n" + text)
+        self.assertNotIn("status=PASS", text, name + "\n" + text)
+        if rc is not None:
+            self.assertEqual(rc, 1, name + "\n" + text)
+
+    def _assert_caller_fresh(
+        self, name: str, text: str, head: str, rc: int | None = None
+    ) -> None:
+        self._assert_caller_line(name, text, head, passing=True)
+        for line in text.splitlines():
+            self.assertNotIn("status=FAIL", line, name + "\n" + text)
+        if rc is not None:
+            self.assertEqual(rc, 0, name + "\n" + text)
 
     def _assert_caller_line(self, name: str, text: str, head: str, passing: bool) -> None:
         self.assertNotIn("Traceback", text, name + "\n" + text)
@@ -725,11 +839,121 @@ def _py_function(text: str, name: str) -> str:
     return text[start:] if nxt < 0 else text[start:nxt]
 
 
-def _flags_after_request_launcher(text: str) -> list[str]:
-    start = text.find("--request-launcher")
-    if start < 0:
+def _string_constants(node: ast.AST) -> list[str]:
+    found: list[str] = []
+    for child in ast.walk(node):
+        if isinstance(child, ast.Constant) and isinstance(child.value, str):
+            found.append(child.value)
+    return found
+
+
+def _flag_constants(constants: list[str]) -> list[str]:
+    return [item for item in constants if item.startswith("--")]
+
+
+def _py_followup_flags(tree: ast.AST, name: str, after_line: int) -> list[str]:
+    flags: list[str] = []
+    for node in ast.walk(tree):
+        lineno = getattr(node, "lineno", 0) or 0
+        if lineno < after_line:
+            continue
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            owner = node.func.value
+            if (
+                isinstance(owner, ast.Name)
+                and owner.id == name
+                and node.func.attr in {"extend", "append"}
+            ):
+                for arg in node.args:
+                    flags.extend(_flag_constants(_string_constants(arg)))
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            flags.extend(_flag_constants(_string_constants(node.value)))
+    return flags
+
+
+def _py_command_flags(text: str) -> list[str]:
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, (ast.List, ast.Tuple)):
+            continue
+        constants = _string_constants(node.value)
+        if "--request-launcher" not in constants:
+            continue
+        flags = _flag_constants(constants)
+        names = [target.id for target in node.targets if isinstance(target, ast.Name)]
+        if not names:
+            return flags
+        flags.extend(_py_followup_flags(tree, names[0], node.lineno))
+        return flags
+    return []
+
+
+def _strip_bash_comment(line: str) -> str:
+    out: list[str] = []
+    quote = ""
+    for index, char in enumerate(line):
+        if quote:
+            out.append(char)
+            if char == quote and line[index - 1] != "\\":
+                quote = ""
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            out.append(char)
+            continue
+        if char == "#":
+            break
+        out.append(char)
+    return "".join(out)
+
+
+def _bash_joined_statement(lines: list[str], start: int) -> tuple[list[str], int]:
+    chosen = [lines[start]]
+    index = start
+    while _strip_bash_comment(lines[index]).rstrip().endswith("\\"):
+        index += 1
+        if index >= len(lines):
+            break
+        chosen.append(lines[index])
+    return chosen, index
+
+
+def _bash_command_flags(text: str) -> list[str]:
+    lines = text.splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if "--request-launcher" in _strip_bash_comment(line):
+            start = index
+            break
+    if start is None:
         return []
-    return re.findall(r"--[A-Za-z0-9-]+", text[start : start + 700])
+    chosen, end = _bash_joined_statement(lines, start)
+    match = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)=\(", _strip_bash_comment(chosen[0]))
+    if match:
+        name = match.group(1)
+        index = end + 1
+        while index < len(lines):
+            stripped = _strip_bash_comment(lines[index])
+            assigns = re.search(rf"\b{re.escape(name)}\s*\+=\s*\(", stripped) or re.search(
+                rf"\b{re.escape(name)}=\(", stripped
+            )
+            if assigns:
+                extra, index = _bash_joined_statement(lines, index)
+                chosen.extend(extra)
+                index += 1
+                continue
+            if f"${{{name}[@]}}" in stripped or f"${{{name}}}" in stripped:
+                break
+            index += 1
+    body = "\n".join(_strip_bash_comment(line) for line in chosen)
+    return re.findall(r"--[A-Za-z0-9-]+", body)
+
+
+def _flags_after_request_launcher(text: str) -> list[str]:
+    """Flags that belong to the command, not to a later comment."""
+    if text.lstrip().startswith("def "):
+        return _py_command_flags(text)
+    return _bash_command_flags(text)
 
 
 def _git_empty_commit(root: Path) -> str:
@@ -802,7 +1026,7 @@ def _call_record(module, run: Path) -> str:
     return log.read_text(encoding="utf-8")
 
 
-def _call_campaign(root: Path, function: str) -> str:
+def _call_campaign(root: Path, function: str) -> tuple[str, int]:
     previous = root / "target" / "hermes-sop" / "smp8" / "post-guest.log"
     if previous.exists():
         previous.unlink()
@@ -813,8 +1037,17 @@ def _call_campaign(root: Path, function: str) -> str:
         + '\nROOT="$1"\nPROFILE=smp8\nSMROS_HERMES_SUITE=sop\nsop_coverage_after_post_guest\n',
         encoding="utf-8",
     )
-    subprocess.run(["bash", str(caller), str(root)], capture_output=True, text=True, timeout=30)
-    return (root / "target" / "hermes-sop" / "smp8" / "post-guest.log").read_text(encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    done = subprocess.run(
+        ["bash", str(caller), str(root)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env=env,
+    )
+    body = (root / "target" / "hermes-sop" / "smp8" / "post-guest.log").read_text(encoding="utf-8")
+    return body, done.returncode
 
 
 def _bash_function(text: str, name: str) -> str:
@@ -834,14 +1067,21 @@ def _bash_function(text: str, name: str) -> str:
     raise AssertionError(f"bash function {name} not closed")
 
 
-def _run_launcher(argv: list[str], port: int) -> subprocess.CompletedProcess[str]:
+def _run_launcher(
+    argv: list[str],
+    port: int,
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["SMROS_VM_LAUNCHER_HOST"] = "127.0.0.1"
     env["SMROS_VM_LAUNCHER_PORT"] = str(port)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         argv,
-        cwd=ROOT,
+        cwd=cwd or ROOT,
         env=env,
         capture_output=True,
         text=True,
@@ -867,9 +1107,16 @@ class _LauncherHandler(socketserver.BaseRequestHandler):
             self.request.sendall(f"OK root={server.root}\n".encode())
             return
         if "SMROS_TEST_RUN" in text:
+            if server.mode == "rejected":
+                self.request.sendall(b"ERR rejected\n")
+                return
             self.request.sendall(b"OK token=7\n")
             return
         if "SMROS_TEST_STATUS" in text:
+            if server.mode == "status":
+                self.request.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.request.close()
+                return
             server.write_status_log()
             self.request.sendall(server.status_line)
 
@@ -899,7 +1146,8 @@ class _FakeLauncher:
                 "log=old report=old head=abc dirty=false run=old\n",
                 encoding="utf-8",
             )
-            self.server.status_line = b"ERR unknown token\n"
+            # The job reports success. The log is not this request, so freshness must reject it.
+            self.server.status_line = b"OK job=sop-coverage status=0 running=0\n"
             return
         context_path = self.root / "target" / "hermes-tests" / "sop-coverage-context.json"
         context = json.loads(context_path.read_text(encoding="utf-8"))
