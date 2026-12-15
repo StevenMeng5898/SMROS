@@ -618,19 +618,25 @@ class SopCoverageToolTests(unittest.TestCase):
                         ("record", with_formal),
                         ("campaign", bare),
                     ):
-                        done = _run_launcher(argv, server.port, cwd=root)
+                        done = _run_launcher(
+                            argv, server.port, cwd=root, caller=f"request-launcher-{label}"
+                        )
                         self._assert_direct_fail(done, head, label)
                 with _FakeLauncher(mode="stale-pass", root=root) as server:
-                    done = _run_launcher(bare, server.port, cwd=root)
+                    done = _run_launcher(bare, server.port, cwd=root, caller="request-launcher-stale")
                     self._assert_direct_fail(done, head, "stale")
                 with _FakeLauncher(mode="fresh", root=root) as server:
-                    done = _run_launcher(bare, server.port, cwd=root)
+                    done = _run_launcher(bare, server.port, cwd=root, caller="request-launcher-fresh")
                     self._assert_direct_fresh(done, head, "fresh")
                 with _FakeLauncher(mode="rejected", root=root) as server:
-                    done = _run_launcher(with_formal, server.port, cwd=root)
+                    done = _run_launcher(
+                        with_formal, server.port, cwd=root, caller="request-launcher-rejected"
+                    )
                     self._assert_direct_fail(done, head, "rejected", "reason=launcher-rejected")
                 with _FakeLauncher(mode="status", root=root) as server:
-                    done = _run_launcher(with_formal, server.port, cwd=root)
+                    done = _run_launcher(
+                        with_formal, server.port, cwd=root, caller="request-launcher-status"
+                    )
                     self._assert_direct_fail(done, head, "status", "reason=launcher-status")
                 with _FakeLauncher(mode="fail", root=root) as server:
                     done = _run_launcher(
@@ -638,6 +644,7 @@ class SopCoverageToolTests(unittest.TestCase):
                         server.port,
                         cwd=root,
                         extra_env={"SMROS_SOP_COVERAGE_TIMEOUT": "0"},
+                        caller="request-launcher-timeout",
                     )
                     self._assert_direct_fail(done, head, "timeout", "reason=launcher-timeout")
                 # Callers run the same tool. Replay and record only write the log.
@@ -647,25 +654,31 @@ class SopCoverageToolTests(unittest.TestCase):
                 record.ROOT = root
                 with _FakeLauncher(mode="fail", root=root) as server:
                     with _launcher_env(server.port, root):
-                        replay_text = _call_replay(replay, run)
-                        record_text = _call_record(record, run)
-                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                        replay_text = _call_replay(replay, run, server.port)
+                        record_text = _call_record(record, run, server.port)
+                        campaign_text, campaign_rc = _call_campaign(
+                            root, sources["campaign"], server.port
+                        )
                     self._assert_caller_fail("replay", replay_text, head)
                     self._assert_caller_fail("record", record_text, head)
                     self._assert_caller_fail("campaign", campaign_text, head, campaign_rc)
                 with _FakeLauncher(mode="stale-pass", root=root) as server:
                     with _launcher_env(server.port, root):
-                        replay_text = _call_replay(replay, run)
-                        record_text = _call_record(record, run)
-                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                        replay_text = _call_replay(replay, run, server.port)
+                        record_text = _call_record(record, run, server.port)
+                        campaign_text, campaign_rc = _call_campaign(
+                            root, sources["campaign"], server.port
+                        )
                     self._assert_caller_fail("replay-stale", replay_text, head)
                     self._assert_caller_fail("record-stale", record_text, head)
                     self._assert_caller_fail("campaign-stale", campaign_text, head, campaign_rc)
                 with _FakeLauncher(mode="fresh", root=root) as server:
                     with _launcher_env(server.port, root):
-                        replay_text = _call_replay(replay, run)
-                        record_text = _call_record(record, run)
-                        campaign_text, campaign_rc = _call_campaign(root, sources["campaign"])
+                        replay_text = _call_replay(replay, run, server.port)
+                        record_text = _call_record(record, run, server.port)
+                        campaign_text, campaign_rc = _call_campaign(
+                            root, sources["campaign"], server.port
+                        )
                     self._assert_caller_fresh("replay-fresh", replay_text, head)
                     self._assert_caller_fresh("record-fresh", record_text, head)
                     self._assert_caller_fresh("campaign-fresh", campaign_text, head, campaign_rc)
@@ -819,6 +832,13 @@ class SopCoverageToolTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             rows = done.stdout.splitlines()
             self.assertGreaterEqual(len(rows), 3, done.stdout)
+            stripped = done.stdout[:-1] if done.stdout.endswith("\n") else done.stdout
+            exact_rows = stripped.split("\n") if stripped else []
+            self.assertEqual(len(exact_rows), 3, done.stdout)
+            self.assertEqual(sum(row.startswith("git_head=") for row in exact_rows), 1, done.stdout)
+            self.assertEqual(sum(row.startswith("git_dirty=") for row in exact_rows), 1, done.stdout)
+            summary_rows = [row for row in exact_rows if row.startswith("VERUS-SUMMARY ")]
+            self.assertEqual(summary_rows, [exact_rows[-1]], done.stdout)
             self.assertEqual(rows[0], f"git_head={temp_head}")
             self.assertEqual(rows[1], "git_dirty=false")
             self.assertTrue(rows[-1].startswith("VERUS-SUMMARY "), rows[-1])
@@ -991,6 +1011,15 @@ def _load_module(path: Path, name: str):
     return module
 
 
+def _assert_launcher_child_env(env: dict[str, str], port: int, caller: str) -> None:
+    """The child must be pointed at this fake launcher, not the default port."""
+    passed = str(env.get("SMROS_VM_LAUNCHER_PORT", "7070"))
+    host = env.get("SMROS_VM_LAUNCHER_HOST")
+    assert passed != "7070", f"{caller} SMROS_VM_LAUNCHER_PORT={passed} bound={port}"
+    assert passed == str(port), f"{caller} SMROS_VM_LAUNCHER_PORT={passed} bound={port}"
+    assert host == "127.0.0.1", f"{caller} SMROS_VM_LAUNCHER_HOST={host!r} bound={port}"
+
+
 @contextlib.contextmanager
 def _launcher_env(port: int, root: Path):
     keys = (
@@ -1002,6 +1031,7 @@ def _launcher_env(port: int, root: Path):
     os.environ["SMROS_VM_LAUNCHER_HOST"] = "127.0.0.1"
     os.environ["SMROS_VM_LAUNCHER_PORT"] = str(port)
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    _assert_launcher_child_env(os.environ, port, "launcher-env")
     try:
         yield
     finally:
@@ -1012,21 +1042,23 @@ def _launcher_env(port: int, root: Path):
                 os.environ[key] = value
 
 
-def _call_replay(module, run: Path) -> str:
+def _call_replay(module, run: Path, port: int) -> str:
+    _assert_launcher_child_env(os.environ, port, "replay")
     log = run / "replay-post.log"
     log.write_text("", encoding="utf-8")
     module._sop_coverage(run, log)
     return log.read_text(encoding="utf-8")
 
 
-def _call_record(module, run: Path) -> str:
+def _call_record(module, run: Path, port: int) -> str:
+    _assert_launcher_child_env(os.environ, port, "record")
     log = run / "record-post.log"
     log.write_text("", encoding="utf-8")
     module._append_sop_coverage(run, log)
     return log.read_text(encoding="utf-8")
 
 
-def _call_campaign(root: Path, function: str) -> tuple[str, int]:
+def _call_campaign(root: Path, function: str, port: int) -> tuple[str, int]:
     previous = root / "target" / "hermes-sop" / "smp8" / "post-guest.log"
     if previous.exists():
         previous.unlink()
@@ -1039,6 +1071,7 @@ def _call_campaign(root: Path, function: str) -> tuple[str, int]:
     )
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    _assert_launcher_child_env(env, port, "campaign")
     done = subprocess.run(
         ["bash", str(caller), str(root)],
         capture_output=True,
@@ -1072,6 +1105,7 @@ def _run_launcher(
     port: int,
     cwd: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    caller: str = "request-launcher",
 ) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -1079,6 +1113,7 @@ def _run_launcher(
     env["SMROS_VM_LAUNCHER_PORT"] = str(port)
     if extra_env:
         env.update(extra_env)
+    _assert_launcher_child_env(env, port, caller)
     return subprocess.run(
         argv,
         cwd=cwd or ROOT,
