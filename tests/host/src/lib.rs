@@ -17307,12 +17307,10 @@ mod cap_arena {
         assert!(!close.contains("let _ ="));
         assert!(close.contains("smros_process_close_slot_body!"));
         assert!(close.contains("cap_close"));
-        let policy = std::fs::read_to_string(
-            root.join("src/kernel_objects/cap_shadow_policy_logic_shared.rs"),
-        )
-        .unwrap();
-        assert!(policy.contains("close_slot_with_arena"));
-        assert!(policy.contains("smros_close_slot_arena_ok!"));
+        let handles = std::fs::read_to_string(root.join("src/syscall/handle_namespace.rs")).unwrap();
+        assert!(handles.contains("macro_rules! smros_process_close_slot_body"));
+        assert!(handles.contains("close_slot_with_arena"));
+        assert!(handles.contains("smros_close_slot_arena_ok!"));
         let transfer = {
             let start = syscall.find("fn transfer_between_pids(").unwrap();
             let body = &syscall[start..];

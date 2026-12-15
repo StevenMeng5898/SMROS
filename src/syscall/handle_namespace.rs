@@ -10,6 +10,21 @@ pub static HNS_COMMIT_ENCODE_FAULTS: AtomicU32 = AtomicU32::new(0);
 
 include!("../kernel_objects/cap_shadow_policy_logic_shared.rs");
 
+// Syscall close_slot and the host test expand this same body. `$close` is
+// `cap_close` in the kernel and the host arena stand-in in the test.
+#[allow(unused_macros)]
+macro_rules! smros_process_close_slot_body {
+    ($handles:expr, $handle:expr, $close:path) => {{
+        let value = $handles
+            .lookup($handle)
+            .copied()
+            .ok_or(HandleNamespaceError::Invalid)?;
+        $handles.close_slot_with_arena($handle, value.cap, |cap| {
+            smros_close_slot_arena_ok!(cap, $close(cap).is_ok())
+        })
+    }};
+}
+
 fn cap_slot_drop_allowed(cap: u64, arena_ok: bool) -> bool {
     let _namespace = smros_cap_error_namespace_body!(0u8);
     smros_close_slot_arena_ok!(cap, arena_ok)
