@@ -679,3 +679,99 @@ macro_rules! smros_cap_rebuild_links_body {
         })
     };
 }
+
+// Rename every `from` row to `to`. The first loop only checks. The second
+// loop writes. A conflict in the first loop returns 1 and leaves both
+// vectors unchanged. 2 is the corrupt code; under cm_inv that arm is dead.
+// MUT-rename-pid-partial anchor: the conflict check stays in the first pass,
+// before any owner or pid store.
+macro_rules! smros_cap_rows_rename_pid_body {
+    ($wrap:ident, $nodes:expr, $rows:expr, $from:expr, $to:expr, $failed:ident, $c:ident, [$($cinv:tt)*], [$($cpre:tt)*], [$($hpre:tt)*], $seen:ident, $handle:ident, $k:ident, [$($kinv:tt)*], [$($kpre:tt)*], [$($kpost:tt)*], [$($cmid:tt)*], [$($cpost:tt)*], [$($failproof:tt)*], [$($checked:tt)*], $index:ident, $w:ident, [$($winv:tt)*], [$($wpre:tt)*], [$($wdead:tt)*], [$($wown:tt)*], [$($wrow:tt)*], [$($wpost:tt)*], [$($after:tt)*]) => {
+        $wrap!({
+            let mut $failed: u8 = 0;
+            let mut $c: usize = 0;
+            while $c < $rows.len() && $failed == 0
+                $($cinv)*
+            {
+                $($cpre)*
+                let $handle = $rows[$c].handle;
+                let mut $seen: bool = false;
+                $($hpre)*
+                if $rows[$c].pid == $from {
+                    let mut $k: usize = 0;
+                    while $k < $rows.len()
+                        $($kinv)*
+                    {
+                        $($kpre)*
+                        if $rows[$k].pid == $to && $rows[$k].handle == $handle {
+                            $seen = true;
+                        }
+                        $k = $k + 1;
+                        $($kpost)*
+                    }
+                    $($cmid)*
+                    if $seen {
+                        $failed = 1;
+                    } else if $rows[$c].cap != 0 {
+                        let cap = $rows[$c].cap;
+                        match smros_cap_id_decode_body!(cap, $nodes.len()) {
+                            None => {
+                                $failed = 2;
+                            }
+                            Some((index, gen)) => {
+                                if $nodes[index].gen != gen || $nodes[index].owner != $from {
+                                    $failed = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if $failed == 0 {
+                    $c = $c + 1;
+                    $($cpost)*
+                }
+            }
+            if $failed != 0 {
+                $($failproof)*
+                $failed
+            } else {
+                $($checked)*
+                let mut $w: usize = 0;
+                while $w < $rows.len() && $failed == 0
+                    $($winv)*
+                {
+                    $($wpre)*
+                    if $rows[$w].pid == $from {
+                        let cap = $rows[$w].cap;
+                        if cap != 0 {
+                            match smros_cap_id_decode_body!(cap, $nodes.len()) {
+                                None => {
+                                    $($wdead)*
+                                    $failed = 2;
+                                }
+                                Some(($index, _gen)) => {
+                                    let mut updated = $nodes[$index];
+                                    updated.owner = $to;
+                                    smros_cap_model_write!($wrap, $nodes, $index, updated);
+                                    $($wown)*
+                                }
+                            }
+                        }
+                        if $failed == 0 {
+                            let mut renamed = $rows[$w];
+                            renamed.pid = $to;
+                            smros_cap_model_write!($wrap, $rows, $w, renamed);
+                            $($wrow)*
+                        }
+                    }
+                    if $failed == 0 {
+                        $w = $w + 1;
+                        $($wpost)*
+                    }
+                }
+                $($after)*
+                $failed
+            }
+        })
+    };
+}

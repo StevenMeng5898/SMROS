@@ -797,39 +797,14 @@ impl CapArena {
         if from_pid == to_pid {
             return Ok(());
         }
-        // MUT-rename-pid-partial anchor: the conflict check stays in this
-        // pass, before any owner or pid store. Moving it into the write pass
-        // leaves earlier rows renamed when a later row conflicts.
-        let mut cursor = 0usize;
-        while cursor < self.handles.len() {
-            if self.handles[cursor].pid == from_pid {
-                let cap = self.handles[cursor].cap;
-                if self.pair_taken(to_pid, self.handles[cursor].handle) {
-                    return Err(CapError::BadState);
-                }
-                if cap != CAP_NONE {
-                    let Some((index, gen)) = smros_cap_id_decode_body!(cap, self.nodes.len()) else {
-                        return Err(CapError::Corrupt);
-                    };
-                    if self.nodes[index].gen != gen || self.nodes[index].owner != from_pid {
-                        return Err(CapError::BadState);
-                    }
-                }
-            }
-            cursor += 1;
+        let code = smros_cap_rows_rename_pid_body!(
+            smros_plain_expr, self.nodes, self.handles, from_pid, to_pid, failed, c, [], [], [], seen, handle, k, [], [], [], [], [], [], [], index, w, [], [], [], [], [], [], []
+        );
+        if code == 2 {
+            return Err(CapError::Corrupt);
         }
-        cursor = 0;
-        while cursor < self.handles.len() {
-            if self.handles[cursor].pid == from_pid {
-                let cap = self.handles[cursor].cap;
-                if cap != CAP_NONE {
-                    let (index, _gen) = smros_cap_id_decode_body!(cap, self.nodes.len())
-                        .ok_or(CapError::Corrupt)?;
-                    self.nodes[index].owner = to_pid;
-                }
-                self.handles[cursor].pid = to_pid;
-            }
-            cursor += 1;
+        if code != 0 {
+            return Err(CapError::BadState);
         }
         Ok(())
     }

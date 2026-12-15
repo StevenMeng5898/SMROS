@@ -11108,4 +11108,714 @@ proof fn verified_cap_rebuild_links_preserves_inv_spec(
     lemma_same_inv_fields_preserve_cm_inv(oldn, newn, slots, free_head);
 }
 
+pub open spec fn cm_row_ren(row: CapHandleRow, from_pid: u32, to_pid: u32) -> CapHandleRow {
+    if row.pid == from_pid {
+        CapHandleRow {
+            pid: to_pid,
+            handle: row.handle,
+            cap: row.cap,
+            koid: row.koid,
+            object: row.object,
+            otype: row.otype,
+            rights: row.rights,
+        }
+    } else {
+        row
+    }
+}
+
+pub open spec fn cm_same_but_owner(a: CapModelNode, b: CapModelNode) -> bool {
+    &&& a.present == b.present
+    &&& a.gen == b.gen
+    &&& a.retired == b.retired
+    &&& a.state == b.state
+    &&& a.koid == b.koid
+    &&& a.object == b.object
+    &&& a.otype == b.otype
+    &&& a.rights == b.rights
+    &&& a.parent == b.parent
+    &&& a.first_child == b.first_child
+    &&& a.next_sibling == b.next_sibling
+    &&& a.prev_sibling == b.prev_sibling
+    &&& a.children == b.children
+    &&& a.slot_refs == b.slot_refs
+    &&& a.depth == b.depth
+    &&& a.next_free == b.next_free
+}
+
+pub open spec fn cm_pair_in(rows: Seq<CapHandleRow>, pid: u32, handle: u32) -> bool {
+    exists|t: int|
+        #![trigger rows[t].pid, rows[t].handle]
+        0 <= t < rows.len() && rows[t].pid == pid && rows[t].handle == handle
+}
+
+pub open spec fn cm_rows_unique(rows: Seq<CapHandleRow>) -> bool {
+    forall|a: int, b: int|
+        0 <= a < b < rows.len() ==> !(
+            (#[trigger] rows[a]).pid == (#[trigger] rows[b]).pid && rows[a].handle == rows[b].handle
+        )
+}
+
+pub open spec fn cm_cap_index(cap: u64) -> int {
+    (cap / 0x1_0000_0000u64) as int - 1
+}
+
+proof fn lemma_rename_alpha_at(nodes: Seq<CapModelNode>, rows: Seq<CapHandleRow>, hi: int, i: int)
+    requires
+        0 <= i < hi <= rows.len(),
+    ensures
+        alpha_prefix(nodes, rows, hi)[i] == alpha_slot(nodes, rows[i]),
+    decreases hi,
+{
+    lemma_alpha_prefix_pid_handle(nodes, rows, hi - 1);
+    let pre = alpha_prefix(nodes, rows, hi - 1);
+    let full = pre.push(alpha_slot(nodes, rows[hi - 1]));
+    assert(pre.len() == hi - 1);
+    assert(alpha_prefix(nodes, rows, hi) == full);
+    if i + 1 == hi {
+        assert(full[i] == alpha_slot(nodes, rows[i]));
+    } else {
+        lemma_rename_alpha_at(nodes, rows, hi - 1, i);
+        assert(i < pre.len());
+        assert(full[i] == pre[i]);
+        assert(pre[i] == alpha_slot(nodes, rows[i]));
+    }
+}
+
+proof fn lemma_rename_cap_in_arena(nodes: Seq<CapModelNode>, rows: Seq<CapHandleRow>, i: int)
+    requires
+        cm_i3(nodes, alpha_slots(nodes, rows)),
+        0 <= i < rows.len(),
+        rows[i].cap != 0,
+    ensures
+        rows[i].cap / 0x1_0000_0000u64 >= 1 && rows[i].cap / 0x1_0000_0000u64 <= nodes.len(),
+{
+    lemma_alpha_prefix_pid_handle(nodes, rows, rows.len() as int);
+    lemma_rename_alpha_at(nodes, rows, rows.len() as int, i);
+    let slots = alpha_slots(nodes, rows);
+    assert(slots.len() == rows.len());
+    assert(0 <= i < slots.len());
+    assert(slots[i] == alpha_slot(nodes, rows[i]));
+    assert(alpha_slot(nodes, rows[i]).cap == rows[i].cap);
+    assert(slots[i].cap == rows[i].cap);
+    assert(slots[i].cap != 0);
+}
+
+proof fn lemma_rename_rows_unique(nodes: Seq<CapModelNode>, rows: Seq<CapHandleRow>)
+    requires
+        cm_shadow(nodes, alpha_slots(nodes, rows)),
+    ensures
+        cm_rows_unique(rows),
+{
+    lemma_alpha_prefix_pid_handle(nodes, rows, rows.len() as int);
+    let slots = alpha_slots(nodes, rows);
+    assert forall|a: int, b: int| 0 <= a < b < rows.len() implies
+        !((#[trigger] rows[a]).pid == (#[trigger] rows[b]).pid && rows[a].handle == rows[b].handle) by {
+        assert(slots[a].pid == rows[a].pid);
+        assert(slots[b].pid == rows[b].pid);
+        assert(slots[a].handle == rows[a].handle);
+        assert(slots[b].handle == rows[b].handle);
+    };
+}
+
+proof fn lemma_rename_rows_stay_unique(rows: Seq<CapHandleRow>, from_pid: u32, to_pid: u32)
+    requires
+        cm_rows_unique(rows),
+        from_pid != to_pid,
+        forall|t: int|
+            0 <= t < rows.len() && rows[t].pid == from_pid ==> !cm_pair_in(rows, to_pid, rows[t].handle),
+    ensures
+        cm_rows_unique(Seq::new(rows.len(), |t: int| cm_row_ren(rows[t], from_pid, to_pid))),
+{
+    let out = Seq::new(rows.len(), |t: int| cm_row_ren(rows[t], from_pid, to_pid));
+    assert forall|a: int, b: int| 0 <= a < b < out.len() implies
+        !((#[trigger] out[a]).pid == (#[trigger] out[b]).pid && out[a].handle == out[b].handle) by {
+        assert(out[a] == cm_row_ren(rows[a], from_pid, to_pid));
+        assert(out[b] == cm_row_ren(rows[b], from_pid, to_pid));
+        if rows[a].pid != from_pid && rows[b].pid != from_pid {
+            assert(out[a] == rows[a]);
+            assert(out[b] == rows[b]);
+        } else if rows[a].pid == from_pid && rows[b].pid == from_pid {
+            assert(rows[a].pid == rows[b].pid);
+            assert(rows[a].handle != rows[b].handle);
+        } else if rows[a].pid == from_pid {
+            assert(out[a].pid == to_pid);
+            if rows[b].pid == to_pid {
+                assert(!cm_pair_in(rows, to_pid, rows[a].handle));
+            }
+        } else {
+            assert(rows[b].pid == from_pid);
+            assert(out[b].pid == to_pid);
+            if rows[a].pid == to_pid {
+                assert(!cm_pair_in(rows, to_pid, rows[b].handle));
+            }
+        }
+    };
+}
+
+proof fn lemma_rename_frame(
+    n0: Seq<CapModelNode>,
+    n1: Seq<CapModelNode>,
+    s0: Seq<CapShadowSlot>,
+    s1: Seq<CapShadowSlot>,
+    free_head: u32,
+)
+    requires
+        cm_i1(n0),
+        cm_i2(n0),
+        cm_i3(n0, s0),
+        cm_free_ok(n0, free_head),
+        n0.len() == n1.len(),
+        n0.len() <= 0xFFFF_FFFEint,
+        s0.len() == s1.len(),
+        forall|i: int| 0 <= i < n0.len() ==> #[trigger] cm_same_but_owner(n1[i], n0[i]),
+        forall|t: int| 0 <= t < s0.len() ==> (#[trigger] s1[t]).cap == s0[t].cap,
+    ensures
+        cm_i1(n1),
+        cm_i2(n1),
+        cm_i3(n1, s1),
+        cm_free_ok(n1, free_head),
+{
+    assert forall|i: int| 0 <= i < n0.len() implies
+        n1[i].present == n0[i].present && n1[i].parent == n0[i].parent
+            && n1[i].rights == n0[i].rights && n1[i].depth == n0[i].depth
+            && n1[i].state == n0[i].state && n1[i].gen == n0[i].gen
+            && n1[i].slot_refs == n0[i].slot_refs && n1[i].children == n0[i].children
+            && n1[i].next_free == n0[i].next_free && n1[i].retired == n0[i].retired
+            && n1[i].koid == n0[i].koid && n1[i].object == n0[i].object
+            && n1[i].otype == n0[i].otype by {
+        assert(cm_same_but_owner(n1[i], n0[i]));
+    };
+    assert(cm_i1(n1)) by {
+        assert forall|i: int|
+            0 <= i < n1.len() && (#[trigger] n1[i]).present && n1[i].parent != 0xFFFF_FFFFu32 implies
+            n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                && (n1[i].rights & !n1[n1[i].parent as int].rights) == 0 by {
+            let p = n1[i].parent as int;
+            assert(n0[i].present && n0[i].parent != 0xFFFF_FFFFu32);
+            assert(n0[p].present);
+            assert(n0[p].rights == n1[p].rights);
+        };
+    };
+    assert(cm_i2(n1)) by {
+        assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies
+            if n1[i].parent == 0xFFFF_FFFFu32 {
+                n1[i].depth == 0
+            } else {
+                n1[i].parent < n1.len() && n1[n1[i].parent as int].present
+                    && n1[i].depth as int == n1[n1[i].parent as int].depth as int + 1
+            } by {
+            if n1[i].parent != 0xFFFF_FFFFu32 {
+                let p = n1[i].parent as int;
+                assert(n0[p].present);
+                assert(n0[p].depth == n1[p].depth);
+            }
+        };
+    };
+    assert(cm_i3(n1, s1)) by {
+        assert forall|p: int| 0 <= p < n1.len() implies
+            cm_child_count(n1, p, n1.len() as int) == cm_child_count(n0, p, n0.len() as int) by {
+            lemma_cm_child_count_same(n1, n0, p, n0.len() as int);
+        };
+        assert forall|i: int| 0 <= i < n1.len() && (#[trigger] n1[i]).present implies {
+            &&& n1[i].state == 1u8 || n1[i].state == 2u8 || n1[i].state == 3u8
+            &&& n1[i].state == 1u8 ==> n1[i].slot_refs > 0
+            &&& n1[i].state == 3u8 ==> (n1[i].slot_refs == 0 && n1[i].children > 0)
+            &&& n1[i].state == 2u8 ==> (n1[i].slot_refs > 0 || n1[i].children > 0)
+            &&& n1[i].slot_refs as int == cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int)
+            &&& n1[i].children as int == cm_child_count(n1, i, n1.len() as int)
+        } by {
+            assert(n0[i].gen == n1[i].gen);
+            lemma_cm_refs_same(s1, s0, cm_id(i, n0[i].gen), s0.len() as int);
+            assert(n0[i].slot_refs as int == cm_refs(s0, cm_id(i, n0[i].gen), s0.len() as int));
+        };
+        assert forall|i: int| 0 <= i < n1.len() && !(#[trigger] n1[i]).present implies
+            n1.len() <= 0xFFFF_FFFEusize && cm_refs(s1, cm_id(i, n1[i].gen), s1.len() as int) == 0
+                && cm_child_count(n1, i, n1.len() as int) == 0 by {
+            assert(!n0[i].present);
+            assert(n0[i].gen == n1[i].gen);
+            lemma_cm_refs_same(s1, s0, cm_id(i, n0[i].gen), s0.len() as int);
+        };
+    };
+    let fuel = (n0.len() as int) + 1;
+    assert forall|j: int| 0 <= j < n0.len() implies
+        n0[j].next_free == n1[j].next_free && n0[j].present == n1[j].present
+            && n0[j].retired == n1[j].retired && n0[j].state == n1[j].state by {
+        assert(cm_same_but_owner(n1[j], n0[j]));
+    };
+    lemma_cm_free_has_not_negative(n0, free_head, fuel);
+    lemma_cm_free_chain_transfer_fuel(n0, n1, free_head, -1, fuel, Set::<int>::empty());
+    assert(cm_free_ok(n1, free_head)) by {
+        assert forall|t: int| 0 <= t < n1.len() && (#[trigger] n1[t]).present implies
+            n1[t].next_free == 0xFFFF_FFFFu32 && !n1[t].retired by {
+            assert(n0[t].present);
+        };
+        assert forall|t: int| 0 <= t < n1.len() && (#[trigger] n1[t]).retired implies
+            !n1[t].present && n1[t].state == 0u8 && n1[t].next_free == 0xFFFF_FFFFu32 by {
+            assert(n0[t].retired);
+        };
+        assert forall|t: int|
+            0 <= t < n1.len() && !n1[t].present && !n1[t].retired && n1[t].state == 0u8 implies
+            cm_free_has(n1, free_head, t, fuel) by {
+            assert(!n0[t].present && !n0[t].retired && n0[t].state == 0u8);
+            assert(cm_free_has(n0, free_head, t, fuel));
+            lemma_cm_free_has_transfer(n0, n1, free_head, t, -1, fuel);
+        };
+    };
+}
+
+proof fn lemma_rename_shadow(
+    n0: Seq<CapModelNode>,
+    n1: Seq<CapModelNode>,
+    r0: Seq<CapHandleRow>,
+    r1: Seq<CapHandleRow>,
+    from_pid: u32,
+    to_pid: u32,
+)
+    requires
+        cm_shadow(n0, alpha_slots(n0, r0)),
+        n0.len() == n1.len(),
+        r0.len() == r1.len(),
+        from_pid != to_pid,
+        forall|j: int| 0 <= j < n0.len() ==> #[trigger] cm_same_but_owner(n1[j], n0[j]),
+        forall|t: int| 0 <= t < r0.len() ==> r1[t] == cm_row_ren(r0[t], from_pid, to_pid),
+        forall|t: int|
+            0 <= t < r0.len() && r0[t].pid == from_pid ==> !cm_pair_in(r0, to_pid, r0[t].handle),
+        forall|t: int|
+            0 <= t < r0.len() && r0[t].pid == from_pid && r0[t].cap != 0 ==>
+            n1[cm_cap_index(r0[t].cap)].owner == to_pid,
+        forall|j: int|
+            0 <= j < n0.len() && n1[j].owner != n0[j].owner ==> n0[j].owner == from_pid
+                && n1[j].owner == to_pid,
+    ensures
+        cm_shadow(n1, alpha_slots(n1, r1)),
+{
+    let s0 = alpha_slots(n0, r0);
+    let s1 = alpha_slots(n1, r1);
+    lemma_alpha_prefix_pid_handle(n0, r0, r0.len() as int);
+    lemma_alpha_prefix_pid_handle(n1, r1, r1.len() as int);
+    assert(s0.len() == r0.len());
+    assert(s1.len() == r1.len());
+    assert forall|i: int| 0 <= i < s1.len() && (#[trigger] s1[i]).cap != 0 implies {
+        let k = (s1[i].cap / 0x1_0000_0000u64) - 1;
+        &&& s1[i].cap / 0x1_0000_0000u64 >= 1
+        &&& k < n1.len()
+        &&& cm_live(n1[k])
+        &&& n1[k].gen as u64 == s1[i].cap % 0x1_0000_0000u64
+        &&& n1[k].koid == s1[i].koid
+        &&& n1[k].object == s1[i].object
+        &&& n1[k].otype == s1[i].otype
+        &&& n1[k].rights == s1[i].rights
+        &&& n1[k].owner == s1[i].pid
+    } by {
+        lemma_rename_alpha_at(n0, r0, r0.len() as int, i);
+        lemma_rename_alpha_at(n1, r1, r1.len() as int, i);
+        assert(s0[i].cap == r0[i].cap);
+        assert(s1[i].cap == r1[i].cap);
+        assert(r1[i].cap == r0[i].cap);
+        assert(s0[i].cap != 0);
+        assert(s0[i].pid == r0[i].pid);
+        assert(s1[i].pid == r1[i].pid);
+        let k = (s0[i].cap / 0x1_0000_0000u64) - 1;
+        assert(cm_live(n0[k]));
+        assert(n0[k].owner == s0[i].pid);
+        assert(cm_same_but_owner(n1[k], n0[k]));
+        assert(cm_live(n1[k]));
+        assert(n1[k].gen == n0[k].gen);
+        assert(n1[k].koid == n0[k].koid);
+        assert(n1[k].object == n0[k].object);
+        assert(n1[k].otype == n0[k].otype);
+        assert(n1[k].rights == n0[k].rights);
+        if r0[i].pid == from_pid {
+            assert(n1[cm_cap_index(r0[i].cap)].owner == to_pid);
+            assert(r1[i].pid == to_pid);
+            assert(s1[i].pid == to_pid);
+        } else {
+            if n1[k].owner != n0[k].owner {
+                assert(n0[k].owner == from_pid);
+                assert(false);
+            }
+            assert(n1[k].owner == n0[k].owner);
+            assert(r1[i].pid == r0[i].pid);
+            assert(s1[i].pid == s0[i].pid);
+        }
+    };
+    let renamed = Seq::new(r0.len(), |t: int| cm_row_ren(r0[t], from_pid, to_pid));
+    lemma_rename_rows_unique(n0, r0);
+    lemma_rename_rows_stay_unique(r0, from_pid, to_pid);
+    assert(cm_rows_unique(renamed));
+    assert forall|a: int, b: int| 0 <= a < b < s1.len() implies
+        !((#[trigger] s1[a]).pid == (#[trigger] s1[b]).pid && s1[a].handle == s1[b].handle) by {
+        lemma_rename_alpha_at(n1, r1, r1.len() as int, a);
+        lemma_rename_alpha_at(n1, r1, r1.len() as int, b);
+        assert(s1[a].pid == r1[a].pid && s1[a].handle == r1[a].handle);
+        assert(s1[b].pid == r1[b].pid && s1[b].handle == r1[b].handle);
+        assert(r1[a] == renamed[a]);
+        assert(r1[b] == renamed[b]);
+    };
+}
+
+fn verified_cap_arena_op_rename_pid(
+    nodes: &mut Vec<CapModelNode>,
+    rows: &mut Vec<CapHandleRow>,
+    free_head: &mut u32,
+    from_pid: u32,
+    to_pid: u32,
+) -> (ok: bool)
+    requires
+        old(nodes).len() <= 0xFFFF_FFFEint,
+        cm_inv(old(nodes)@, alpha_slots(old(nodes)@, old(rows)@), *old(free_head)),
+    ensures
+        ok ==> cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head),
+        !ok ==> nodes@ == old(nodes)@ && rows@ == old(rows)@ && *free_head == *old(free_head),
+{
+    let ghost n0 = nodes@;
+    let ghost r0 = rows@;
+    let ghost head0: u32 = *free_head;
+    proof {
+        assert(cm_inv(n0, alpha_slots(n0, r0), head0));
+        assert(cm_shadow(n0, alpha_slots(n0, r0)));
+        assert(cm_i3(n0, alpha_slots(n0, r0)));
+    }
+    if from_pid == to_pid {
+        proof {
+            assert(nodes@ == n0 && rows@ == r0 && *free_head == head0);
+        }
+        return true;
+    }
+    let code = smros_cap_rows_rename_pid_body!(
+        verus_exec_expr, nodes, rows, from_pid, to_pid, failed, c, [
+            invariant
+                c <= rows.len(),
+                rows@ == r0,
+                nodes@ == n0,
+                *free_head == head0,
+                cm_inv(n0, alpha_slots(n0, r0), head0),
+                cm_shadow(n0, alpha_slots(n0, r0)),
+                forall|t: int|
+                    0 <= t < c as int && r0[t].pid == from_pid ==> !cm_pair_in(r0, to_pid, r0[t].handle),
+            decreases (if failed == 0 { (rows.len() - c) as int + 1 } else { 0int }),
+        ], [
+            let ghost c0: int = c as int;
+            proof {
+                assert(c < rows.len());
+                assert(rows@[c0] == r0[c0]);
+            }
+        ], [
+            proof {
+                assert(handle == rows@[c0].handle);
+                assert(rows@[c0] == r0[c0]);
+                assert(handle == r0[c0].handle);
+            }
+        ], seen, handle, k, [
+            invariant
+                k <= rows.len(),
+                rows@ == r0,
+                c as int == c0,
+                handle == r0[c0].handle,
+                !seen ==> forall|t: int|
+                    0 <= t < k as int ==> r0[t].pid != to_pid || r0[t].handle != handle,
+            decreases (rows.len() - k) as int,
+        ], [
+            let ghost k0: int = k as int;
+            let ghost seen0: bool = seen;
+            proof {
+                assert(k < rows.len());
+                assert(handle == r0[c0].handle);
+            }
+        ], [
+            proof {
+                assert(k as int == k0 + 1);
+                assert(seen == (seen0 || (r0[k0].pid == to_pid && r0[k0].handle == handle)));
+                if !seen {
+                    assert(!seen0);
+                    assert(!(r0[k0].pid == to_pid && r0[k0].handle == handle));
+                    assert forall|t: int| 0 <= t < k as int implies
+                        r0[t].pid != to_pid || r0[t].handle != handle by {
+                        if t < k0 {
+                            assert(r0[t].pid != to_pid || r0[t].handle != handle);
+                        } else {
+                            assert(t == k0);
+                        }
+                    };
+                }
+            }
+        ], [
+            proof {
+                if !seen {
+                    assert(k == rows.len());
+                    assert forall|t: int| 0 <= t < r0.len() implies
+                        r0[t].pid != to_pid || r0[t].handle != handle by {};
+                    assert(!cm_pair_in(r0, to_pid, handle));
+                }
+            }
+        ], [
+            proof {
+                assert(c as int == c0 + 1);
+                if r0[c0].pid == from_pid {
+                    assert(!seen);
+                    assert(handle == r0[c0].handle);
+                    assert(!cm_pair_in(r0, to_pid, r0[c0].handle));
+                }
+                assert forall|t: int|
+                    0 <= t < c as int && r0[t].pid == from_pid implies
+                    !cm_pair_in(r0, to_pid, r0[t].handle) by {
+                    if t < c0 {
+                    } else {
+                        assert(t == c0);
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(nodes@ == n0);
+                assert(rows@ == r0);
+                assert(*free_head == head0);
+            }
+        ], [
+            proof {
+                assert(failed == 0u8);
+                assert(c == rows.len());
+                assert(rows@.len() == r0.len());
+                assert(c as int == r0.len());
+                assert forall|t: int|
+                    0 <= t < r0.len() && r0[t].pid == from_pid implies
+                    !cm_pair_in(r0, to_pid, r0[t].handle) by {};
+            }
+        ], index, w, [
+            invariant
+                w <= rows.len(),
+                *free_head == head0,
+                cm_inv(n0, alpha_slots(n0, r0), head0),
+                cm_shadow(n0, alpha_slots(n0, r0)),
+                failed == 0u8,
+                forall|t: int|
+                    0 <= t < r0.len() && r0[t].pid == from_pid ==> !cm_pair_in(r0, to_pid, r0[t].handle),
+                rows@.len() == r0.len(),
+                nodes@.len() == n0.len(),
+                forall|t: int| 0 <= t < w as int ==> rows@[t] == cm_row_ren(r0[t], from_pid, to_pid),
+                forall|t: int| w as int <= t < r0.len() ==> rows@[t] == r0[t],
+                forall|j: int| 0 <= j < n0.len() ==> #[trigger] cm_same_but_owner(nodes@[j], n0[j]),
+                forall|j: int|
+                    0 <= j < n0.len() && nodes@[j].owner != n0[j].owner ==> n0[j].owner == from_pid
+                        && nodes@[j].owner == to_pid,
+                forall|t: int|
+                    0 <= t < w as int && r0[t].pid == from_pid && r0[t].cap != 0 ==>
+                    nodes@[cm_cap_index(r0[t].cap)].owner == to_pid,
+            decreases (if failed == 0 { (rows.len() - w) as int + 1 } else { 0int }),
+        ], [
+            let ghost w0: int = w as int;
+            let ghost nb = nodes@;
+            let ghost rb = rows@;
+            let ghost mut owner_written: bool = false;
+            let ghost mut owner_idx: int = 0;
+            let ghost mut row_written: bool = false;
+            proof {
+                assert(w < rows.len());
+                assert(rb[w0] == r0[w0]);
+                assert(nb == nodes@);
+                assert(*free_head == head0);
+                assert forall|t: int|
+                    0 <= t < w0 && r0[t].pid == from_pid && r0[t].cap != 0 implies
+                    nb[cm_cap_index(r0[t].cap)].owner == to_pid by {
+                    lemma_rename_cap_in_arena(n0, r0, t);
+                    let idx = cm_cap_index(r0[t].cap);
+                    assert(0 <= idx < n0.len());
+                    assert(nodes@.len() == n0.len());
+                    assert(0 <= t < w as int);
+                    assert(nodes@[idx].owner == to_pid);
+                    assert(nb[idx] == nodes@[idx]);
+                };
+                assert forall|j: int|
+                    0 <= j < n0.len() && nb[j].owner != n0[j].owner implies
+                    n0[j].owner == from_pid && nb[j].owner == to_pid by {
+                    assert(nodes@[j] == nb[j]);
+                };
+            }
+        ], [
+            proof {
+                assert(cm_inv(n0, alpha_slots(n0, r0), head0));
+                assert(cm_i3(n0, alpha_slots(n0, r0)));
+                assert(rows@.len() == r0.len());
+                assert(0 <= w0 < r0.len());
+                assert(rows@[w0] == r0[w0]);
+                assert(r0[w0].cap != 0);
+                lemma_rename_cap_in_arena(n0, r0, w0);
+                let tag = r0[w0].cap / 0x1_0000_0000u64;
+                assert(tag >= 1 && tag <= n0.len());
+                assert(false);
+            }
+        ], [
+            proof {
+                let k = cm_cap_index(r0[w0].cap);
+                assert(index as int == k);
+                assert(nodes@[k].owner == to_pid);
+                assert(nodes@ == nb.update(k, nodes@[k]));
+                assert forall|j: int| 0 <= j < n0.len() && j != k implies nodes@[j] == nb[j] by {};
+                owner_written = true;
+                owner_idx = k;
+            }
+        ], [
+            proof {
+                row_written = true;
+                assert(rows@[w0].pid == to_pid);
+                assert(rows@[w0].handle == r0[w0].handle);
+                assert(rows@[w0].cap == r0[w0].cap);
+                assert forall|t: int| 0 <= t < r0.len() && t != w0 implies rows@[t] == rb[t] by {};
+            }
+        ], [
+            proof {
+                assert(w as int == w0 + 1);
+                assert(*free_head == head0);
+                if r0[w0].pid == from_pid {
+                    assert(row_written);
+                    assert(rows@[w0] == cm_row_ren(r0[w0], from_pid, to_pid));
+                    if r0[w0].cap != 0 {
+                        assert(owner_written);
+                        assert(owner_idx == cm_cap_index(r0[w0].cap));
+                        assert(nodes@ == nb.update(owner_idx, nodes@[owner_idx]));
+                        assert(nodes@[owner_idx].owner == to_pid);
+                    } else {
+                        assert(!owner_written);
+                        assert(nodes@ == nb);
+                    }
+                } else {
+                    assert(!row_written);
+                    assert(!owner_written);
+                    assert(rows@ == rb);
+                    assert(nodes@ == nb);
+                }
+                if owner_written {
+                    assert(nodes@ == nb.update(owner_idx, nodes@[owner_idx]));
+                } else {
+                    assert(nodes@ == nb);
+                }
+                assert forall|t: int| 0 <= t < w as int implies
+                    rows@[t] == cm_row_ren(r0[t], from_pid, to_pid) by {
+                    if t < w0 {
+                        assert(rows@[t] == rb[t]);
+                    } else {
+                        assert(t == w0);
+                    }
+                };
+                assert forall|t: int| w as int <= t < r0.len() implies rows@[t] == r0[t] by {
+                    assert(rb[t] == r0[t]);
+                };
+                assert forall|j: int| 0 <= j < n0.len() implies #[trigger] cm_same_but_owner(nodes@[j], n0[j]) by {
+                    if owner_written && j == owner_idx {
+                        assert(cm_same_but_owner(nb[j], n0[j]));
+                    } else {
+                        assert(nodes@[j] == nb[j]);
+                    }
+                };
+                assert forall|j: int|
+                    0 <= j < n0.len() && nodes@[j].owner != n0[j].owner implies
+                    n0[j].owner == from_pid && nodes@[j].owner == to_pid by {
+                    if owner_written && j == owner_idx {
+                        assert(nodes@[j].owner == to_pid);
+                        if nb[j].owner != n0[j].owner {
+                            assert(n0[j].owner == from_pid);
+                            assert(nb[j].owner == to_pid);
+                        } else {
+                            let slots0 = alpha_slots(n0, r0);
+                            lemma_rename_alpha_at(n0, r0, r0.len() as int, w0);
+                            assert(slots0[w0] == alpha_slot(n0, r0[w0]));
+                            assert(slots0[w0].cap == r0[w0].cap);
+                            assert(slots0[w0].pid == r0[w0].pid);
+                            assert(r0[w0].pid == from_pid);
+                            assert(cm_shadow(n0, slots0));
+                            lemma_alpha_prefix_pid_handle(n0, r0, r0.len() as int);
+                            assert(slots0.len() == r0.len());
+                            assert(0 <= w0);
+                            assert(w0 < r0.len());
+                            assert(w0 < slots0.len());
+                            assert(slots0[w0].cap != 0);
+                            assert(cm_live(n0[(slots0[w0].cap / 0x1_0000_0000u64) - 1]));
+                            assert(n0[(slots0[w0].cap / 0x1_0000_0000u64) - 1].owner == slots0[w0].pid);
+                            assert(owner_idx == (slots0[w0].cap / 0x1_0000_0000u64) as int - 1);
+                        }
+                    } else {
+                        assert(nodes@[j] == nb[j]);
+                    }
+                };
+                assert forall|t: int|
+                    0 <= t < w as int && r0[t].pid == from_pid && r0[t].cap != 0 implies
+                    nodes@[cm_cap_index(r0[t].cap)].owner == to_pid by {
+                    let idx = cm_cap_index(r0[t].cap);
+                    if t < w0 {
+                        lemma_rename_cap_in_arena(n0, r0, t);
+                        assert(0 <= idx < n0.len());
+                        assert(nb.len() == n0.len());
+                        assert(nb[idx].owner == to_pid);
+                        if owner_written && idx == owner_idx {
+                            assert(nodes@[idx].owner == to_pid);
+                        } else if owner_written {
+                            assert(idx != owner_idx);
+                            assert(0 <= idx < nb.len());
+                            assert(0 <= owner_idx < nb.len());
+                            assert(nodes@ == nb.update(owner_idx, nodes@[owner_idx]));
+                            assert((nb.update(owner_idx, nodes@[owner_idx]))[idx] == nb[idx]);
+                            assert(nodes@[idx] == nb[idx]);
+                            assert(nb[idx].owner == to_pid);
+                        } else {
+                            assert(nodes@ == nb);
+                            assert(nodes@[idx] == nb[idx]);
+                            assert(nb[idx].owner == to_pid);
+                        }
+                    } else {
+                        assert(t == w0);
+                        assert(owner_written);
+                        assert(owner_idx == idx);
+                        assert(nodes@[idx].owner == to_pid);
+                    }
+                };
+            }
+        ], [
+            proof {
+                assert(failed == 0u8);
+                assert(!(w < rows.len()));
+                assert(w <= rows.len());
+                assert(w == rows.len());
+                assert(rows@.len() == r0.len());
+                assert(*free_head == head0);
+                let s0 = alpha_slots(n0, r0);
+                let s1 = alpha_slots(nodes@, rows@);
+                lemma_alpha_prefix_pid_handle(n0, r0, r0.len() as int);
+                lemma_alpha_prefix_pid_handle(nodes@, rows@, rows@.len() as int);
+                assert(s0.len() == r0.len());
+                assert(s1.len() == rows@.len());
+                lemma_rename_rows_unique(n0, r0);
+                lemma_rename_rows_stay_unique(r0, from_pid, to_pid);
+                assert forall|t: int| 0 <= t < r0.len() implies rows@[t].cap == r0[t].cap by {
+                    assert(rows@[t] == cm_row_ren(r0[t], from_pid, to_pid));
+                };
+                assert forall|t: int| 0 <= t < s0.len() implies (#[trigger] s1[t]).cap == s0[t].cap by {
+                    lemma_rename_alpha_at(n0, r0, r0.len() as int, t);
+                    lemma_rename_alpha_at(nodes@, rows@, rows@.len() as int, t);
+                    assert(s0[t].cap == r0[t].cap);
+                    assert(s1[t].cap == rows@[t].cap);
+                };
+                lemma_rename_frame(n0, nodes@, s0, s1, *free_head);
+                assert(cm_i1(nodes@));
+                assert(cm_i2(nodes@));
+                assert(cm_i3(nodes@, s1));
+                assert(cm_free_ok(nodes@, *free_head));
+                lemma_rename_shadow(n0, nodes@, r0, rows@, from_pid, to_pid);
+                assert(cm_shadow(nodes@, s1));
+                assert(cm_inv(nodes@, s1, *free_head));
+            }
+        ]
+    );
+    if code != 0 {
+        proof {
+            assert(nodes@ == n0 && rows@ == r0 && *free_head == head0);
+        }
+        return false;
+    }
+    proof {
+        assert(cm_inv(nodes@, alpha_slots(nodes@, rows@), *free_head));
+    }
+    true
+}
+
 } // verus!
