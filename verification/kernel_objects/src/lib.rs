@@ -8905,6 +8905,12 @@ fn verified_cap_model_close_revoked(
         ok ==> slots@.len() + 1 == old(slots)@.len(),
         ok ==> nodes@.len() == old(nodes)@.len(),
         ok ==> cm_inv_revoked(nodes@, slots@, *free_head),
+        ok ==> (
+            forall|s: int| 0 <= s < slots@.len() && (#[trigger] slots@[s]).cap != 0 ==> {
+                let k = (slots@[s].cap / 0x1_0000_0000u64) - 1;
+                nodes@[k].state == 1u8
+            }
+        ) ==> cm_inv(nodes@, slots@, *free_head),
 {
     let ghost n_start = nodes@;
     let ghost s_start = slots@;
@@ -9076,6 +9082,12 @@ fn verified_cap_model_close_revoked(
         if ok {
             assert(slots@.len() + 1 == s_start.len());
             assert(cm_inv_revoked(nodes@, slots@, *free_head));
+            if forall|s: int| 0 <= s < slots@.len() && (#[trigger] slots@[s]).cap != 0 ==> {
+                let k = (slots@[s].cap / 0x1_0000_0000u64) - 1;
+                nodes@[k].state == 1u8
+            } {
+                lemma_revoked_restore(nodes@, slots@, *free_head);
+            }
         } else {
             assert(nodes@ == n_start);
             assert(slots@ == s_start);
