@@ -6631,6 +6631,25 @@ pub open spec fn cm_close_ok(
     ))
 }
 
+/// Close/cascade shape. `held` selects slots that may still name a revoked node.
+/// Closed so the body is not unfolded into every other query.
+pub closed spec fn cm_close_ok_revoked(
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    up: int,
+) -> bool {
+    &&& cm_i1(nodes)
+    &&& cm_i2(nodes)
+    &&& cm_shadow_revoked(nodes, slots)
+    &&& cm_free_ok(nodes, head)
+    &&& cm_counts_ok(nodes, slots)
+    &&& cm_states_except(nodes, up)
+    &&& (cm_pending_empty(nodes, up) || (
+        forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present ==> cm_state_ok_node(nodes[i])
+    ))
+}
+
 pub open spec fn cm_cascade_fuel(nodes: Seq<CapModelNode>, up: int, ci: int) -> bool {
     &&& 0 <= ci <= nodes.len()
     &&& (up != 0xFFFF_FFFFu32 as int ==> {
@@ -7756,6 +7775,211 @@ proof fn lemma_close_free_leaf(
     assert(cm_cascade_fuel(nodes, p, 0));
 }
 
+proof fn lemma_close_free_leaf_revoked(
+    n0: Seq<CapModelNode>,
+    s0: Seq<CapShadowSlot>,
+    head0: u32,
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    si: int,
+    k: int,
+)
+    requires
+        cm_inv_revoked(n0, s0, head0),
+        n0.len() <= 0xFFFF_FFFEint,
+        0 <= si < s0.len(),
+        0 <= k < n0.len(),
+        swapped_out(s0, slots, si),
+        s0[si].cap == cm_id(k, n0[k].gen),
+        n0[k].present,
+        n0[k].state == 1u8 || n0[k].state == 2u8,
+        n0[k].slot_refs == 1,
+        n0[k].children == 0,
+        nodes.len() == n0.len(),
+        !nodes[k].present,
+        nodes[k].state == 0,
+        nodes[k].slot_refs == 0,
+        nodes[k].children == 0,
+        nodes[k].parent == 0xFFFF_FFFFu32,
+        n0[k].parent as int != k,
+        n0[k].gen < 0xFFFF_FFFEu32 ==> !nodes[k].retired && nodes[k].gen == (n0[k].gen + 1) as u32 && nodes[k].next_free == head0 && head == k as u32,
+        n0[k].gen >= 0xFFFF_FFFEu32 ==> nodes[k].retired && nodes[k].gen == n0[k].gen && nodes[k].next_free == 0xFFFF_FFFFu32 && head == head0,
+        ({
+            let p = n0[k].parent as int;
+            &&& (n0[k].parent == 0xFFFF_FFFFu32 ==> forall|j: int| 0 <= j < n0.len() && j != k ==> nodes[j] == n0[j])
+            &&& (n0[k].parent != 0xFFFF_FFFFu32 ==> {
+                &&& 0 <= p < n0.len()
+                &&& n0[p].children > 0
+                &&& nodes[p].children == (n0[p].children - 1) as u32
+                &&& nodes[p].present == n0[p].present
+                &&& nodes[p].state == n0[p].state
+                &&& nodes[p].slot_refs == n0[p].slot_refs
+                &&& nodes[p].next_free == n0[p].next_free
+                &&& nodes[p].retired == n0[p].retired
+                &&& nodes[p].parent == n0[p].parent
+                &&& nodes[p].depth == n0[p].depth
+                &&& nodes[p].rights == n0[p].rights
+                &&& nodes[p].gen == n0[p].gen
+                &&& nodes[p].koid == n0[p].koid
+                &&& nodes[p].object == n0[p].object
+                &&& nodes[p].otype == n0[p].otype
+                &&& nodes[p].owner == n0[p].owner
+                &&& forall|j: int| 0 <= j < n0.len() && j != k && j != p ==> nodes[j] == n0[j]
+            })
+        }),
+    ensures
+        cm_close_ok_revoked(nodes, slots, head, n0[k].parent as int),
+        cm_cascade_fuel(nodes, n0[k].parent as int, 0),
+{
+    let p = n0[k].parent as int;
+    let id = cm_id(k, n0[k].gen);
+    lemma_cm_unique_ref(s0, id, si);
+    lemma_cm_refs_swapped(s0, si, id);
+    assert(cm_refs(slots, id, slots.len() as int) == 0);
+    assert forall|j: int| 0 <= j < n0.len() && j != k implies
+        n0[j].next_free == nodes[j].next_free && n0[j].present == nodes[j].present
+        && n0[j].retired == nodes[j].retired && n0[j].state == nodes[j].state by {
+        if p != 0xFFFF_FFFFu32 as int && j == p {
+            assert(nodes[j].next_free == n0[j].next_free);
+            assert(nodes[j].present == n0[j].present);
+            assert(nodes[j].retired == n0[j].retired);
+            assert(nodes[j].state == n0[j].state);
+        }
+    };
+    if n0[k].gen >= 0xFFFF_FFFEu32 {
+        lemma_free_ok_retire(n0, nodes, head, k);
+    } else {
+        lemma_free_ok_push(n0, nodes, head0, k);
+    }
+    assert(cm_free_ok(nodes, head));
+    lemma_depth_bounded(n0, k, Set::<int>::empty());
+    assert(cm_child_count(n0, k, n0.len() as int) == 0);
+    assert(cm_i1(nodes)) by {
+        assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present && nodes[i].parent != 0xFFFF_FFFFu32 implies
+            nodes[i].parent < nodes.len() && nodes[nodes[i].parent as int].present
+            && (nodes[i].rights & !nodes[nodes[i].parent as int].rights) == 0 by {
+            assert(i != k);
+            if nodes[i].parent as int == k {
+                lemma_child_count_hits(n0, k, i, n0.len() as int);
+                assert(false);
+            }
+        };
+    };
+    assert(cm_i2(nodes));
+    assert(cm_shadow_revoked(nodes, slots)) by {
+        assert forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 implies {
+            let j = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            &&& j < nodes.len()
+            &&& cm_held(nodes[j])
+            &&& nodes[j].gen as u64 == slots[s].cap % 0x1_0000_0000u64
+            &&& nodes[j].koid == slots[s].koid
+            &&& nodes[j].owner == slots[s].pid
+            &&& nodes[j].rights == slots[s].rights
+            &&& nodes[j].object == slots[s].object
+            &&& nodes[j].otype == slots[s].otype
+        } by {
+            let src = if s == si { s0.len() as int - 1 } else { s };
+            assert(0 <= src < s0.len());
+            assert(slots[s] == s0[src]);
+            assert(src != si);
+            assert(s0[src].cap != id);
+            let j = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            assert(j != k);
+            assert(nodes[j].koid == n0[j].koid);
+            assert(nodes[j].owner == n0[j].owner);
+            assert(nodes[j].rights == n0[j].rights);
+            assert(nodes[j].object == n0[j].object);
+            assert(nodes[j].otype == n0[j].otype);
+            assert(nodes[j].gen == n0[j].gen);
+            assert(nodes[j].present == n0[j].present);
+            assert(nodes[j].state == n0[j].state);
+        };
+    };
+    assert(cm_counts_ok(nodes, slots)) by {
+        assert forall|j: int| 0 <= j < n0.len() && j != k implies
+            n0[j].present == nodes[j].present && n0[j].parent == nodes[j].parent by {
+            if p != 0xFFFF_FFFFu32 as int && j == p {
+                assert(nodes[j].present == n0[j].present);
+                assert(nodes[j].parent == n0[j].parent);
+            }
+        };
+        assert forall|q: int| 0 <= q < nodes.len() && (#[trigger] nodes[q]).present implies
+            nodes[q].children as int == cm_child_count(nodes, q, nodes.len() as int) by {
+            lemma_child_count_clear(n0, nodes, q, n0.len() as int, k, p);
+            if q == p {
+                assert(n0[q].children > 0);
+                assert(nodes[q].children as int == n0[q].children as int - 1);
+                assert(n0[q].children as int == cm_child_count(n0, q, n0.len() as int));
+            } else {
+                assert(nodes[q].children == n0[q].children);
+                assert(n0[q].children as int == cm_child_count(n0, q, n0.len() as int));
+            }
+        };
+        assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present implies
+            nodes[i].slot_refs as int == cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int) by {
+            let oid = cm_id(i, nodes[i].gen);
+            lemma_cm_refs_swapped(s0, si, oid);
+            assert(i != k);
+            assert(nodes[i].gen == n0[i].gen);
+            assert(nodes[i].slot_refs == n0[i].slot_refs);
+            if s0[si].cap == oid {
+                assert(0 <= i < 0xFFFF_FFFEint);
+                assert(0 <= k < 0xFFFF_FFFEint);
+                lemma_cm_id_injective(k, n0[k].gen, i, nodes[i].gen);
+            }
+            assert(s0[si].cap != oid);
+            assert(n0[i].slot_refs as int == cm_refs(s0, oid, s0.len() as int));
+        };
+        assert(nodes.len() <= 0xFFFF_FFFEusize);
+        assert forall|i: int| 0 <= i < nodes.len() && !(#[trigger] nodes[i]).present implies
+            cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int) == 0
+            && cm_child_count(nodes, i, nodes.len() as int) == 0 by {
+            lemma_child_count_clear(n0, nodes, i, n0.len() as int, k, p);
+            if i == k {
+                assert(n0[i].children == 0);
+                assert(cm_child_count(n0, i, n0.len() as int) == 0);
+                if nodes[i].gen == n0[i].gen {
+                    lemma_cm_refs_swapped(s0, si, cm_id(i, n0[i].gen));
+                    assert(s0[si].cap == cm_id(i, n0[i].gen));
+                    assert(n0[i].slot_refs as int == 1);
+                } else {
+                    let nid = cm_id(i, nodes[i].gen);
+                    assert(nid != 0);
+                    assert forall|t: int| 0 <= t < nodes.len() && (#[trigger] nodes[t]).present implies
+                        cm_id(t, nodes[t].gen) != nid by {
+                        assert(t != i);
+                        assert(nodes[t].gen == n0[t].gen);
+                    };
+                    lemma_cm_refs_unreferenced_id_revoked(nodes, slots, nid, slots.len() as int);
+                }
+            } else {
+                assert(!n0[i].present);
+                assert(nodes[i].gen == n0[i].gen);
+                lemma_cm_refs_swapped(s0, si, cm_id(i, n0[i].gen));
+                assert(s0[si].cap != cm_id(i, n0[i].gen));
+                assert(cm_refs(s0, cm_id(i, n0[i].gen), s0.len() as int) == 0);
+            }
+        };
+        assert forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 implies
+            slots[s].cap / 0x1_0000_0000u64 >= 1
+            && slots[s].cap / 0x1_0000_0000u64 <= nodes.len() by {
+            let src = if s == si { s0.len() as int - 1 } else { s };
+            assert(slots[s] == s0[src]);
+            assert(0 <= src < s0.len());
+            assert(src != si);
+        };
+    };
+    assert(cm_states_except(nodes, p));
+    reveal(cm_close_ok_revoked);
+    assert(cm_close_ok_revoked(nodes, slots, head, p));
+    if p != 0xFFFF_FFFFu32 as int {
+        lemma_depth_bounded(nodes, p, Set::<int>::empty());
+    }
+    assert(cm_cascade_fuel(nodes, p, 0));
+}
+
+
 proof fn lemma_cascade_stop(
     pre_n: Seq<CapModelNode>,
     pre_s: Seq<CapShadowSlot>,
@@ -7784,6 +8008,8 @@ proof fn lemma_cascade_stop(
 {
     assert(cm_close_ok(pre_n, pre_s, pre_h, pre_up));
     assert(forall|i: int| 0 <= i < pre_n.len() && (#[trigger] pre_n[i]).present ==> cm_state_ok_node(pre_n[i]));
+    reveal(cm_close_ok_revoked);
+    assert(cm_close_ok_revoked(pre_n, pre_s, pre_h, pre_up));
     assert(cm_close_ok(nodes, slots, head, up));
     assert(pre_i + 1 <= nodes.len()) by {
         assert(0 <= pre_up < pre_n.len());
@@ -8081,7 +8307,292 @@ proof fn lemma_cascade_free(
     }
     assert(cm_free_ok(nodes, head));
     assert(cm_states_except(nodes, up));
+    reveal(cm_close_ok_revoked);
     assert(cm_close_ok(nodes, slots, head, up));
+    assert(cm_close_ok_revoked(nodes, slots, head, up));
+    assert(cm_cascade_fuel(nodes, up, ci));
+}
+
+proof fn lemma_cascade_free_revoked(
+    pre_n: Seq<CapModelNode>,
+    pre_s: Seq<CapShadowSlot>,
+    pre_h: u32,
+    pre_up: int,
+    pre_i: int,
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    up: int,
+    ci: int,
+)
+    requires
+        pre_n.len() <= 0xFFFF_FFFEint,
+        cm_close_ok_revoked(pre_n, pre_s, pre_h, pre_up),
+        cm_cascade_fuel(pre_n, pre_up, pre_i),
+        cm_pending_empty(pre_n, pre_up),
+        slots == pre_s,
+        ci == pre_i + 1,
+        nodes.len() == pre_n.len(),
+        pre_n[pre_up].gen < 0xFFFF_FFFEu32 ==> nodes[pre_up] == cm_cleared_node((pre_n[pre_up].gen + 1) as u32, false, pre_h) && head == pre_up as u32,
+        pre_n[pre_up].gen >= 0xFFFF_FFFEu32 ==> nodes[pre_up] == cm_cleared_node(pre_n[pre_up].gen, true, 0xFFFF_FFFFu32) && head == pre_h,
+        up == pre_n[pre_up].parent as int,
+        pre_n[pre_up].parent as int != pre_up,
+        ({
+            let p = pre_n[pre_up].parent as int;
+            &&& (pre_n[pre_up].parent == 0xFFFF_FFFFu32 ==> forall|j: int| 0 <= j < pre_n.len() && j != pre_up ==> nodes[j] == pre_n[j])
+            &&& (pre_n[pre_up].parent != 0xFFFF_FFFFu32 ==> {
+                &&& 0 <= p < pre_n.len()
+                &&& pre_n[p].children > 0
+                &&& nodes[p].children == (pre_n[p].children - 1) as u32
+                &&& nodes[p].present == pre_n[p].present
+                &&& nodes[p].state == pre_n[p].state
+                &&& nodes[p].slot_refs == pre_n[p].slot_refs
+                &&& nodes[p].parent == pre_n[p].parent
+                &&& nodes[p].depth == pre_n[p].depth
+                &&& nodes[p].rights == pre_n[p].rights
+                &&& nodes[p].gen == pre_n[p].gen
+                &&& nodes[p].retired == pre_n[p].retired
+                &&& nodes[p].next_free == pre_n[p].next_free
+                &&& nodes[p].koid == pre_n[p].koid
+                &&& nodes[p].object == pre_n[p].object
+                &&& nodes[p].otype == pre_n[p].otype
+                &&& nodes[p].owner == pre_n[p].owner
+                &&& forall|j: int| 0 <= j < pre_n.len() && j != pre_up && j != p ==> nodes[j] == pre_n[j]
+            })
+        }),
+    ensures
+        cm_close_ok_revoked(nodes, slots, head, up),
+        cm_cascade_fuel(nodes, up, ci),
+{
+    reveal(cm_close_ok_revoked);
+    let p = pre_n[pre_up].parent as int;
+    assert(0 <= pre_up < 0xFFFF_FFFEint);
+    let old_id = cm_id(pre_up, pre_n[pre_up].gen);
+    assert(old_id != 0);
+    assert(cm_refs(pre_s, old_id, pre_s.len() as int) == 0);
+    assert(slots == pre_s);
+    lemma_depth_bounded(pre_n, pre_up, Set::<int>::empty());
+    assert(cm_child_count(pre_n, pre_up, pre_n.len() as int) == 0);
+    assert(cm_i1(nodes)) by {
+        assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present && nodes[i].parent != 0xFFFF_FFFFu32 implies
+            nodes[i].parent < nodes.len() && nodes[nodes[i].parent as int].present
+            && (nodes[i].rights & !nodes[nodes[i].parent as int].rights) == 0 by {
+            assert(i != pre_up);
+            if nodes[i].parent as int == pre_up {
+                lemma_child_count_hits(pre_n, pre_up, i, pre_n.len() as int);
+                assert(false);
+            }
+        };
+    };
+    assert(cm_i2(nodes));
+    assert(cm_shadow_revoked(nodes, slots)) by {
+        assert forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 implies {
+            let j = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            &&& slots[s].cap / 0x1_0000_0000u64 >= 1
+            &&& j < nodes.len()
+            &&& cm_held(nodes[j])
+            &&& nodes[j].gen as u64 == slots[s].cap % 0x1_0000_0000u64
+            &&& nodes[j].koid == slots[s].koid
+            &&& nodes[j].object == slots[s].object
+            &&& nodes[j].otype == slots[s].otype
+            &&& nodes[j].rights == slots[s].rights
+            &&& nodes[j].owner == slots[s].pid
+        } by {
+            let j = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            assert(slots == pre_s);
+            assert(cm_held(pre_n[j]));
+            if j == pre_up {
+                assert(pre_n[j].gen as u64 == slots[s].cap % 0x1_0000_0000u64);
+                assert(slots[s].cap as int == (j + 1) * 0x1_0000_0000int + pre_n[j].gen as int) by {
+                    let tag = slots[s].cap / 0x1_0000_0000u64;
+                    let g = slots[s].cap % 0x1_0000_0000u64;
+                    assert(slots[s].cap as int == tag as int * 0x1_0000_0000int + g as int);
+                };
+                assert(slots[s].cap == old_id);
+                assert(pre_s[s].cap == old_id);
+                lemma_cm_refs_lower(pre_s, old_id, pre_s.len() as int, s + 1);
+                assert(cm_refs(pre_s, old_id, s + 1) == cm_refs(pre_s, old_id, s) + 1);
+                lemma_cm_refs_nonneg(pre_s, old_id, s);
+                assert(false);
+            }
+            assert(j != pre_up);
+            assert(nodes[j].present == pre_n[j].present);
+            assert(nodes[j].state == pre_n[j].state);
+            assert(nodes[j].gen == pre_n[j].gen);
+            assert(nodes[j].koid == pre_n[j].koid);
+            assert(nodes[j].object == pre_n[j].object);
+            assert(nodes[j].otype == pre_n[j].otype);
+            assert(nodes[j].rights == pre_n[j].rights);
+            assert(nodes[j].owner == pre_n[j].owner);
+        };
+        assert forall|a: int, b: int| 0 <= a < b < slots.len() implies
+            !((#[trigger] slots[a]).pid == (#[trigger] slots[b]).pid && slots[a].handle == slots[b].handle) by {
+            assert(slots == pre_s);
+        };
+    };
+    assert(cm_counts_ok(nodes, slots)) by {
+        assert forall|q: int| 0 <= q < nodes.len() && (#[trigger] nodes[q]).present implies
+            nodes[q].children as int == cm_child_count(nodes, q, nodes.len() as int) by {
+            assert forall|j: int| 0 <= j < pre_n.len() && j != pre_up implies
+                pre_n[j].present == nodes[j].present && pre_n[j].parent == nodes[j].parent by {
+                if p != 0xFFFF_FFFFu32 as int && j == p {
+                    assert(nodes[j].present == pre_n[j].present);
+                    assert(nodes[j].parent == pre_n[j].parent);
+                }
+            };
+            lemma_child_count_clear(pre_n, nodes, q, pre_n.len() as int, pre_up, p);
+            if q == p {
+                assert(pre_n[q].children > 0);
+                assert(nodes[q].children as int == pre_n[q].children as int - 1);
+                assert(pre_n[q].children as int == cm_child_count(pre_n, q, pre_n.len() as int));
+            } else {
+                assert(nodes[q].children == pre_n[q].children);
+                assert(pre_n[q].children as int == cm_child_count(pre_n, q, pre_n.len() as int));
+            }
+        };
+        assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present implies
+            nodes[i].slot_refs as int == cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int) by {
+            assert(i != pre_up);
+            assert(nodes[i].gen == pre_n[i].gen);
+            assert(nodes[i].slot_refs == pre_n[i].slot_refs);
+            assert(slots == pre_s);
+            assert(pre_n[i].slot_refs as int == cm_refs(pre_s, cm_id(i, pre_n[i].gen), pre_s.len() as int));
+        };
+        assert(nodes.len() <= 0xFFFF_FFFEusize);
+        assert forall|i: int| 0 <= i < nodes.len() && !(#[trigger] nodes[i]).present implies
+            cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int) == 0
+            && cm_child_count(nodes, i, nodes.len() as int) == 0 by {
+            lemma_child_count_clear(pre_n, nodes, i, pre_n.len() as int, pre_up, p);
+            if i == pre_up {
+                assert(pre_n[i].children == 0);
+                assert(cm_child_count(pre_n, i, pre_n.len() as int) == 0);
+                if nodes[i].gen == pre_n[i].gen {
+                    assert(cm_refs(pre_s, cm_id(i, pre_n[i].gen), pre_s.len() as int) == 0);
+                    assert(slots == pre_s);
+                } else {
+                    assert(cm_id(i, nodes[i].gen) != 0);
+                    lemma_cm_refs_unreferenced_id_revoked(pre_n, slots, cm_id(i, nodes[i].gen), slots.len() as int);
+                }
+            } else {
+                assert(!pre_n[i].present);
+                assert(nodes[i].gen == pre_n[i].gen);
+                assert(cm_refs(pre_s, cm_id(i, pre_n[i].gen), pre_s.len() as int) == 0);
+            }
+        };
+    };
+    assert forall|j: int| 0 <= j < pre_n.len() && j != pre_up implies
+        pre_n[j].next_free == nodes[j].next_free && pre_n[j].present == nodes[j].present
+        && pre_n[j].retired == nodes[j].retired && pre_n[j].state == nodes[j].state by {
+        if p != 0xFFFF_FFFFu32 as int && j == p {
+            assert(nodes[j].next_free == pre_n[j].next_free);
+            assert(nodes[j].present == pre_n[j].present);
+            assert(nodes[j].retired == pre_n[j].retired);
+            assert(nodes[j].state == pre_n[j].state);
+        }
+    };
+    if pre_n[pre_up].gen >= 0xFFFF_FFFEu32 {
+        assert(head == pre_h);
+        assert(nodes[pre_up].retired && !nodes[pre_up].present && nodes[pre_up].state == 0u8);
+        assert(nodes[pre_up].next_free == 0xFFFF_FFFFu32);
+        lemma_free_ok_retire(pre_n, nodes, head, pre_up);
+    } else {
+        assert(head == pre_up as u32);
+        assert(!nodes[pre_up].retired && !nodes[pre_up].present && nodes[pre_up].state == 0u8);
+        assert(nodes[pre_up].next_free == pre_h);
+        lemma_free_ok_push(pre_n, nodes, pre_h, pre_up);
+    }
+    assert(cm_free_ok(nodes, head));
+    assert(cm_states_except(nodes, up));
+    assert(cm_close_ok_revoked(nodes, slots, head, up));
+    assert(cm_cascade_fuel(nodes, up, ci));
+}
+
+proof fn lemma_close_ok_revoked_is_inv(
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+)
+    requires
+        nodes.len() <= 0xFFFF_FFFEint,
+        cm_close_ok_revoked(nodes, slots, head, 0xFFFF_FFFFu32 as int),
+    ensures
+        cm_inv_revoked(nodes, slots, head),
+{
+    reveal(cm_close_ok_revoked);
+    assert(0xFFFF_FFFFu32 as int >= nodes.len());
+    assert(!cm_pending_empty(nodes, 0xFFFF_FFFFu32 as int));
+    assert(cm_i3(nodes, slots)) by {
+        assert forall|i: int| 0 <= i < nodes.len() && (#[trigger] nodes[i]).present implies {
+            &&& nodes[i].state == 1u8 || nodes[i].state == 2u8 || nodes[i].state == 3u8
+            &&& nodes[i].state == 1u8 ==> nodes[i].slot_refs > 0
+            &&& nodes[i].state == 3u8 ==> (nodes[i].slot_refs == 0 && nodes[i].children > 0)
+            &&& nodes[i].state == 2u8 ==> (nodes[i].slot_refs > 0 || nodes[i].children > 0)
+            &&& nodes[i].slot_refs as int == cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int)
+            &&& nodes[i].children as int == cm_child_count(nodes, i, nodes.len() as int)
+        } by {
+            assert(cm_state_ok_node(nodes[i]));
+        };
+    };
+}
+
+proof fn lemma_cascade_exit_revoked(
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    up: int,
+    ci: int,
+)
+    requires
+        nodes.len() <= 0xFFFF_FFFEint,
+        cm_close_ok_revoked(nodes, slots, head, up),
+        cm_cascade_fuel(nodes, up, ci),
+        ci >= nodes.len() || up == 0xFFFF_FFFFu32 as int,
+    ensures
+        up == 0xFFFF_FFFFu32 as int,
+        cm_inv_revoked(nodes, slots, head),
+{
+    if up != 0xFFFF_FFFFu32 as int {
+        assert(ci >= nodes.len());
+        assert(ci + nodes[up].depth as int + 1 <= nodes.len());
+        assert(false);
+    }
+    lemma_close_ok_revoked_is_inv(nodes, slots, head);
+}
+
+proof fn lemma_cascade_stop_revoked(
+    pre_n: Seq<CapModelNode>,
+    pre_s: Seq<CapShadowSlot>,
+    pre_h: u32,
+    pre_up: int,
+    pre_i: int,
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    up: int,
+    ci: int,
+)
+    requires
+        cm_close_ok_revoked(pre_n, pre_s, pre_h, pre_up),
+        cm_cascade_fuel(pre_n, pre_up, pre_i),
+        pre_up != 0xFFFF_FFFFu32 as int,
+        nodes == pre_n,
+        slots == pre_s,
+        head == pre_h,
+        up == 0xFFFF_FFFFu32 as int,
+        ci == pre_i + 1,
+        !cm_pending_empty(pre_n, pre_up),
+    ensures
+        cm_close_ok_revoked(nodes, slots, head, up),
+        cm_cascade_fuel(nodes, up, ci),
+{
+    reveal(cm_close_ok_revoked);
+    assert(forall|i: int| 0 <= i < pre_n.len() && (#[trigger] pre_n[i]).present ==> cm_state_ok_node(pre_n[i]));
+    assert(cm_close_ok_revoked(nodes, slots, head, up));
+    assert(pre_i + 1 <= nodes.len()) by {
+        assert(0 <= pre_up < pre_n.len());
+        assert(pre_n[pre_up].present);
+        assert(pre_i + pre_n[pre_up].depth as int + 1 <= pre_n.len());
+    };
     assert(cm_cascade_fuel(nodes, up, ci));
 }
 
@@ -8258,6 +8769,313 @@ fn verified_cap_model_close(
         if ok {
             assert(slots@.len() + 1 == s_start.len());
             assert(cm_inv(nodes@, slots@, *free_head));
+        } else {
+            assert(nodes@ == n_start);
+            assert(slots@ == s_start);
+            assert(*free_head == h_start);
+        }
+    }
+    ok
+}
+
+proof fn lemma_close_zombie_revoked(
+    n0: Seq<CapModelNode>,
+    s0: Seq<CapShadowSlot>,
+    head0: u32,
+    nodes: Seq<CapModelNode>,
+    slots: Seq<CapShadowSlot>,
+    head: u32,
+    si: int,
+    k: int,
+)
+    requires
+        cm_inv_revoked(n0, s0, head0),
+        n0.len() <= 0xFFFF_FFFEint,
+        0 <= si < s0.len(),
+        0 <= k < n0.len(),
+        swapped_out(s0, slots, si),
+        head == head0,
+        s0[si].cap == cm_id(k, n0[k].gen),
+        n0[k].present,
+        n0[k].state == 1u8,
+        n0[k].slot_refs == 1,
+        n0[k].children > 0,
+        nodes.len() == n0.len(),
+        forall|j: int| 0 <= j < n0.len() && j != k ==> nodes[j] == n0[j],
+        nodes[k].slot_refs == 0,
+        nodes[k].state == 3u8,
+        nodes[k].present == n0[k].present,
+        nodes[k].gen == n0[k].gen,
+        nodes[k].retired == n0[k].retired,
+        nodes[k].koid == n0[k].koid,
+        nodes[k].object == n0[k].object,
+        nodes[k].otype == n0[k].otype,
+        nodes[k].rights == n0[k].rights,
+        nodes[k].owner == n0[k].owner,
+        nodes[k].parent == n0[k].parent,
+        nodes[k].children == n0[k].children,
+        nodes[k].depth == n0[k].depth,
+        nodes[k].next_free == n0[k].next_free,
+    ensures
+        cm_inv_revoked(nodes, slots, head),
+{
+    let id = cm_id(k, n0[k].gen);
+    lemma_cm_unique_ref(s0, id, si);
+    lemma_cm_refs_swapped(s0, si, id);
+    assert(cm_refs(slots, id, slots.len() as int) == 0);
+    assert forall|i: int| 0 <= i < nodes.len() && i != k implies
+        cm_refs(slots, cm_id(i, nodes[i].gen), slots.len() as int)
+            == cm_refs(s0, cm_id(i, n0[i].gen), s0.len() as int) by {
+        let oid = cm_id(i, n0[i].gen);
+        lemma_cm_refs_swapped(s0, si, oid);
+        if s0[si].cap == oid {
+            lemma_cm_id_injective(k, n0[k].gen, i, n0[i].gen);
+        }
+    };
+    assert forall|p: int| 0 <= p < nodes.len() implies
+        cm_child_count(nodes, p, nodes.len() as int) == cm_child_count(n0, p, n0.len() as int) by {
+        lemma_cm_child_count_same(nodes, n0, p, n0.len() as int);
+    };
+    assert(cm_i1(nodes));
+    assert(cm_i2(nodes));
+    assert(cm_i3(nodes, slots)) by {
+        assert(nodes[k].state == 3u8 && nodes[k].slot_refs == 0 && nodes[k].children > 0);
+    };
+    assert(cm_shadow_revoked(nodes, slots)) by {
+        assert forall|s: int| 0 <= s < slots.len() && (#[trigger] slots[s]).cap != 0 implies {
+            let j = (slots[s].cap / 0x1_0000_0000u64) - 1;
+            &&& slots[s].cap / 0x1_0000_0000u64 >= 1
+            &&& j < nodes.len()
+            &&& cm_held(nodes[j])
+            &&& nodes[j].gen as u64 == slots[s].cap % 0x1_0000_0000u64
+            &&& nodes[j].koid == slots[s].koid
+            &&& nodes[j].object == slots[s].object
+            &&& nodes[j].otype == slots[s].otype
+            &&& nodes[j].rights == slots[s].rights
+            &&& nodes[j].owner == slots[s].pid
+        } by {
+            let src = if s == si { s0.len() as int - 1 } else { s };
+            assert(slots[s] == s0[src]);
+            assert(src != si);
+            assert(s0[src].cap != id);
+        };
+        assert forall|a: int, b: int| 0 <= a < b < slots.len() implies
+            !((#[trigger] slots[a]).pid == (#[trigger] slots[b]).pid && slots[a].handle == slots[b].handle) by {
+            let sa = if a == si { s0.len() as int - 1 } else { a };
+            let sb = if b == si { s0.len() as int - 1 } else { b };
+            assert(slots[a] == s0[sa] && slots[b] == s0[sb] && sa != sb);
+        };
+    };
+    lemma_present_not_on_free(n0, head0, k, (n0.len() as int) + 1);
+    lemma_cm_free_chain_transfer_fuel(n0, nodes, head0, k, (n0.len() as int) + 1, Set::<int>::empty());
+    assert(cm_free_ok(nodes, head)) by {
+        assert forall|t: int| 0 <= t < nodes.len() && (#[trigger] nodes[t]).present implies
+            nodes[t].next_free == 0xFFFF_FFFFu32 && !nodes[t].retired by {
+            if t != k {
+                assert(nodes[t] == n0[t]);
+            }
+        };
+        assert forall|t: int| 0 <= t < nodes.len() && (#[trigger] nodes[t]).retired implies
+            !nodes[t].present && nodes[t].state == 0u8 && nodes[t].next_free == 0xFFFF_FFFFu32 by {
+            assert(t != k);
+            assert(nodes[t] == n0[t]);
+        };
+        assert forall|t: int|
+            0 <= t < nodes.len() && !nodes[t].present && !nodes[t].retired && nodes[t].state == 0u8 implies
+            cm_free_has(nodes, head, t, (nodes.len() as int) + 1) by {
+            assert(t != k);
+            assert(nodes[t] == n0[t]);
+            lemma_cm_free_has_transfer(n0, nodes, head, t, k, (n0.len() as int) + 1);
+        };
+    };
+}
+
+
+fn verified_cap_model_close_revoked(
+    nodes: &mut Vec<CapModelNode>,
+    slots: &mut Vec<CapShadowSlot>,
+    free_head: &mut u32,
+    slot: usize,
+) -> (ok: bool)
+    requires
+        cm_inv_revoked(old(nodes)@, old(slots)@, *old(free_head)),
+        old(nodes).len() <= 0xFFFF_FFFEusize,
+    ensures
+        !ok ==> nodes@ == old(nodes)@ && slots@ == old(slots)@ && *free_head == *old(free_head),
+        ok ==> slots@.len() + 1 == old(slots)@.len(),
+        ok ==> nodes@.len() == old(nodes)@.len(),
+        ok ==> cm_inv_revoked(nodes@, slots@, *free_head),
+{
+    let ghost n_start = nodes@;
+    let ghost s_start = slots@;
+    let ghost h_start: u32 = *free_head;
+    let ghost mut slots_pre: Seq<CapShadowSlot> = Seq::empty();
+    let ok = smros_cap_model_close_body!(
+        verus_exec_expr, nodes, slots, free_head, slot, k, ci, up,
+        [
+            proof { slots_pre = slots@; }
+            let ghost n0 = nodes@;
+            let ghost s0 = slots@;
+            let ghost head0: u32 = *free_head;
+            proof {
+                assert(n0.len() <= 0xFFFF_FFFEusize);
+                reveal(cm_close_ok_revoked);
+                assert(cm_close_ok_revoked(n0, s0, head0, 0xFFFF_FFFFu32 as int));
+            }
+        ],
+        [
+            invariant
+                ci <= nodes.len(),
+                nodes@.len() == n0.len(),
+                nodes@.len() <= 0xFFFF_FFFEusize,
+                cm_close_ok_revoked(nodes@, slots@, *free_head, up as int),
+                cm_cascade_fuel(nodes@, up as int, ci as int),
+            decreases nodes.len() - ci,
+        ],
+        [
+            let ghost pre_n = nodes@;
+            let ghost pre_s = slots@;
+            let ghost pre_h: u32 = *free_head;
+            let ghost pre_up: int = up as int;
+            let ghost pre_i: int = ci as int;
+        ],
+        [
+            proof {
+                if pre_up < 0 || pre_up >= pre_n.len()
+                    || !pre_n[pre_up].present
+                    || !(pre_n[pre_up].state == 2u8 || pre_n[pre_up].state == 3u8)
+                    || pre_n[pre_up].slot_refs != 0
+                    || pre_n[pre_up].children != 0
+                {
+                    assert(nodes@ == pre_n);
+                    assert(slots@ == pre_s);
+                    assert(*free_head == pre_h);
+                    assert(up == 0xFFFF_FFFFu32);
+                    lemma_cascade_stop_revoked(
+                        pre_n, pre_s, pre_h, pre_up, pre_i, nodes@, slots@, *free_head, up as int, ci as int,
+                    );
+                } else {
+                    let p = pre_n[pre_up].parent;
+                    assert(p as int != pre_up);
+                    assert(p == 0xFFFF_FFFFu32 ==> (forall|j: int| 0 <= j < pre_n.len() && j != pre_up ==> nodes@[j] == pre_n[j]));
+                    if p != 0xFFFF_FFFFu32 {
+                        assert(pre_n[pre_up].present);
+                        assert(pre_n[pre_up].parent == p);
+                        assert(0 <= (p as int) < pre_n.len());
+                        lemma_child_count_hits(pre_n, p as int, pre_up, pre_n.len() as int);
+                        assert(pre_n[p as int].children as int == cm_child_count(pre_n, p as int, pre_n.len() as int));
+                        assert(pre_n[p as int].children > 0);
+                        assert(nodes@[p as int].children == (pre_n[p as int].children - 1) as u32);
+                        assert(nodes@[p as int].present == pre_n[p as int].present);
+                        assert(nodes@[p as int].state == pre_n[p as int].state);
+                        assert(nodes@[p as int].slot_refs == pre_n[p as int].slot_refs);
+                        assert(nodes@[p as int].parent == pre_n[p as int].parent);
+                        assert(nodes@[p as int].depth == pre_n[p as int].depth);
+                        assert(nodes@[p as int].rights == pre_n[p as int].rights);
+                        assert(nodes@[p as int].gen == pre_n[p as int].gen);
+                        assert(nodes@[p as int].retired == pre_n[p as int].retired);
+                        assert(nodes@[p as int].next_free == pre_n[p as int].next_free);
+                        assert(nodes@[p as int].koid == pre_n[p as int].koid);
+                        assert(nodes@[p as int].object == pre_n[p as int].object);
+                        assert(nodes@[p as int].otype == pre_n[p as int].otype);
+                        assert(nodes@[p as int].owner == pre_n[p as int].owner);
+                        assert(forall|j: int| 0 <= j < pre_n.len() && j != pre_up && j != p as int ==> nodes@[j] == pre_n[j]);
+                    }
+                    assert(pre_n.len() <= 0xFFFF_FFFEusize);
+                    lemma_cascade_free_revoked(
+                        pre_n, pre_s, pre_h, pre_up, pre_i, nodes@, slots@, *free_head, up as int, ci as int,
+                    );
+                }
+            }
+        ],
+        [
+            proof {
+                let si = slot as int;
+                let ki = k as int;
+                assert(swapped_out(s0, slots@, si));
+                assert(s0[si].cap == cm_id(ki, n0[ki].gen));
+                assert(n0[ki].present && (n0[ki].state == 1u8 || n0[ki].state == 2u8) && n0[ki].slot_refs == 1 && n0[ki].children == 0);
+                assert(nodes@.len() == n0.len());
+                assert(!nodes@[ki].present && nodes@[ki].state == 0);
+                assert(nodes@[ki].slot_refs == 0 && nodes@[ki].children == 0);
+                assert(n0[ki].parent as int != ki);
+                assert(n0[ki].gen < 0xFFFF_FFFEu32 ==> nodes@[ki].gen == (n0[ki].gen + 1) as u32 && !nodes@[ki].retired && *free_head == ki as u32);
+                assert(n0[ki].gen >= 0xFFFF_FFFEu32 ==> nodes@[ki].retired && *free_head == head0 && nodes@[ki].gen == n0[ki].gen);
+                let p = n0[ki].parent;
+                assert(p == 0xFFFF_FFFFu32 ==> (forall|j: int| 0 <= j < n0.len() && j != ki ==> nodes@[j] == n0[j]));
+                if p != 0xFFFF_FFFFu32 {
+                    lemma_child_count_hits(n0, p as int, ki, n0.len() as int);
+                    assert(n0[p as int].children as int == cm_child_count(n0, p as int, n0.len() as int));
+                    assert(n0[p as int].children > 0);
+                    assert(0 <= (p as int) && (p as int) < n0.len());
+                    assert(nodes@[p as int].present == n0[p as int].present);
+                    assert(nodes@[p as int].state == n0[p as int].state);
+                    assert(nodes@[p as int].slot_refs == n0[p as int].slot_refs);
+                    assert(nodes@[p as int].next_free == n0[p as int].next_free);
+                    assert(nodes@[p as int].retired == n0[p as int].retired);
+                    assert(nodes@[p as int].parent == n0[p as int].parent);
+                    assert(nodes@[p as int].depth == n0[p as int].depth);
+                    assert(nodes@[p as int].rights == n0[p as int].rights);
+                    assert(nodes@[p as int].gen == n0[p as int].gen);
+                    assert(nodes@[p as int].koid == n0[p as int].koid);
+                    assert(nodes@[p as int].object == n0[p as int].object);
+                    assert(nodes@[p as int].otype == n0[p as int].otype);
+                    assert(nodes@[p as int].owner == n0[p as int].owner);
+                }
+                assert(p != 0xFFFF_FFFFu32 ==> nodes@[p as int].children == (n0[p as int].children - 1) as u32);
+                assert(p != 0xFFFF_FFFFu32 ==> (forall|j: int| 0 <= j < n0.len() && j != ki && j != p as int ==> nodes@[j] == n0[j]));
+                lemma_close_free_leaf_revoked(n0, s0, head0, nodes@, slots@, *free_head, si, ki);
+            }
+        ],
+        [
+            proof {
+                let si = slot as int;
+                let ki = k as int;
+                assert(swapped_out(s0, slots@, si));
+                assert(s0[si].cap == cm_id(ki, n0[ki].gen));
+                if n0[ki].slot_refs > 1 {
+                    lemma_close_decrement_revoked(n0, s0, head0, nodes@, slots@, *free_head, si, ki);
+                    reveal(cm_close_ok_revoked);
+                    assert(cm_inv_revoked(nodes@, slots@, *free_head));
+                    assert(cm_close_ok_revoked(nodes@, slots@, *free_head, 0xFFFF_FFFFu32 as int));
+                } else if n0[ki].state == 2u8 {
+                    lemma_close_hold_revoked(n0, s0, head0, nodes@, slots@, *free_head, si, ki);
+                    reveal(cm_close_ok_revoked);
+                    assert(cm_close_ok_revoked(nodes@, slots@, *free_head, 0xFFFF_FFFFu32 as int));
+                } else {
+                    lemma_close_zombie_revoked(n0, s0, head0, nodes@, slots@, *free_head, si, ki);
+                    reveal(cm_close_ok_revoked);
+                    assert(cm_close_ok_revoked(nodes@, slots@, *free_head, 0xFFFF_FFFFu32 as int));
+                }
+            }
+        ],
+        [
+            proof {
+                assert(nodes@.len() <= 0xFFFF_FFFEusize);
+                lemma_cascade_exit_revoked(nodes@, slots@, *free_head, up as int, ci as int);
+            }
+        ],
+        [
+            proof {
+                let si = slot as int;
+                assert(swapped_out(s0, slots@, si));
+                if s0[si].cap == 0 {
+                    assert(nodes@ == n0);
+                    assert(*free_head == head0);
+                    lemma_close_none_revoked(n0, s0, head0, nodes@, slots@, *free_head, si);
+                }
+                assert(cm_inv_revoked(nodes@, slots@, *free_head));
+            }
+        ],
+        [],
+        [],
+        [],
+        []
+    );
+    proof {
+        if ok {
+            assert(slots@.len() + 1 == s_start.len());
+            assert(cm_inv_revoked(nodes@, slots@, *free_head));
         } else {
             assert(nodes@ == n_start);
             assert(slots@ == s_start);
