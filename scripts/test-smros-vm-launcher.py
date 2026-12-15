@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -632,6 +633,72 @@ class LaunchRetryTests(unittest.TestCase):
         self.assertIn("ERR job=it status=timeout", response)
         self.assertNotIn("status=0", response)
         kill.assert_called_once_with(4321)
+
+
+    def test_truncated_log_keeps_formal_binding(self) -> None:
+        tool_path = Path(__file__).with_name("sop-coverage.py")
+        spec = importlib.util.spec_from_file_location("sop_coverage_log_binding", tool_path)
+        assert spec is not None and spec.loader is not None
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        head = "0123456789abcdef0123456789abcdef01234567"
+        summary = (
+            "VERUS-SUMMARY verified=1 errors=0 files=1 "
+            "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0 "
+            "mutation=1/1 signed_off=0 status=PASS"
+        )
+        binding = f"git_head={head}\ngit_dirty=false\n{summary}\n"
+        noise = ("n" * 80 + "\n") * 2600
+        noise += "xgit_head=deadbeef\n  git_head=" + ("b" * 40) + "\n"
+        large = binding + noise
+        encoded = large.encode("utf-8")
+        self.assertGreater(len(encoded), LAUNCHER.MAX_TEST_LOG_BYTES)
+        tail = encoded[-LAUNCHER.MAX_TEST_LOG_BYTES:]
+        self.assertNotIn(b"git_head=" + head.encode(), tail)
+        self.assertNotIn(b"git_dirty=false", tail)
+        self.assertNotIn(b"VERUS-SUMMARY ", tail)
+
+        def counts(text: str) -> tuple[int, int, int]:
+            git_heads = [
+                line for line in text.splitlines() if re.fullmatch(r"git_head=[0-9a-fA-F]+", line)
+            ]
+            dirties = [
+                line for line in text.splitlines() if re.fullmatch(r"git_dirty=(?:true|false)", line)
+            ]
+            summaries = [line for line in text.splitlines() if line.startswith("VERUS-SUMMARY ")]
+            return len(git_heads), len(dirties), len(summaries)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(LAUNCHER, "ROOT", root):
+                small = "short line\n"
+                LAUNCHER.write_test_log("small", small, failed=False)
+                small_path = root / "target" / "hermes-tests" / "small.log"
+                self.assertEqual(small_path.read_bytes(), small.encode("utf-8"))
+                self.assertFalse((root / "target" / "hermes-tests" / "small.fail.log").exists())
+                kept = binding
+                LAUNCHER.write_test_log("kept", kept, failed=False)
+                self.assertEqual(
+                    (root / "target" / "hermes-tests" / "kept.log").read_bytes(),
+                    kept.encode("utf-8"),
+                )
+                LAUNCHER.write_test_log("verus", large, failed=True)
+            log_path = root / "target" / "hermes-tests" / "verus.log"
+            data = log_path.read_bytes()
+            self.assertLessEqual(len(data), LAUNCHER.MAX_TEST_LOG_BYTES + 1024)
+            self.assertEqual((root / "target" / "hermes-tests" / "verus.fail.log").read_bytes(), data)
+            text = data.decode("utf-8")
+            self.assertEqual(counts(text), (1, 1, 1))
+            self.assertIn("\n# truncated: tail follows\n", text)
+            self.assertIn("xgit_head=deadbeef", text)
+            matched_heads = [
+                line for line in text.splitlines() if re.fullmatch(r"git_head=[0-9a-fA-F]+", line)
+            ]
+            self.assertNotIn("xgit_head=deadbeef", matched_heads)
+            self.assertNotIn("  git_head=" + ("b" * 40), matched_heads)
+            parsed = tool.formal_from_log(text, head)
+            self.assertEqual(parsed.get("state"), "pass", parsed)
+            self.assertNotEqual(parsed.get("reason"), "no-verus-summary")
 
 
 if __name__ == "__main__":

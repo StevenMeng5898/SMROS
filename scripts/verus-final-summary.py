@@ -14,9 +14,11 @@ stays the single VERUS-SUMMARY line.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -197,6 +199,67 @@ def good_inputs(head: str = "abc") -> tuple[str, str, str]:
     return summary, coverage, mutation
 
 
+def _self_test_main_stdout() -> tuple[bool, object]:
+    """Run this file's main() in a temp checkout and check stdout order."""
+    import shutil
+
+    summary, coverage, mutation = good_inputs("placeholder")
+    script = Path(__file__).resolve()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            shutil.copy(script, root / "scripts" / "verus-final-summary.py")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "empty"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+                env={
+                    **os.environ,
+                    "GIT_AUTHOR_NAME": "self-test",
+                    "GIT_AUTHOR_EMAIL": "self-test@example.com",
+                    "GIT_COMMITTER_NAME": "self-test",
+                    "GIT_COMMITTER_EMAIL": "self-test@example.com",
+                },
+            )
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+            ).stdout.strip()
+            summary = summary.replace("git_head=placeholder", f"git_head={head}")
+            (root / "verification" / "logs").mkdir(parents=True)
+            (root / "docs").mkdir()
+            (root / "verification" / "logs" / "make-verus-summary.txt").write_text(summary, encoding="utf-8")
+            (root / "docs" / "VERUS_COVERAGE.md").write_text(coverage, encoding="utf-8")
+            (root / "verification" / "logs" / "verus-mutation-summary.txt").write_text(mutation, encoding="utf-8")
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            done = subprocess.run(
+                [sys.executable, str(root / "scripts" / "verus-final-summary.py")],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            rows = done.stdout.splitlines()
+            final = (root / "verification" / "logs" / "verus-final-summary.txt").read_text(encoding="utf-8")
+            ok = (
+                done.returncode == 0
+                and len(rows) >= 3
+                and rows[0] == f"git_head={head}"
+                and rows[1] == "git_dirty=false"
+                and rows[-1].startswith("VERUS-SUMMARY ")
+                and "status=PASS" in rows[-1]
+                and final.count("\n") == 1
+                and final.startswith("VERUS-SUMMARY ")
+            )
+            return ok, {"rc": done.returncode, "rows": rows, "stderr": done.stderr, "final": final}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+
+
 def self_test() -> int:
     head = "abc"
     cases = []
@@ -248,8 +311,11 @@ def self_test() -> int:
     problems, _line = evaluate(summary, coverage, "functions=1\nkilled=1\nsigned_off=0\nvacuous=2\n", head)
     cases.append(("vacuous", any("vacuous" in item for item in problems), problems))
 
+    main_ok, main_detail = _self_test_main_stdout()
+    cases.append(("main stdout", main_ok, main_detail))
+
     failed = [name for name, ok, _detail in cases if not ok]
-    if failed or len(cases) != 11:
+    if failed or len(cases) != 12:
         print(f"verus-final-summary self-test failed: {failed}", file=sys.stderr)
         for name, ok, detail in cases:
             if not ok:

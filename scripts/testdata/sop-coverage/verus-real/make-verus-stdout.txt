@@ -1,0 +1,285 @@
+===== make-verus 2026-12-15T14:37:23+08:00 HEAD=1bc9af260977db554c1362da38786af300c729a8 =====
+cwd=.
+cmd=make verus
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample tautology: audit exit 1
+counterexample harness-collision: audit exit 1
+missing-sample target missing
+duplicate-sample needle not unique (2)
+match-out ensures kept; body mutation is after the spec
+protocol token mutants: drop-token, wake-no-token, block-ignore-token
+spec fn edit changes cache_sha256 and must re-verify
+futex shared edit changes cache_sha256
+integer one-sided zero mutant: audit exit 1
+tuple one-sided component: audit exit 1
+tuple mutant keeps the other component
+signed-off function: audit exit 1
+syntax-bad mutation: audit exit 1
+timeout: audit exit 1
+toolchain missing: audit exit 1
+rlimit: audit exit 1
+panic: audit exit 1
+one-sided out ==> condition: audit exit 1
+one-sided condition ==> out: audit exit 1
+match-out body mutation killed by postcondition
+one-sided tuple out.1 == x: audit exit 1
+one-sided tuple out.0 <= 5: audit exit 1
+syntax-bad mutation: audit exit 1
+real timeout: audit exit 1
+unique needle accepted
+missing needle: fail
+duplicate needle: fail
+mutation self-test passed
+include outside verus!: src/syscall/linux_fork_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/linux_syscall_context_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/linux_record_lock_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/linux_shm_cache_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/linux_mqueue_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/linux_runtime_lock_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/syscall_bridge_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/syscall/address_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/handle_namespace_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/uaccess_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/linux_riscv_syscall_context_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/lock_order_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/memory_state_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/handle_namespace_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/address_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/linux_futex_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/linux_process_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/linux_process_memory_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/linux_task_logic_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/syscall_bridge_shared.rs (verification/syscall/src/lib.rs)
+include inside verus!: src/syscall/syscall_logic_shared.rs (verification/syscall/src/lib.rs)
+include outside verus!: src/kernel_objects/vmo_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/object_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/cap_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/cap_arena_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/fifo_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/futex_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/port_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/socket_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/log_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/scheduler_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/hypervisor_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/campaign_watch_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include inside verus!: src/kernel_objects/kobj_lock_logic_shared.rs (verification/kernel_objects/src/lib.rs)
+include outside verus!: src/kernel_lowlevel/lowlevel_logic_shared.rs (verification/kernel_lowlevel/src/lib.rs)
+include inside verus!: src/kernel_lowlevel/kernel_budget_logic_shared.rs (verification/kernel_lowlevel/src/lib.rs)
+include inside verus!: src/kernel_lowlevel/lowlevel_logic_shared.rs (verification/kernel_lowlevel/src/lib.rs)
+include inside verus!: src/kernel_lowlevel/aarch64_exception_logic_shared.rs (verification/kernel_lowlevel/src/lib.rs)
+include inside verus!: src/kernel_lowlevel/aarch64_vm_logic_shared.rs (verification/kernel_lowlevel/src/lib.rs)
+include inside verus!: src/main_logic_shared.rs (verification/user_level/src/lib.rs)
+include inside verus!: src/user_level/drivers/driver_logic_shared.rs (verification/user_level/src/lib.rs)
+include inside verus!: src/user_level/drivers/linux_logic_shared.rs (verification/user_level/src/lib.rs)
+include inside verus!: src/user_level/services/user_logic_shared.rs (verification/user_level/src/lib.rs)
+include outside verus!: src/user_level/services/hermes_shell_logic_shared.rs (verification/services/src/lib.rs)
+include outside verus!: src/user_level/services/elf_load_logic_shared.rs (verification/services/src/lib.rs)
+include outside verus!: src/user_level/services/posix_test_logic_shared.rs (verification/services/src/lib.rs)
+include inside verus!: src/user_level/services/user_logic_shared.rs (verification/services/src/lib.rs)
+include inside verus!: src/user_level/services/security_case_logic_shared.rs (verification/services/src/lib.rs)
+include inside verus!: src/user_level/services/hermes_stage_verdict_logic_shared.rs (verification/services/src/lib.rs)
+documented unverified runtime wrapper: src/kernel_lowlevel/kernel_budget_logic_shared.rs admit_heap
+documented unverified runtime wrapper: src/kernel_lowlevel/kernel_budget_logic_shared.rs admit_process
+documented unverified runtime wrapper: src/kernel_lowlevel/kernel_budget_logic_shared.rs mmap_metadata_bytes
+documented unverified runtime wrapper: src/kernel_lowlevel/kernel_budget_logic_shared.rs uncharge
+documented unverified runtime wrapper: src/kernel_lowlevel/kernel_budget_logic_shared.rs mmap_metadata_bytes
+documented unverified runtime wrapper: src/syscall/uaccess_logic_shared.rs el0_user_range_plausible
+Verus proof audit passed for 19 已证明 files with 113 harness function rows.
+Verus coverage audit passed.
+missing-sample target missing
+duplicate-sample needle not unique (2)
+match-out ensures kept; body mutation is after the spec
+protocol token mutants: drop-token, wake-no-token, block-ignore-token
+spec fn edit changes cache_sha256 and must re-verify
+futex shared edit changes cache_sha256
+integer one-sided zero mutant: audit exit 1
+tuple one-sided component: audit exit 1
+tuple mutant keeps the other component
+signed-off function: audit exit 1
+syntax-bad mutation: audit exit 1
+timeout: audit exit 1
+toolchain missing: audit exit 1
+rlimit: audit exit 1
+panic: audit exit 1
+one-sided out ==> condition: audit exit 1
+one-sided condition ==> out: audit exit 1
+match-out body mutation killed by postcondition
+one-sided tuple out.1 == x: audit exit 1
+one-sided tuple out.0 <= 5: audit exit 1
+syntax-bad mutation: audit exit 1
+real timeout: audit exit 1
+unique needle accepted
+missing needle: fail
+duplicate needle: fail
+mutation self-test passed
+cached lib::verified_kernel_budget_admit_heap mutation=return-false+return-true baseline=killed
+cached lib::verified_kernel_budget_admit_process mutation=return-false+return-true baseline=killed
+cached lib::verified_kernel_budget_mmap_metadata mutation=none+return-one+return-max baseline=killed
+cached lib::verified_kernel_budget_uncharge mutation=return-zero+return-max baseline=killed
+cached lib::verified_campaign_deadline_exceeded mutation=return-false+return-true baseline=killed
+cached lib::verified_cap_id_encode mutation=return-zero+return-max baseline=killed
+cached lib::verified_cap_id_decode mutation=none+return-one+return-max baseline=killed
+cached lib::verified_cap_gen_step mutation=none+return-one+return-max baseline=killed
+cached lib::verified_cap_release_decision mutation=return-zero+return-max baseline=killed
+cached lib::verified_cap_audit_node mutation=return-false+return-true baseline=killed
+cached lib::verified_cap_count_state mutation=return-zero+return-max baseline=killed
+cached lib::fifo_options_valid mutation=return-false+return-true baseline=killed
+cached lib::fifo_transfer_bytes mutation=none+return-one+return-max baseline=killed
+cached lib::fifo_ring_index mutation=return-zero+return-max baseline=killed
+cached lib::fifo_remaining_capacity mutation=return-zero+return-max baseline=killed
+cached lib::fifo_min_count mutation=return-zero+return-max baseline=killed
+cached lib::fifo_capacity_valid mutation=return-false+return-true baseline=killed
+cached lib::fifo_refresh_read_signals mutation=return-zero+return-max baseline=killed
+cached lib::fifo_refresh_write_signals mutation=return-zero+return-max baseline=killed
+cached lib::futex_ptr_valid mutation=return-false+return-true baseline=killed
+cached lib::futex_value_matches mutation=return-false+return-true baseline=killed
+cached lib::futex_min_count mutation=return-zero+return-max baseline=killed
+cached lib::futex_saturating_add mutation=return-zero+return-max baseline=killed
+cached lib::hypervisor_name_len_valid mutation=return-false+return-true baseline=killed
+cached lib::hypervisor_name_byte_valid mutation=return-false+return-true baseline=killed
+cached lib::hypervisor_uptime_ticks mutation=return-zero+return-max baseline=killed
+cached lib::hypervisor_cpu_usage_percent mutation=return-zero+return-max baseline=killed
+cached lib::hypervisor_state_count_delta mutation=component-0-zero+component-0-max+component-1-zero+component-1-max+component-2-zero+component-2-max baseline=killed
+cached lib::hypervisor_crash_transition mutation=component-0-zero+component-0-max+component-1-zero+component-1-max+component-2-zero+component-2-max+component-3-not baseline=killed
+cached lib::hypervisor_kill_transition mutation=component-0-zero+component-0-max+component-1-zero+component-1-max+component-2-not baseline=killed
+cached lib::hypervisor_saturating_inc_u32 mutation=return-zero+return-max baseline=killed
+cached lib::verified_kobj_owned_by mutation=return-false+return-true baseline=killed
+cached lib::verified_kobj_depth_enter mutation=return-zero+return-max baseline=killed
+cached lib::verified_kobj_depth_exit mutation=component-0-zero+component-0-max+component-1-not baseline=killed
+cached lib::log_level_from_raw mutation=return-zero+return-max baseline=killed
+cached lib::log_should_log mutation=return-false+return-true baseline=killed
+cached lib::log_level_from_match_flags mutation=none+return-one+return-max baseline=killed
+cached lib::port_options_valid mutation=return-false+return-true baseline=killed
+cached lib::port_packet_ptr_valid mutation=return-false+return-true baseline=killed
+cached lib::port_queue_has_space mutation=return-false+return-true baseline=killed
+cached lib::port_signal_packet_allowed mutation=return-false+return-true baseline=killed
+cached lib::port_wait_async_options_valid mutation=return-false+return-true baseline=killed
+cached lib::port_observer_should_queue mutation=return-false+return-true baseline=killed
+cached lib::socket_options_valid mutation=return-false+return-true baseline=killed
+cached lib::socket_mask_options mutation=return-zero+return-max baseline=killed
+cached lib::socket_ring_index mutation=return-zero+return-max baseline=killed
+cached lib::socket_remaining_capacity mutation=return-zero+return-max baseline=killed
+cached lib::socket_min_count mutation=return-zero+return-max baseline=killed
+cached lib::socket_threshold_met mutation=return-false+return-true baseline=killed
+cached lib::socket_refresh_read_signals mutation=return-zero+return-max baseline=killed
+cached lib::socket_refresh_write_signals mutation=return-zero+return-max baseline=killed
+cached lib::main_align_up mutation=none+return-one+return-max baseline=killed
+cached lib::main_bump_alloc_next mutation=none+return-one+return-max baseline=killed
+cached lib::verified_handle_generation_matches mutation=return-false+return-true baseline=killed
+cached lib::verified_handle_encode mutation=none+return-one+return-max baseline=killed
+cached lib::verified_handle_decode mutation=none+return-one+return-max baseline=killed
+cached lib::verified_handle_authorize mutation=return-zero+return-max baseline=killed
+cached lib::verified_handle_next_generation mutation=none+return-one+return-max baseline=killed
+cached lib::verified_handle_fd_slot mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_free_slots mutation=return-zero+return-max baseline=killed
+cached lib::verified_hns_find_free mutation=none+return-one+return-max baseline=killed
+cached lib::verified_hns_lookup mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_close mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_insert mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_transfer_check mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_transfer_within mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_transfer_commit mutation=return-false+return-true baseline=killed
+cached lib::verified_hns_transfer_within mutation=return-false+return-true baseline=killed
+cached lib::verified_riscv_frame_aligned mutation=return-false+return-true baseline=killed
+cached lib::verified_riscv_syscall_return_pc mutation=return-zero+return-max baseline=killed
+cached lib::verified_riscv_sstatus_spp_set mutation=return-false+return-true baseline=killed
+cached lib::verified_cpu0_only_gate_allows mutation=return-false+return-true baseline=killed
+cached lib::verified_memory_state_access_allowed mutation=return-false+return-true baseline=killed
+cached lib::verified_el0_pid_memo_action mutation=return-zero+return-max baseline=killed
+cached lib::verified_el0_user_range mutation=return-false+return-true baseline=killed
+cached lib::driver_mmio_slot_base_direct mutation=none+return-one+return-max baseline=killed
+cached lib::driver_virtio_identity_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_version_supported mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_version_is_modern mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_queue_size_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_feature_present mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_block_accepted_features mutation=return-zero+return-max baseline=killed
+cached lib::driver_virtio_driver_features mutation=return-zero+return-max baseline=killed
+cached lib::verified_virtio_completion_timed_out mutation=return-false+return-true baseline=killed
+cached lib::driver_virtio_net_accepted_features mutation=return-zero+return-max baseline=killed
+cached lib::driver_block_capacity_bytes_direct mutation=return-zero+return-max baseline=killed
+cached lib::driver_block_range_valid_direct mutation=return-false+return-true baseline=killed
+cached lib::driver_block_len_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_block_id_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_net_tx_frame_len_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_net_rx_packet_len_valid mutation=return-false+return-true baseline=killed
+cached lib::driver_net_rx_frame_len mutation=none+return-one+return-max baseline=killed
+cached lib::driver_net_rx_output_len_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_id_match mutation=return-false+return-true baseline=killed
+cached lib::linux_pci_id_match mutation=return-false+return-true baseline=killed
+cached lib::linux_of_match mutation=return-false+return-true baseline=killed
+cached lib::linux_virtio_id_match mutation=return-false+return-true baseline=killed
+cached lib::linux_virtio_device_present mutation=return-false+return-true baseline=killed
+cached lib::linux_id_table_end mutation=return-false+return-true baseline=killed
+cached lib::linux_module_license_ok mutation=return-false+return-true baseline=killed
+cached lib::linux_chrdev_minor_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_irq_number_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_irq_shared mutation=return-false+return-true baseline=killed
+cached lib::linux_ioremap_len_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_dma_size_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_file_copy_len mutation=return-zero+return-max baseline=killed
+cached lib::linux_bus_kind_valid mutation=return-false+return-true baseline=killed
+cached lib::linux_probe_status_ok mutation=return-false+return-true baseline=killed
+cached lib::verified_hermes_stage_verdict mutation=return-false+return-true baseline=killed
+cached lib::verified_sectest_trap_verdict mutation=return-zero+return-max baseline=killed
+cached lib::verified_sectest_case_timed_out mutation=return-false+return-true baseline=killed
+cached lib::verified_notify_gate_allow_retry mutation=return-false+return-true baseline=killed
+cached lib::verified_sectest_address_in_window mutation=return-false+return-true baseline=killed
+protocol-token drop-token killed
+protocol-token wake-no-token killed
+protocol-token block-ignore-token killed
+sched-pick ignore-on-cpu killed
+block-step ignore-token killed
+lock-order le killed
+cap-leaf-allows-nesting killed
+precheck always-true killed
+hns-lookup-no-gen killed
+hns-lookup-no-retired killed
+hns-close-no-bump killed
+hns-close-wraps killed
+hns-insert-retired killed
+hns-insert-push-first killed
+hns-transfer-no-distinct killed
+hns-transfer-commit-before-check killed
+hns-within-close-before-insert killed
+mutation gate functions=113 killed=113 signed_off=0 status=0
+launcher-only lag rc=1
+campaign-script lag rc=1
+measure-script lag rc=1
+baseline-only lag rc=0
+launcher re-run hash rc=0
+launcher two-hash correct-then-wrong rc=1
+launcher two-hash wrong-then-correct rc=1
+campaign summary self-test passed
+injected posix-event detail: posix-event-commit detail: event=0123456 head=head blocked-paths=scripts/smros-vm-launcher.py fix="make posix-build && make build"
+stale posix-event detail: posix-event-commit detail: event=2e5a0dd head=1bc9af2 blocked-paths=Makefile,scripts/audit-verus-mutation.py,scripts/hermes-sop.sh,scripts/ptyloop_common.py,scripts/run-hermes-campaign.sh,+63 fix="make posix-build && make build"
+hermes result line: 7 assertions passed
+test_check_log_profile_survives_environment_defaults (__main__.CheckLogTests.test_check_log_profile_survives_environment_defaults) ... ok
+test_check_log_runs_the_summarizer (__main__.CheckLogTests.test_check_log_runs_the_summarizer) ... ok
+test_check_log_cross_checks_the_suite_argument (__main__.SuiteTests.test_check_log_cross_checks_the_suite_argument) ... ok
+test_declared_suite_must_match_guest_banner (__main__.SuiteTests.test_declared_suite_must_match_guest_banner) ... ok
+test_guest_banner_must_match_typed_command (__main__.SuiteTests.test_guest_banner_must_match_typed_command) ... ok
+test_guest_banner_without_a_suite_is_rejected (__main__.SuiteTests.test_guest_banner_without_a_suite_is_rejected) ... ok
+test_host_ping_rounds_equal_iterations (__main__.SuiteTests.test_host_ping_rounds_equal_iterations) ... ok
+test_smoke_is_exactly_ten_rounds (__main__.SuiteTests.test_smoke_is_exactly_ten_rounds) ... ok
+test_sop_host_jobs_every_is_fifty (__main__.SuiteTests.test_sop_host_jobs_every_is_fifty) ... ok
+test_spec_smoke_and_sop_logs_pass (__main__.SuiteTests.test_spec_smoke_and_sop_logs_pass) ... ok
+test_usage_text_does_not_exempt_sop_from_verus (__main__.SuiteTests.test_usage_text_does_not_exempt_sop_from_verus) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.112s
+
+OK
+verus-final-summary self-test passed
+git_head=1bc9af260977db554c1362da38786af300c729a8
+git_dirty=false
+VERUS-SUMMARY verified=1155 errors=0 files=170 cov=proved:19,pending:118,tcb:30,assumed:0,oos:3,uncovered:0 mutation=113/113 signed_off=0 status=PASS

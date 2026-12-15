@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -36,6 +37,31 @@ PASS_LINE = (
     "report=target/coverage/sop/fixture/coverage.md "
     "head=abc1234 dirty=false run=fixture"
 )
+_CHECKOUT_LOG = ROOT / "target" / "hermes-tests" / "sop-coverage.log"
+_CHECKOUT_LOG_BEFORE: tuple | None = None
+
+
+def setUpModule() -> None:
+    global _CHECKOUT_LOG_BEFORE
+    if _CHECKOUT_LOG.is_file():
+        _CHECKOUT_LOG_BEFORE = (
+            "file",
+            _CHECKOUT_LOG.stat().st_mtime_ns,
+            _CHECKOUT_LOG.read_bytes(),
+        )
+    else:
+        _CHECKOUT_LOG_BEFORE = ("absent",)
+
+
+def tearDownModule() -> None:
+    assert _CHECKOUT_LOG_BEFORE is not None
+    if _CHECKOUT_LOG_BEFORE[0] == "absent":
+        if _CHECKOUT_LOG.exists():
+            raise AssertionError("checkout sop-coverage.log was created")
+        return
+    _kind, mtime, data = _CHECKOUT_LOG_BEFORE
+    if (not _CHECKOUT_LOG.is_file()) or _CHECKOUT_LOG.stat().st_mtime_ns != mtime or _CHECKOUT_LOG.read_bytes() != data:
+        raise AssertionError("checkout sop-coverage.log changed")
 
 
 def load_summarizer():
@@ -521,89 +547,274 @@ class SopCoverageToolTests(unittest.TestCase):
             scripts = root / "scripts"
             scripts.mkdir()
             (scripts / "sop-coverage.py").write_text("import sys\nsys.exit(7)\n", encoding="utf-8")
-            wrapper = root / "run.sh"
-            wrapper.write_text(
+            caller = root / "run.sh"
+            caller.write_text(
                 "#!/bin/bash\nset -euo pipefail\nnote() { :; }\n"
                 + function
                 + '\nROOT="$1"\nPROFILE=smp8\nSMROS_HERMES_SUITE=sop\nsop_coverage_after_post_guest\n',
                 encoding="utf-8",
             )
-            subprocess.run(["bash", str(wrapper), str(root)], capture_output=True, text=True, timeout=30)
+            subprocess.run(["bash", str(caller), str(root)], capture_output=True, text=True, timeout=30)
             body = (root / "target" / "hermes-sop" / "smp8" / "post-guest.log").read_text(encoding="utf-8")
         self.assertIn("reason=rc7", body)
         self.assertNotIn("reason=rc0", body)
 
     def test_gc_sopcov_11_request_launcher_argv(self):
-        head = repo_head()
-        callers = (
-            ("replay", True),
-            ("record", True),
-            ("campaign", False),
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp) / "smp8"
-            run.mkdir()
-            formal = Path(tmp) / "formal.txt"
-            formal.write_text("not a verus log\n", encoding="utf-8")
-            with _FakeLauncher(mode="fail") as server:
-                for name, with_formal in callers:
-                    argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
-                    if with_formal:
-                        argv.extend(["--formal-log", str(formal)])
-                    done = _run_launcher(argv, server.port)
-                    blob = done.stdout + done.stderr
-                    self.assertNotIn("Traceback", blob, name + "\n" + blob)
-                    self.assertNotIn("KeyError", blob, name + "\n" + blob)
-                    self.assertEqual(done.returncode, 1, name + "\n" + blob)
-                    last = [line for line in done.stdout.splitlines() if line.strip()][-1]
-                    self.assertTrue(last.startswith("SOP-COVERAGE ut=missing it=missing st=missing formal=missing status=FAIL reason=launcher-"), last)
-                    self.assertIn(f"head={head}", last)
-                    self.assertIn("run=smp8", last)
-            with _FakeLauncher(mode="stale-pass") as server:
-                argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
-                done = _run_launcher(argv, server.port)
-                blob = done.stdout + done.stderr
-                self.assertNotIn("Traceback", blob, blob)
-                self.assertNotIn("status=PASS", done.stdout, done.stdout)
-                self.assertEqual(done.returncode, 1, blob)
-                self.assertIn("reason=launcher-", done.stdout)
-            with _FakeLauncher(mode="fresh") as server:
-                argv = [sys.executable, str(TOOL), "--request-launcher", "--run-dir", str(run)]
-                done = _run_launcher(argv, server.port)
-                blob = done.stdout + done.stderr
-                self.assertNotIn("Traceback", blob, blob)
-                self.assertEqual(done.returncode, 0, blob)
-                last = [line for line in done.stdout.splitlines() if line.strip()][-1]
-                self.assertTrue(last.startswith("SOP-COVERAGE "), last)
-                self.assertIn("status=PASS", last)
-                self.assertIn(f"head={head}", last)
-                self.assertIn("run=smp8", last)
+        sources = {
+            "replay": _py_function(
+                (ROOT / "scripts" / "smros-shell-replay.py").read_text(encoding="utf-8"),
+                "_sop_coverage",
+            ),
+            "record": _py_function(
+                (ROOT / "scripts" / "smros-shell-record.py").read_text(encoding="utf-8"),
+                "_append_sop_coverage",
+            ),
+            "campaign": _bash_function(
+                (ROOT / "scripts" / "run-hermes-campaign.sh").read_text(encoding="utf-8"),
+                "sop_coverage_after_post_guest",
+            ),
+        }
+        for name, body in sources.items():
+            flags = _flags_after_request_launcher(body)
+            self.assertIn("--request-launcher", flags, name)
+            self.assertIn("--run-dir", flags, name)
+            self.assertIn("--formal-log", flags, name)
+        sentinel = ROOT / "target" / "hermes-tests" / "sop-coverage.log"
+        existed = sentinel.is_file()
+        before = sentinel.read_bytes() if existed else None
+        before_mtime = sentinel.stat().st_mtime_ns if existed else None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                head = _temp_repo_with_tool(root)
+                formal = root / "target" / "hermes-tests" / "verus.log"
+                formal.parent.mkdir(parents=True)
+                formal.write_text("not a verus log\n", encoding="utf-8")
+                run = root / "target" / "hermes-sop" / "smp8"
+                run.mkdir(parents=True)
+                replay = _load_module(ROOT / "scripts" / "smros-shell-replay.py", "replay_gc11")
+                record = _load_module(ROOT / "scripts" / "smros-shell-record.py", "record_gc11")
+                replay.ROOT = root
+                record.ROOT = root
+                with _FakeLauncher(mode="fail", root=root) as server:
+                    with _launcher_env(server.port, root):
+                        for name, text in (
+                            ("replay", _call_replay(replay, run)),
+                            ("record", _call_record(record, run)),
+                            ("campaign", _call_campaign(root, sources["campaign"])),
+                        ):
+                            self._assert_caller_line(name, text, head, passing=False)
+                with _FakeLauncher(mode="stale-pass", root=root) as server:
+                    with _launcher_env(server.port, root):
+                        text = _call_replay(replay, run)
+                    self._assert_caller_line("replay-stale", text, head, passing=False)
+                    self.assertNotIn("status=PASS", text)
+                with _FakeLauncher(mode="fresh", root=root) as server:
+                    with _launcher_env(server.port, root):
+                        for name, text in (
+                            ("replay-fresh", _call_replay(replay, run)),
+                            ("record-fresh", _call_record(record, run)),
+                            ("campaign-fresh", _call_campaign(root, sources["campaign"])),
+                        ):
+                            self._assert_caller_line(name, text, head, passing=True)
+        finally:
+            if existed:
+                self.assertEqual(sentinel.read_bytes(), before)
+                self.assertEqual(sentinel.stat().st_mtime_ns, before_mtime)
+            else:
+                self.assertFalse(sentinel.exists())
+
+    def _assert_caller_line(self, name: str, text: str, head: str, passing: bool) -> None:
+        self.assertNotIn("Traceback", text, name + "\n" + text)
+        self.assertNotIn("KeyError", text, name + "\n" + text)
+        lines = [line for line in text.splitlines() if line.startswith("SOP-COVERAGE ")]
+        self.assertTrue(lines, name + "\n" + text)
+        first = lines[0]
+        self.assertTrue(first.startswith("SOP-COVERAGE "), name + "\n" + first)
+        self.assertIn(f"head={head}", first)
+        self.assertIn("run=smp8", first)
+        if passing:
+            self.assertIn("status=PASS", first)
+        else:
+            self.assertTrue(
+                first.startswith(
+                    "SOP-COVERAGE ut=missing it=missing st=missing formal=missing "
+                    "status=FAIL reason=launcher-"
+                ),
+                first,
+            )
 
     def test_gc_sopcov_12_verus_stdout_binds_formal(self):
-        spec = importlib.util.spec_from_file_location("verus_final_summary_gc12", ROOT / "scripts" / "verus-final-summary.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        head = "a" * 40
-        summary = f"git_head={head}\ngit_dirty=false\nverus-syscall: verified=1 errors=0 success=True\n"
-        line = (
-            "VERUS-SUMMARY verified=1 errors=0 files=1 "
-            "cov=proved:1,pending:0,tcb:0,assumed:0,oos:0,uncovered:0 "
-            "mutation=1/1 signed_off=0 status=PASS"
-        )
         tool = load_tool()
-        if not hasattr(module, "format_stdout"):
-            parsed = tool.formal_from_log(line + "\n", head)
-            self.fail(f"R1 formal={parsed.get('state')} reason={parsed.get('reason')}")
-        text = module.format_stdout(summary, line)
-        rows = text.splitlines()
-        self.assertEqual(rows[0], f"git_head={head}")
-        self.assertEqual(rows[1], "git_dirty=false")
-        self.assertTrue(rows[-1].startswith("VERUS-SUMMARY "))
-        parsed = tool.formal_from_log(text, head)
+        fixture = FIXTURE / "verus-real"
+        stdout = (fixture / "make-verus-stdout.txt").read_text(encoding="utf-8")
+        heads = re.findall(r"^git_head=([0-9a-fA-F]+)$", stdout, re.M)
+        self.assertEqual(heads, ["1bc9af260977db554c1362da38786af300c729a8"])
+        fixture_head = heads[0]
+        parsed = tool.formal_from_log(stdout, fixture_head)
         self.assertEqual(parsed.get("state"), "pass", parsed)
-        bare = line + "\n"
-        missing = tool.formal_from_log(bare, head)
-        self.assertEqual(missing.get("reason"), "no-git-head", missing)
+        self.assertRegex(str(parsed["detail"]["percent"]), r"^[0-9]+(\.[0-9]+)?%$")
+        other = tool.formal_from_log(stdout, "b" * 40)
+        self.assertEqual(other.get("state"), "missing", other)
+        self.assertEqual(other.get("reason"), "commit-mismatch", other)
+        no_dirty = "".join(line + "\n" for line in stdout.splitlines() if not line.startswith("git_dirty="))
+        missing_dirty = tool.formal_from_log(no_dirty, fixture_head)
+        self.assertEqual(missing_dirty.get("state"), "missing", missing_dirty)
+        no_head = "".join(line + "\n" for line in stdout.splitlines() if not line.startswith("git_head="))
+        missing_head = tool.formal_from_log(no_head, fixture_head)
+        self.assertEqual(missing_head.get("reason"), "no-git-head", missing_head)
+
+        summary_src = (fixture / "make-verus-summary.txt").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / "verification" / "logs").mkdir(parents=True)
+            (root / "docs").mkdir()
+            script_src = ROOT / "scripts" / "verus-final-summary.py"
+            (root / "scripts" / "verus-final-summary.py").write_bytes(script_src.read_bytes())
+            (root / "docs" / "VERUS_COVERAGE.md").write_bytes((fixture / "VERUS_COVERAGE.md").read_bytes())
+            (root / "verification" / "logs" / "verus-mutation-summary.txt").write_bytes(
+                (fixture / "verus-mutation-summary.txt").read_bytes()
+            )
+            temp_head = _git_empty_commit(root)
+            rewritten = []
+            changed = []
+            for index, line in enumerate(summary_src.splitlines()):
+                if line.startswith("git_head="):
+                    changed.append(index)
+                    rewritten.append(f"git_head={temp_head}")
+                else:
+                    rewritten.append(line)
+            self.assertEqual(changed, [2])
+            original_lines = summary_src.splitlines()
+            diffs = [i for i, (old, new) in enumerate(zip(original_lines, rewritten)) if old != new]
+            self.assertEqual(diffs, changed)
+            (root / "verification" / "logs" / "make-verus-summary.txt").write_text(
+                "\n".join(rewritten) + "\n", encoding="utf-8"
+            )
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            done = subprocess.run(
+                [sys.executable, str(root / "scripts" / "verus-final-summary.py")],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            rows = done.stdout.splitlines()
+            self.assertGreaterEqual(len(rows), 3, done.stdout)
+            self.assertEqual(rows[0], f"git_head={temp_head}")
+            self.assertEqual(rows[1], "git_dirty=false")
+            self.assertTrue(rows[-1].startswith("VERUS-SUMMARY "), rows[-1])
+            self.assertIn("status=PASS", rows[-1])
+            bound = tool.formal_from_log(done.stdout, temp_head)
+            self.assertEqual(bound.get("state"), "pass", bound)
+            self.assertRegex(str(bound["detail"]["percent"]), r"^[0-9]+(\.[0-9]+)?%$")
+            mismatch = tool.formal_from_log(done.stdout, fixture_head)
+            self.assertEqual(mismatch.get("reason"), "commit-mismatch", mismatch)
+            final = (root / "verification" / "logs" / "verus-final-summary.txt").read_text(encoding="utf-8")
+            self.assertEqual(final.splitlines(), [rows[-1]])
+            self.assertTrue(final.endswith("\n"))
+
+
+def _py_function(text: str, name: str) -> str:
+    start = text.index(f"def {name}(")
+    nxt = text.find("\ndef ", start + 1)
+    return text[start:] if nxt < 0 else text[start:nxt]
+
+
+def _flags_after_request_launcher(text: str) -> list[str]:
+    start = text.find("--request-launcher")
+    if start < 0:
+        return []
+    return re.findall(r"--[A-Za-z0-9-]+", text[start : start + 700])
+
+
+def _git_empty_commit(root: Path) -> str:
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-q", "-m", "empty"],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        env={
+            **os.environ,
+            "GIT_AUTHOR_NAME": "sopcov",
+            "GIT_AUTHOR_EMAIL": "sopcov@example.com",
+            "GIT_COMMITTER_NAME": "sopcov",
+            "GIT_COMMITTER_EMAIL": "sopcov@example.com",
+        },
+    )
+    done = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def _temp_repo_with_tool(root: Path) -> str:
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    shutil.copy(TOOL, scripts / "sop-coverage.py")
+    return _git_empty_commit(root)
+
+
+def _load_module(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@contextlib.contextmanager
+def _launcher_env(port: int, root: Path):
+    keys = (
+        "SMROS_VM_LAUNCHER_HOST",
+        "SMROS_VM_LAUNCHER_PORT",
+        "PYTHONDONTWRITEBYTECODE",
+    )
+    saved = {key: os.environ.get(key) for key in keys}
+    os.environ["SMROS_VM_LAUNCHER_HOST"] = "127.0.0.1"
+    os.environ["SMROS_VM_LAUNCHER_PORT"] = str(port)
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _call_replay(module, run: Path) -> str:
+    log = run / "replay-post.log"
+    log.write_text("", encoding="utf-8")
+    module._sop_coverage(run, log)
+    return log.read_text(encoding="utf-8")
+
+
+def _call_record(module, run: Path) -> str:
+    log = run / "record-post.log"
+    log.write_text("", encoding="utf-8")
+    module._append_sop_coverage(run, log)
+    return log.read_text(encoding="utf-8")
+
+
+def _call_campaign(root: Path, function: str) -> str:
+    previous = root / "target" / "hermes-sop" / "smp8" / "post-guest.log"
+    if previous.exists():
+        previous.unlink()
+    caller = root / "call-campaign.sh"
+    caller.write_text(
+        "#!/bin/bash\nset -euo pipefail\nnote() { :; }\n"
+        + function
+        + '\nROOT="$1"\nPROFILE=smp8\nSMROS_HERMES_SUITE=sop\nsop_coverage_after_post_guest\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["bash", str(caller), str(root)], capture_output=True, text=True, timeout=30)
+    return (root / "target" / "hermes-sop" / "smp8" / "post-guest.log").read_text(encoding="utf-8")
 
 
 def _bash_function(text: str, name: str) -> str:
@@ -664,11 +875,12 @@ class _LauncherHandler(socketserver.BaseRequestHandler):
 
 
 class _FakeLauncher:
-    def __init__(self, mode: str) -> None:
+    def __init__(self, mode: str, root: Path) -> None:
         self.mode = mode
+        self.root = Path(root).resolve()
         self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _LauncherHandler)
         self.server.daemon_threads = True
-        self.server.root = str(ROOT)
+        self.server.root = str(self.root)
         self.server.mode = mode
         self.server.status_line = b"OK job=sop-coverage status=0 running=0\n"
         self.server.write_status_log = self._write_status_log
@@ -676,7 +888,7 @@ class _FakeLauncher:
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def _write_status_log(self) -> None:
-        log = ROOT / "target" / "hermes-tests" / "sop-coverage.log"
+        log = self.root / "target" / "hermes-tests" / "sop-coverage.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         if self.mode == "fail":
             self.server.status_line = b"OK job=sop-coverage status=1 running=0\n"
@@ -689,7 +901,7 @@ class _FakeLauncher:
             )
             self.server.status_line = b"ERR unknown token\n"
             return
-        context_path = ROOT / "target" / "hermes-tests" / "sop-coverage-context.json"
+        context_path = self.root / "target" / "hermes-tests" / "sop-coverage-context.json"
         context = json.loads(context_path.read_text(encoding="utf-8"))
         nonce = context["nonce"]
         head = context["head"]

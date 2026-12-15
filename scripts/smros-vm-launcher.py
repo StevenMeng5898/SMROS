@@ -26,6 +26,7 @@ def print(*args, **kwargs):  # noqa: A001
     _PLAIN_PRINT(f"[{stamp}]", *args, **kwargs)
 
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -994,10 +995,42 @@ def run_test_job(values: dict[str, str]) -> str:
     return last_response
 
 
+_KEPT_LOG_LINE = (
+    re.compile(r"^git_head=[0-9a-fA-F]+$"),
+    re.compile(r"^git_dirty=(?:true|false)$"),
+    re.compile(r"^VERUS-SUMMARY .*$"),
+)
+
+
+def _last_whole_line(text: str, pattern: re.Pattern[str]) -> str | None:
+    found = None
+    for raw in text.splitlines():
+        if pattern.fullmatch(raw):
+            found = raw
+    return found
+
+
 def write_test_log(job: str, output: str, failed: bool = False) -> None:
     log_dir = ROOT / "target" / "hermes-tests"
     log_dir.mkdir(parents=True, exist_ok=True)
-    encoded = output.encode("utf-8", errors="replace")[-MAX_TEST_LOG_BYTES:]
+    encoded = output.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_TEST_LOG_BYTES:
+        tail = encoded[-MAX_TEST_LOG_BYTES:]
+        tail_lines = set(tail.decode("utf-8", errors="replace").splitlines())
+        missing = []
+        for pattern in _KEPT_LOG_LINE:
+            line = _last_whole_line(output, pattern)
+            if line is not None and line not in tail_lines:
+                missing.append(line)
+        if missing:
+            prefix = ("\n".join(missing) + "\n# truncated: tail follows\n").encode("utf-8")
+            budget = MAX_TEST_LOG_BYTES + 1024
+            encoded = prefix + tail
+            if len(encoded) > budget:
+                keep = max(0, budget - len(prefix))
+                encoded = prefix + tail[-keep:]
+        else:
+            encoded = tail
     (log_dir / f"{job}.log").write_bytes(encoded)
     if failed:
         (log_dir / f"{job}.fail.log").write_bytes(encoded)

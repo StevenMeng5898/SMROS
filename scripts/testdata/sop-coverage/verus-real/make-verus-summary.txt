@@ -1,0 +1,10 @@
+===== make verus summary =====
+utc=2026-12-15T06:37:23Z
+git_head=1bc9af260977db554c1362da38786af300c729a8
+git_dirty=false
+Per-harness totals from Verus --output-json. Full JSON stays local and is not committed.
+verus-syscall: verified=360 errors=0 success=True
+verus-kernel-objects: verified=296 errors=0 success=True
+verus-kernel-lowlevel: verified=148 errors=0 success=True
+verus-user-level: verified=206 errors=0 success=True
+verus-services: verified=145 errors=0 success=True
